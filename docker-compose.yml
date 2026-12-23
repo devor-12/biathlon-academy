@@ -6,9 +6,8 @@ services:
     restart: unless-stopped
     environment:
       MASTER_PASSWORD: ${MASTER_PASSWORD:?Définissez MASTER_PASSWORD dans un fichier .env}
-      PORT: 4000
-      DATA_DIR: /data
-    volumes:
+      PORT: 4500
+      DATA_DIR: /data5    volumes:
       - biathlon-data:/data
     networks:
       - cognixia-games

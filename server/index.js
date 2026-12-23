@@ -19,7 +19,7 @@ import { formatTime, racePoints, racePrize } from './engine/race.js';
 import { createRng, round1, clamp } from './engine/rng.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 4000);
+const PORT = Number(process.env.PORT || 4500);
 const MASTER_PASSWORD = process.env.MASTER_PASSWORD || 'biathlon';
 
 const app = express();

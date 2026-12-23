@@ -303,7 +303,7 @@ export class RaceSim {
     }
   }
 
-  runToEnd(dt = 5, maxIter = 4000) {
+  runToEnd(dt = 5, maxIter = 4500) {
     let iter = 0;
     while (!this.done && iter++ < maxIter) this.step(dt);
     if (!this.done) {

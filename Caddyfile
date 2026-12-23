@@ -1,7 +1,7 @@
 biathlon-academy.cognixia.fr {
     import cognixia_common
     header -Server
-    reverse_proxy biathlon-academy:4000 {
+    reverse_proxy biathlon-academy:4500 {
         flush_interval -1
         header_up X-Real-IP {remote_host}
     }

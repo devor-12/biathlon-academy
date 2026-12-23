@@ -138,13 +138,13 @@ npm --prefix client install
 
 # 2) Variables d'environnement
 cp .env.example .env
-# éditez .env : MASTER_PASSWORD=..., PORT=4000, DATA_DIR=./data
+# éditez .env : MASTER_PASSWORD=..., PORT=4500, DATA_DIR=./data
 
 # 3) Compilation du client
 npm run build          # génère client/dist
 
 # 4) Lancement du serveur (sert l'API et le client compilé)
-npm start              # http://localhost:4000
+npm start              # http://localhost:4500
 ```
 
 Le serveur sert automatiquement le client compilé depuis `server/public` (utilisé par Docker) ou `client/dist` (build local). Sans build, la racine renvoie un simple message invitant à lancer `npm run build`.
@@ -152,10 +152,10 @@ Le serveur sert automatiquement le client compilé depuis `server/public` (utili
 ### Développement avec rechargement à chaud
 
 ```bash
-# Terminal 1 : serveur API + Socket.IO sur le port 4000
+# Terminal 1 : serveur API + Socket.IO sur le port 4500
 npm run dev:server
 
-# Terminal 2 : client Vite sur le port 5173 (proxy /api et /socket.io vers 4000)
+# Terminal 2 : client Vite sur le port 5173 (proxy /api et /socket.io vers 4500)
 npm run dev:client
 ```
 
@@ -195,7 +195,7 @@ Le dépôt fournit :
 biathlon-academy.cognixia.fr {
     import cognixia_common
     header -Server
-    reverse_proxy biathlon-academy:4000 {
+    reverse_proxy biathlon-academy:4500 {
         flush_interval -1
         header_up X-Real-IP {remote_host}
     }
@@ -218,16 +218,16 @@ docker compose up -d --build
 # 4) Vérifications
 docker compose ps
 docker compose logs -f biathlon-academy
-curl http://biathlon-academy:4000/api/meta   # depuis un conteneur du réseau
+curl http://biathlon-academy:4500/api/meta   # depuis un conteneur du réseau
 ```
 
-Le conteneur n'expose aucun port vers l'hôte : Caddy joint `biathlon-academy:4000` via le réseau `cognixia-games`. Sur le serveur Caddy, ajoutez le bloc `biathlon-academy.cognixia.fr` (fichier `Caddyfile` fourni) dans votre configuration Caddy, puis rechargez Caddy. Caddy doit lui-même être attaché au réseau `cognixia-games`.
+Le conteneur n'expose aucun port vers l'hôte : Caddy joint `biathlon-academy:4500` via le réseau `cognixia-games`. Sur le serveur Caddy, ajoutez le bloc `biathlon-academy.cognixia.fr` (fichier `Caddyfile` fourni) dans votre configuration Caddy, puis rechargez Caddy. Caddy doit lui-même être attaché au réseau `cognixia-games`.
 
 Pour un essai local sans Caddy, décommentez la section `ports:` du service dans `docker-compose.yml` :
 
 ```yaml
     ports:
-      - "4000:4000"
+      - "4500:4500"
 ```
 
 ### Données et sauvegarde
@@ -248,7 +248,7 @@ docker run --rm -v biathlon-academy_biathlon-data:/data -v "$PWD":/backup alpine
 | Variable | Défaut | Description |
 | --- | --- | --- |
 | `MASTER_PASSWORD` | `biathlon` | Mot de passe maître exigé pour se connecter (et créer un compte manager). **Obligatoire via `.env` avec Docker Compose.** |
-| `PORT` | `4000` | Port d'écoute HTTP/Socket.IO du serveur. |
+| `PORT` | `4500` | Port d'écoute HTTP/Socket.IO du serveur. |
 | `DATA_DIR` | `./data` (local) / `/data` (Docker) | Dossier du fichier SQLite `biathlon.db`. |
 | `NODE_ENV` | `production` dans l'image | Environnement Node. |
 

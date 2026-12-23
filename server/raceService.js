@@ -289,7 +289,7 @@ export function simulateRaceInstant(raceId) {
   if (race.status === 'finished') return JSON.parse(race.results);
   if (live.has(raceId)) throw new Error('Cette course est en direct, impossible de la simuler.');
   const { sim } = makeSim(race);
-  sim.runToEnd(SIM_DT, 4000);
+  sim.runToEnd(SIM_DT, 4500);
   const result = finalizeRace(raceId, sim);
   return result;
 }
@@ -305,7 +305,7 @@ export function startRace({ raceId, mode }) {
   }
   const { sim, entrants, course } = makeSim(race);
   if (mode !== 'live') {
-    sim.runToEnd(SIM_DT, 4000);
+    sim.runToEnd(SIM_DT, 4500);
     const result = finalizeRace(raceId, sim);
     if (ioRef) ioRef.to(`game:${race.game_id}`).emit('game:update', { reason: 'race-finished', raceId });
     return { live: false, result };
@@ -373,7 +373,7 @@ export function simulateEvent(gameId) {
   const pending = all(`SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND status!='finished' ORDER BY country, division, race_index`, gameId, season, eventIndex);
   for (const race of pending) {
     const { sim } = makeSim(race);
-    sim.runToEnd(SIM_DT, 4000);
+    sim.runToEnd(SIM_DT, 4500);
     finalizeRace(race.id, sim);
     simulated++;
   }
