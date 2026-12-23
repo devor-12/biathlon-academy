@@ -133,7 +133,7 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
           );
         })}
       </div>
-      {tactic === 'aggressive' && <p className="muted small">Tactique offensive : les athlètes partiront sur un rythme élevé (effort automatique +7 %). En course en direct, vous pourrez reprendre la main sur le curseur d’effort.</p>}
+      {tactic === 'aggressive' && <p className="muted small">Tactique offensive : les athlètes partiront sur un rythme élevé (effort automatique +7 %). En course en direct, vous pourrez reprendre la main sur le curseur d’effort (ou la plage min/max en course de peloton).</p>}
     </Modal>
   );
 }

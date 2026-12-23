@@ -31,7 +31,7 @@ export const ATTR_FORMULAS = {
   endurance: 'Résistance à la fatigue sur la durée',
   speed: 'Vitesse maximale globale',
   power: 'Relances et montées',
-  aspiration: 'Rester dans les skis en s’économisant',
+  aspiration: 'Rester dans les skis d’un skieur devant pour moins dépenser d’énergie',
   mental: 'Stabilité face aux coups durs (tir, résultats)',
   pronePrecision: 'Réussite au tir couché',
   standingPrecision: 'Réussite au tir debout',
@@ -66,6 +66,7 @@ export const RACE_TYPES = {
   sprint: {
     key: 'sprint',
     name: 'Sprint',
+    pack: false,
     distance: 10000,
     laps: 2,
     stages: ['prone', 'standing'],
@@ -76,6 +77,7 @@ export const RACE_TYPES = {
   pursuit: {
     key: 'pursuit',
     name: 'Poursuite',
+    pack: true,
     distance: 12500,
     laps: 4,
     stages: ['prone', 'prone', 'standing', 'standing'],
@@ -86,6 +88,7 @@ export const RACE_TYPES = {
   individual: {
     key: 'individual',
     name: 'Individuel',
+    pack: false,
     distance: 20000,
     laps: 4,
     stages: ['prone', 'standing', 'prone', 'standing'],
@@ -96,6 +99,7 @@ export const RACE_TYPES = {
   mass: {
     key: 'mass',
     name: 'Mass Start',
+    pack: true,
     distance: 15000,
     laps: 4,
     stages: ['prone', 'prone', 'standing', 'standing'],
@@ -106,6 +110,7 @@ export const RACE_TYPES = {
   relay: {
     key: 'relay',
     name: 'Relais',
+    pack: true,
     distance: 30000,
     legs: 4,
     legDistance: 7500,
@@ -255,8 +260,8 @@ const COUNTRIES_RAW = [
     firstNames: [
       'Lucas', 'Hugo', 'Théo', 'Louis', 'Gabriel', 'Arthur', 'Jules', 'Adam', 'Raphaël', 'Nathan', 'Enzo', 'Léo',
       'Mathis', 'Tom', 'Noah', 'Ethan', 'Maxime', 'Antoine', 'Clément', 'Quentin', 'Baptiste', 'Romain', 'Valentin',
-      'Simon', 'Julien', 'Pierre', 'Paul', 'Émile', 'Marius', 'Célestin', 'Léonie', 'Camille', 'Chloé', 'Manon', 'Julie',
-      'Léa', 'Emma', 'Clara', 'Inès', 'Anaïs', 'Lina', 'Jade', 'Louise', 'Zoé', 'Timéo', 'Malo', 'Corentin', 'Loïc',
+      'Simon', 'Julien', 'Pierre', 'Paul', 'Émile', 'Marius', 'Célestin', 'Timéo', 'Malo', 'Corentin', 'Loïc',
+      'Benoît', 'Florian', 'Damien', 'Yann', 'Gaël', 'Mathieu', 'Alexis', 'Ronan', 'Thibault', 'Kévin', 'Sylvain', 'Aurélien',
     ],
     lastNames: [
       'Martin', 'Bernard', 'Dubois', 'Thomas', 'Robert', 'Richard', 'Petit', 'Durand', 'Leroy', 'Moreau', 'Simon',
@@ -292,8 +297,8 @@ const COUNTRIES_RAW = [
     firstNames: [
       'Lukas', 'Jonas', 'Felix', 'Leon', 'Finn', 'Elias', 'Niklas', 'Julian', 'Maximilian', 'Paul', 'Moritz', 'Benedikt',
       'Florian', 'Tobias', 'Sebastian', 'Andreas', 'Stefan', 'Markus', 'Simon', 'Daniel', 'Erik', 'Jan', 'Tim', 'Nico',
-      'Marco', 'Fabian', 'Kilian', 'Matthias', 'Lorenz', 'Lennart', 'Lena', 'Anna', 'Marie', 'Sophie', 'Laura', 'Julia',
-      'Katharina', 'Franziska', 'Johanna', 'Clara', 'Hannah', 'Lea', 'Mia', 'Emilia', 'Jannik', 'Lasse', 'Ole', 'Henrik',
+      'Marco', 'Fabian', 'Kilian', 'Matthias', 'Lorenz', 'Lennart', 'Jannik', 'Lasse', 'Ole', 'Henrik', 'Luca', 'Jakob',
+      'Emil', 'Theo', 'Oskar', 'Anton', 'Leonard', 'Vincent', 'Bastian', 'Christoph', 'Dominik',
     ],
     lastNames: [
       'Müller', 'Schmidt', 'Schneider', 'Fischer', 'Weber', 'Meyer', 'Wagner', 'Becker', 'Schulz', 'Hoffmann', 'Schäfer',
@@ -326,8 +331,8 @@ const COUNTRIES_RAW = [
     firstNames: [
       'Emil', 'Ola', 'Magnus', 'Henrik', 'Sander', 'Mathias', 'Jonas', 'Johannes', 'Lars', 'Even', 'Tarjei', 'Vetle',
       'Filip', 'Sturla', 'Endre', 'Sivert', 'Martin', 'Sigurd', 'Aleksander', 'Erlend', 'Håvard', 'Kristian', 'Anders',
-      'Marius', 'Sindre', 'Espen', 'Jørgen', 'Eirik', 'Simen', 'Håkon', 'Ingrid', 'Marte', 'Tiril', 'Ragnhild', 'Ida',
-      'Karoline', 'Synnøve', 'Astrid', 'Kari', 'Ingvild', 'Thea', 'Maren', 'Solveig', 'Tuva', 'Oskar', 'Aksel', 'Ivar',
+      'Marius', 'Sindre', 'Espen', 'Jørgen', 'Eirik', 'Simen', 'Håkon', 'Oskar', 'Aksel', 'Ivar', 'Torstein', 'Halvard',
+      'Vegard', 'Kjetil', 'Øystein', 'Eivind', 'Andreas', 'Jens', 'Bård', 'Stian',
     ],
     lastNames: [
       'Hansen', 'Johansen', 'Olsen', 'Larsen', 'Andersen', 'Pedersen', 'Nilsen', 'Kristiansen', 'Jensen', 'Karlsen',
@@ -349,3 +354,11 @@ const COUNTRIES_RAW = [
 export const COUNTRIES = COUNTRIES_RAW;
 export const COUNTRY_BY_CODE = Object.fromEntries(COUNTRIES_RAW.map((c) => [c.code, c]));
 export const COUNTRY_CODES = COUNTRIES_RAW.map((c) => c.code);
+
+// Le monde de Biathlon Academy est actuellement 100 % masculin.
+// Cette liste sert à migrer les parties existantes qui auraient été générées avant ce choix.
+export const PREVIOUSLY_GENERATED_FEMALE_NAMES = [
+  'Léonie', 'Camille', 'Chloé', 'Manon', 'Julie', 'Léa', 'Emma', 'Clara', 'Inès', 'Anaïs', 'Lina', 'Jade', 'Louise', 'Zoé',
+  'Lena', 'Anna', 'Marie', 'Sophie', 'Laura', 'Julia', 'Katharina', 'Franziska', 'Johanna', 'Hannah', 'Lea', 'Mia', 'Emilia',
+  'Ingrid', 'Marte', 'Tiril', 'Ragnhild', 'Ida', 'Karoline', 'Synnøve', 'Astrid', 'Kari', 'Ingvild', 'Thea', 'Maren', 'Solveig', 'Tuva',
+];

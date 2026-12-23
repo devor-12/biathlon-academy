@@ -6,6 +6,13 @@ import { windInfo } from './course.js';
 const PENALTY = { individual: 60, default: 25 };
 const has = (r, t) => r.character.includes(t);
 
+// Aspiration : on reste dans les skis d'un skieur devant (0 à 25 m).
+const DRAFT_MAX_GAP = 25;
+const DRAFT_FULL_GAP = 5;
+// En course de peloton, on essaie de rester dans les skis du skieur devant jusqu'à 100 m.
+const PACK_FOLLOW_RANGE = 100;
+const PACK_TARGET_GAP = 5;
+
 export function formatTime(sec) {
   if (sec == null || !isFinite(sec)) return '—';
   const s = Math.max(0, Math.round(sec));
@@ -35,6 +42,7 @@ export class RaceSim {
     this.rng = rng;
     this.def = RACE_TYPES[race.type];
     this.isRelay = race.type === 'relay';
+    this.pack = !!this.def.pack;
     this.legCount = this.isRelay ? this.def.legs : 1;
     this.legLen = this.isRelay ? this.def.legDistance : course.total;
     this.total = course.total;
@@ -77,6 +85,17 @@ export class RaceSim {
       bib: e.bib,
       name: e.name,
       country: e.country,
+      age: e.age,
+      value: e.value,
+      salary: e.salary,
+      seasonPoints: e.seasonPoints || 0,
+      seasonRaces: e.seasonRaces || 0,
+      careerRaces: e.careerRaces || 0,
+      careerPoints: e.careerPoints || 0,
+      potentials: e.potentials || null,
+      hidden: e.hidden || null,
+      retained: !!e.retained,
+      rawAttrs: e.attrs || {},
       leg,
       legStart,
       legEnd,
@@ -88,6 +107,8 @@ export class RaceSim {
       effort: base,
       manual: false,
       manualEffort: 0.7,
+      manualMin: 0.6,
+      manualMax: 0.9,
       autoBase: base,
       noise: 0,
       attrs: eff,
@@ -108,6 +129,10 @@ export class RaceSim {
       finished: false,
       finishTime: null,
       draft: 0,
+      draftBy: null,
+      ahead: null,
+      aheadGap: null,
+      prevSpeed: 0,
       segIdx: 0,
     };
   }
@@ -132,12 +157,36 @@ export class RaceSim {
     if (seg.grad > 3) e += (r.attrs.power - 55) * 0.002;
     if (r.misses >= 2 && r.mental < 55) e -= 0.05;
     if (has(r, 'clutch') && frac < 0.1) e += 0.08;
+    // En automatique, le skieur se cale dans l'aspiration quand il est juste derrière.
+    if (r.draft > 0.05 && frac > 0.12) e -= 0.05 * r.draft;
     return clamp(e, 0.35, 1.0);
   }
 
-  computeSpeed(r, seg) {
+  // Effort manuel en course de peloton : entre min et max, on cherche à rester
+  // dans les skis du skieur devant (gap cible ≈ 5 m) ; sans skieur devant, effort min.
+  manualPackEffort(r, seg) {
+    const lo = clamp(r.manualMin ?? 0.6, 0.3, 1.0);
+    const hi = clamp(r.manualMax ?? 0.9, lo, 1.0);
+    if (hi <= lo + 1e-6) return lo;
+    if (!r.ahead || r.aheadGap == null || r.aheadGap > PACK_FOLLOW_RANGE) return lo;
+    const aheadSpeed = Math.max(2.5, r.ahead.prevSpeed || r.ahead.speed || 4.8);
+    let targetSpeed = aheadSpeed;
+    if (r.aheadGap > PACK_TARGET_GAP) {
+      targetSpeed = aheadSpeed + Math.min(1.35, (r.aheadGap - PACK_TARGET_GAP) / 12);
+    } else if (r.aheadGap < PACK_TARGET_GAP - 0.5) {
+      targetSpeed = aheadSpeed - 0.35;
+    }
+    const vLo = this.computeSpeed(r, seg, lo);
+    const vHi = this.computeSpeed(r, seg, hi);
+    if (targetSpeed <= vLo) return lo;
+    if (targetSpeed >= vHi) return hi;
+    if (vHi <= vLo + 1e-6) return hi;
+    return clamp(lo + ((targetSpeed - vLo) / (vHi - vLo)) * (hi - lo), lo, hi);
+  }
+
+  computeSpeed(r, seg, eff = r.effort) {
     const a = r.attrs;
-    const i = r.effort;
+    const i = eff;
     let v = 4.3 + a.speed * 0.035;
     v *= 0.55 + 0.55 * i;
     const grad = seg.grad;
@@ -147,8 +196,16 @@ export class RaceSim {
     if (remain < 900) {
       v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'clutch') ? 1.35 : 1);
     }
-    const draftFactor = 1 - (a.aspiration / 100) * 0.65 * r.draft;
-    v *= 1 - 0.012 * this.wind.head * draftFactor;
+    const asp = a.aspiration / 100;
+    if (this.wind.head > 0) {
+      // L'aspiration protège partiellement du vent de face.
+      const shelter = r.draft * (0.35 + 0.45 * asp);
+      v *= 1 - 0.012 * this.wind.head * (1 - shelter);
+    } else {
+      v *= 1 - 0.012 * this.wind.head;
+    }
+    // Léger gain de vitesse dû à l'aspiration.
+    if (r.draft > 0) v *= 1 + 0.02 * r.draft * asp;
     if (r.energy < 20) v *= 0.62 + 0.38 * (r.energy / 20);
     v *= 1 - Math.min(0.12, r.fatigue / 800);
     v *= 1 + (r.confShort - 50) / 2500;
@@ -219,25 +276,29 @@ export class RaceSim {
       }
     }
 
-    // Aspiration : drafting derrière le skieur juste devant
+    // Aspiration : le skieur juste derrière profite de celui qui est devant.
     const moving = [];
     for (const r of this.runners) {
       r.draft = 0;
+      r.draftBy = null;
+      r.ahead = null;
+      r.aheadGap = null;
       if (r.started && !r.finished && !r.legDone && !r.inRange) moving.push(r);
     }
     moving.sort((a, b) => b.dist - a.dist);
-    for (let i = 0; i < moving.length; i++) {
+    for (let i = 1; i < moving.length; i++) {
       const r = moving[i];
-      for (let k = 1; k <= 4 && i + k < moving.length; k++) {
-        const gap = r.dist - moving[i + k].dist;
-        if (gap >= 25) break;
-        if (gap > 0.3) {
-          r.draft = 1;
-          break;
-        }
+      const ahead = moving[i - 1];
+      const gap = ahead.dist - r.dist;
+      r.ahead = ahead;
+      r.aheadGap = gap;
+      if (gap > 0.3 && gap <= DRAFT_MAX_GAP) {
+        r.draft = gap <= DRAFT_FULL_GAP ? 1 : clamp((DRAFT_MAX_GAP - gap) / (DRAFT_MAX_GAP - DRAFT_FULL_GAP), 0, 1);
+        r.draftBy = ahead.key;
       }
     }
 
+    for (const r of this.runners) r.prevSpeed = r.speed;
     for (const r of this.runners) {
       if (r.finished || r.legDone || !r.started) continue;
       if (r.inRange) {
@@ -255,16 +316,19 @@ export class RaceSim {
         0.08,
       );
       const seg = this.segmentFor(r);
-      r.effort = r.manual ? clamp(r.manualEffort, 0.3, 1.0) : this.autoEffort(r, seg);
+      r.effort = r.manual
+        ? (this.pack ? this.manualPackEffort(r, seg) : clamp(r.manualEffort, 0.3, 1.0))
+        : this.autoEffort(r, seg);
       const v = this.computeSpeed(r, seg);
       r.speed = v;
 
-      // Dépense d'énergie
+      // Dépense d'énergie (l'aspiration réduit la dépense derrière un skieur)
       const a = r.attrs;
       const i = r.effort;
       let drain = (0.006 + 0.04 * Math.pow(i, 1.9)) * (1.35 - a.endurance / 160) * (1 + Math.max(seg.grad, 0) * 0.06);
       if (i > 0.9) drain *= 1 + (i - 0.9) * 3;
-      drain *= 1 - 0.15 * (a.aspiration / 100) * r.draft;
+      const draftSave = r.draft * (0.08 + 0.24 * (a.aspiration / 100));
+      drain *= 1 - draftSave;
       drain *= 1 + r.fatigue / 400;
       r.energy = clamp(r.energy - drain * dt, 0, 100);
 
@@ -313,15 +377,45 @@ export class RaceSim {
     return this.results();
   }
 
-  setEffort(athleteId, effort) {
+  setEffort(athleteId, effort, opts = {}) {
     const rs = this.runners.filter((r) => r.athleteId === athleteId);
     if (!rs.length) return false;
-    for (const r of rs) {
-      if (effort === null || effort === undefined) {
-        r.manual = false;
-      } else {
+    let spec = effort;
+    if (spec && typeof spec === 'object' && spec.effort !== undefined) spec = spec.effort;
+    const optMin = opts.effortMin ?? opts.min;
+    const optMax = opts.effortMax ?? opts.max;
+    const objMin = spec && typeof spec === 'object' ? (spec.effortMin ?? spec.min) : undefined;
+    const objMax = spec && typeof spec === 'object' ? (spec.effortMax ?? spec.max) : undefined;
+    const rawMin = optMin ?? objMin;
+    const rawMax = optMax ?? objMax;
+    const isAuto = (spec === null || spec === undefined || spec === 'auto') && rawMin === undefined && rawMax === undefined;
+    if (isAuto) {
+      for (const r of rs) r.manual = false;
+      return true;
+    }
+    if (rawMin !== undefined || rawMax !== undefined) {
+      const nMin = Number(rawMin ?? rawMax);
+      const nMax = Number(rawMax ?? rawMin);
+      if (!Number.isFinite(nMin) || !Number.isFinite(nMax)) return false;
+      const lo = clamp(nMin / 100, 0.3, 1.0);
+      const hi = clamp(Math.max(nMax / 100, lo), lo, 1.0);
+      for (const r of rs) {
         r.manual = true;
-        r.manualEffort = clamp(Number(effort) / 100, 0.3, 1.0);
+        r.manualMin = lo;
+        r.manualMax = hi;
+        r.manualEffort = this.pack ? (lo + hi) / 2 : hi;
+      }
+      return true;
+    }
+    const value = Number(spec);
+    if (!Number.isFinite(value)) return false;
+    const v = clamp(value / 100, 0.3, 1.0);
+    for (const r of rs) {
+      r.manual = true;
+      r.manualEffort = v;
+      if (this.pack) {
+        r.manualMin = v;
+        r.manualMax = v;
       }
     }
     return true;
@@ -381,6 +475,8 @@ export class RaceSim {
         r.leg,
         r.started ? 1 : 0,
         round1(r.rangeTotal),
+        round2(r.draft),
+        r.draftBy || '',
       ]),
       ev: this.pendingEvents,
       done: this.done,

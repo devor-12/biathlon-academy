@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { api, getToken } from '../api';
 import { getSocket } from '../socket';
 import { Bar, Loading } from '../ui';
+import AthleteDetail from '../AthleteDetail';
 import { fmtTime, RACE_ICONS, RACE_NAMES, segmentAt } from '../util';
 
 const ELEV_SCALE = 0.55;
@@ -421,14 +422,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
         if (view.cameraMode === 'overview') {
           tmpDesired.set(0, 250, 270);
           tmpLook.set(0, 12, -10);
+        } else if (view.cameraMode === 'close') {
+          tmpDesired.set(targetPos.x + 4.2, targetPos.y + 2.8, targetPos.z + 8.4);
+          tmpLook.set(targetPos.x, targetPos.y + 1.0, targetPos.z - 1.1);
         } else {
           tmpDesired.set(targetPos.x + 17, targetPos.y + 11, targetPos.z + 25);
           tmpLook.set(targetPos.x, targetPos.y + 1, targetPos.z - 4);
         }
-        const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' ? 4 : 4.5));
+        const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
         camPos.lerp(tmpDesired, k);
         lookTarget.lerp(tmpLook, k);
       }
+      const targetFov = view.cameraMode === 'close' ? 32 : 48;
+      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 4));
+      if (Math.abs(camera.fov - targetFov) < 0.01) camera.fov = targetFov;
+      camera.updateProjectionMatrix();
       camera.position.copy(camPos);
       camera.lookAt(lookTarget);
       camera.updateMatrixWorld();
@@ -565,9 +573,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [error, setError] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [viewTab, setViewTab] = useState<'mine' | 'all'>(myTeamId ? 'mine' : 'all');
-  const [cameraMode, setCameraMode] = useState<'follow' | 'overview'>('follow');
+  const [cameraMode, setCameraMode] = useState<'follow' | 'close' | 'overview'>('follow');
   const [feed, setFeed] = useState<any[]>([]);
   const [manualEffort, setManualEffort] = useState<Record<string, number>>({});
+  const [manualRange, setManualRange] = useState<Record<string, { min: number; max: number }>>({});
+  const [showDetails, setShowDetails] = useState(true);
   const [effortErr, setEffortErr] = useState('');
 
   const snapshotRef = useRef<any>(null);
@@ -663,6 +673,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         key: row[0], dist: row[1], speed: row[2], energy: row[3], effort: row[4], flags: row[5] || 0,
         rangeLeft: row[6] || 0, misses: row[7] || 0, rank: row[8] || 0, finishTime: row[9] || 0,
         leg: row[10] || 0, started: !!row[11], rangeTotal: row[12] || 0,
+        draft: row[13] || 0, draftBy: row[14] || '',
         meta: entrantByKey[row[0]],
       }))
       .filter((r: any) => r.meta);
@@ -732,6 +743,32 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const focusId: string | undefined = focusRow?.meta?.athleteId;
   const isMine = !!effectiveMyTeamId && focusRow?.meta?.teamId === effectiveMyTeamId;
   const isRelay = race?.type === 'relay';
+  const isPackRace = race?.type
+    ? ['pursuit', 'mass', 'relay'].includes(race.type)
+      || !!(Array.isArray(meta?.raceTypes) ? meta.raceTypes.find((r: any) => r.key === race.type)?.pack : meta?.raceTypes?.[race.type]?.pack)
+    : false;
+
+  const selectedAthlete = useMemo(() => {
+    const m = focusRow?.meta;
+    if (!m) return null;
+    return {
+      ...m,
+      id: m.athleteId,
+      flag: m.flag || '',
+      countryName: m.countryName || m.country,
+      attrs: m.attrs || {},
+      overall: m.overall ?? 0,
+      traitLabels: m.traitLabels || [],
+      form: m.form ?? 50,
+      fatigue: m.fatigue ?? 0,
+      confShort: m.confShort ?? 50,
+      confLong: m.confLong ?? 50,
+      teamConf: m.teamConf ?? 50,
+      seasonPoints: m.seasonPoints ?? 0,
+      seasonRaces: m.seasonRaces ?? 0,
+      careerRaces: m.careerRaces ?? 0,
+    };
+  }, [focusRow?.meta]);
 
   function selectRow(r: any) {
     setSelectedKey(r.key);
@@ -744,15 +781,41 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     s.emit('race:effort', { raceId, athleteId: focusId, effort: value, reqId: Date.now() });
   }
 
+  function sendRange(min: number, max: number) {
+    const s = socketRef.current;
+    if (!s || !focusId) return;
+    setEffortErr('');
+    s.emit('race:effort', { raceId, athleteId: focusId, effortMin: min, effortMax: max, reqId: Date.now() });
+  }
+
   function changeEffort(v: number) {
     if (!focusId) return;
     setManualEffort((m) => ({ ...m, [focusId]: v }));
     sendEffort(v);
   }
 
+  function changeRangeMin(v: number) {
+    if (!focusId) return;
+    const next = { min: v, max: Math.max(v, sliderMaxVal) };
+    setManualRange((m) => ({ ...m, [focusId]: next }));
+    sendRange(next.min, next.max);
+  }
+
+  function changeRangeMax(v: number) {
+    if (!focusId) return;
+    const next = { min: Math.min(v, sliderMinVal), max: v };
+    setManualRange((m) => ({ ...m, [focusId]: next }));
+    sendRange(next.min, next.max);
+  }
+
   function autoEffort() {
     if (!focusId) return;
     setManualEffort((m) => {
+      const c = { ...m };
+      delete c[focusId];
+      return c;
+    });
+    setManualRange((m) => {
       const c = { ...m };
       delete c[focusId];
       return c;
@@ -810,8 +873,16 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const seg = focusRow ? segmentAt(course, Math.min(focusRow.dist, course.total)) : null;
   const inRange = focusRow ? !!(focusRow.flags & 1) : false;
   const shootStage = inRange && seg?.kind === 'range' ? (seg.shoot === 'prone' ? 'Tir couché' : 'Tir debout') : null;
-  const sliderVal = focusId ? (manualEffort[focusId] ?? Math.max(30, Math.min(100, Math.round((focusRow?.effort ?? 0.7) * 100)))) : 70;
-  const isManual = !!(focusId && manualEffort[focusId] !== undefined);
+  const currentEffortPct = focusId ? Math.max(30, Math.min(100, Math.round((focusRow?.effort ?? 0.7) * 100))) : 70;
+  const rangeState = focusId ? manualRange[focusId] : undefined;
+  const sliderMinVal = rangeState?.min ?? Math.max(30, Math.min(85, currentEffortPct - 15));
+  const sliderMaxVal = rangeState?.max ?? Math.max(sliderMinVal, Math.min(100, currentEffortPct + 10));
+  const sliderVal = focusId ? (manualEffort[focusId] ?? currentEffortPct) : 70;
+  const isManual = isPackRace ? !!rangeState : !!(focusId && manualEffort[focusId] !== undefined);
+  const draftActive = (focusRow?.draft || 0) > 0.02;
+  const draftByMeta = focusRow?.draftBy ? entrantByKey[focusRow.draftBy] : null;
+  const focusAspiration = focusRow?.meta?.attrs?.aspiration ?? 50;
+  const draftSavingPct = draftActive ? Math.max(1, Math.round((focusRow?.draft || 0) * (0.08 + 0.24 * (focusAspiration / 100)) * 100)) : 0;
   const podium = board.slice(0, 3);
 
   return (
@@ -854,6 +925,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 <span className="live-dot" style={{ background: colorForTeam(focusRow.meta.teamId, effectiveMyTeamId) }} />
                 <strong>{isRelay ? focusRow.meta.teamName : focusRow.meta.name}</strong>
                 <span className="muted small">{isRelay ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4` : focusRow.meta.teamName}</span>
+                <button
+                  className="live-hud-btn"
+                  onClick={() => setShowDetails((v) => !v)}
+                  title="Afficher ou masquer la fiche de caractéristiques"
+                >
+                  📊 {showDetails ? 'Masquer la fiche' : 'Caractéristiques'}
+                </button>
               </div>
               <div className="live-hud-sub">
                 <span>#{focusRow.rank || '–'} · {(focusRow.dist / 1000).toFixed(2)} km / {(course.total / 1000).toFixed(1)} km</span>
@@ -864,7 +942,18 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               <div className="live-hud-bars">
                 <span className="live-hud-bar"><em>Énergie</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
                 <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
+                <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
                 <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
+              </div>
+              <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>
+                {draftActive ? (
+                  <>
+                    💨 Aspiration : dans les skis de <strong>{draftByMeta ? shortName(draftByMeta.name) : 'un adversaire'}</strong>
+                    {' '}· −{draftSavingPct} % d’énergie
+                  </>
+                ) : (
+                  <>💨 Aspiration inactive (aucun skieur à moins de 25 m devant)</>
+                )}
               </div>
               {shootStage && (
                 <div className="live-shoot-alert">
@@ -874,10 +963,22 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             </div>
           )}
 
+          {/* Fiche de caractéristiques de l'athlète sélectionné */}
+          {showDetails && selectedAthlete && (
+            <div className="live-characteristics">
+              <div className="live-char-head">
+                <span>📊 Caractéristiques · {focusRow?.meta?.teamName}</span>
+                <button className="icon-btn" onClick={() => setShowDetails(false)} aria-label="Fermer la fiche">✕</button>
+              </div>
+              <AthleteDetail a={selectedAthlete} showHidden={isMine} />
+            </div>
+          )}
+
           {/* Caméra */}
           <div className="live-cam-toggle">
-            <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')}>🎥 Poursuite</button>
-            <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')}>🗺️ Vue globale</button>
+            <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
+            <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => setCameraMode('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
+            <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
           </div>
 
           {/* Curseur d'effort */}
@@ -885,27 +986,71 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             {isMine ? (
               <>
                 <div className="live-effort-head">
-                  <strong>🎚️ Effort de {shortName(isRelay ? focusRow.meta.name : focusRow.meta.name)}</strong>
+                  <strong>🎚️ Effort de {focusRow.meta.name}</strong>
                   <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
                 </div>
-                <div className="effort-slider-row">
-                  <span className="muted tiny">Économe</span>
-                  <input
-                    type="range"
-                    min={30}
-                    max={100}
-                    step={1}
-                    value={sliderVal}
-                    onChange={(e) => changeEffort(Number(e.target.value))}
-                    className="effort-slider"
-                  />
-                  <span className="muted tiny">À fond</span>
-                  <strong className="effort-val">{sliderVal}%</strong>
-                </div>
-                <div className="live-effort-foot">
-                  <span className="muted tiny">Plus l’effort est élevé, plus l’athlète va vite… mais plus son énergie baisse vite (et sa vitesse chute quand l’énergie manque).</span>
-                  <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
-                </div>
+                {isPackRace ? (
+                  <>
+                    <div className="effort-slider-row">
+                      <span className="effort-slider-label">Min</span>
+                      <span className="muted tiny">Économe</span>
+                      <input
+                        type="range"
+                        min={30}
+                        max={100}
+                        step={1}
+                        value={sliderMinVal}
+                        onChange={(e) => changeRangeMin(Number(e.target.value))}
+                        className="effort-slider effort-slider-min"
+                        aria-label="Effort minimum"
+                      />
+                      <strong className="effort-val">{sliderMinVal}%</strong>
+                    </div>
+                    <div className="effort-slider-row">
+                      <span className="effort-slider-label">Max</span>
+                      <span className="muted tiny">À fond</span>
+                      <input
+                        type="range"
+                        min={30}
+                        max={100}
+                        step={1}
+                        value={sliderMaxVal}
+                        onChange={(e) => changeRangeMax(Number(e.target.value))}
+                        className="effort-slider effort-slider-max"
+                        aria-label="Effort maximum"
+                      />
+                      <strong className="effort-val">{sliderMaxVal}%</strong>
+                    </div>
+                    <div className="live-effort-foot">
+                      <span className="muted tiny">
+                        Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Sans skieur devant, il tient l’effort minimum. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
+                      </span>
+                      <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="effort-slider-row">
+                      <span className="muted tiny">Économe</span>
+                      <input
+                        type="range"
+                        min={30}
+                        max={100}
+                        step={1}
+                        value={sliderVal}
+                        onChange={(e) => changeEffort(Number(e.target.value))}
+                        className="effort-slider"
+                        aria-label="Effort"
+                      />
+                      <span className="muted tiny">À fond</span>
+                      <strong className="effort-val">{sliderVal}%</strong>
+                    </div>
+                    <div className="live-effort-foot">
+                      <span className="muted tiny">Plus l’effort est élevé, plus l’athlète va vite… mais plus son énergie baisse vite. Rester dans les skis d’un skieur devant (aspiration) réduit la dépense d’énergie.</span>
+                      <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
+                    </div>
+                  </>
+                )}
                 {effortErr && <div className="live-effort-err">{effortErr}</div>}
               </>
             ) : (
@@ -985,7 +1130,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     ) : !r.started ? (
                       <span className="muted tiny">—</span>
                     ) : (
-                      <span className="live-speed">{Math.round(r.speed * 3.6)} km/h</span>
+                      <span className="live-speed">
+                        {Math.round(r.speed * 3.6)} km/h{r.draft > 0.05 ? <span className="draft-mini" title="Aspiration active : dans les skis d’un skieur devant"> 💨</span> : null}
+                      </span>
                     )}
                   </span>
                   <span className="live-energy"><Bar value={r.energy} color={energyColor(r.energy)} height={5} /></span>

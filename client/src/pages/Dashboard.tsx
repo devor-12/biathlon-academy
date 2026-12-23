@@ -105,7 +105,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                     {currentEvent.hostFlag} {currentEvent.name} — {currentEvent.kindName}
                   </h3>
                   <p className="muted small">
-                    Composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent et curseur d’effort) ou simulez-la.
+                    Composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent, aspiration et contrôle d’effort) ou simulez-la.
                     Quand vous êtes prêt, avancez le week-end : les courses restantes sont simulées automatiquement.
                   </p>
                 </div>
@@ -299,7 +299,8 @@ export default function Dashboard({ ctx }: { ctx: any }) {
               <li>Chaque athlète a un <strong>âge d’or</strong> et un <strong>âge de déclin</strong> cachés : au-delà, il ne progresse plus et régresse.</li>
               <li>Un coureur aligné sur sa <strong>course préférée</strong> gagne +2 dans toutes ses caractéristiques pures et +5 de confiance.</li>
               <li>Maximum <strong>2 coureurs étrangers</strong> par club, dans tous les pays.</li>
-              <li>En course en direct, bougez le <strong>curseur d’effort</strong> : plus il est haut, plus vous allez vite… mais plus l’énergie fond.</li>
+              <li>En course en direct, sélectionnez n’importe quel athlète pour voir sa fiche et le suivre en caméra rapprochée. Pour vos athlètes : un <strong>curseur d’effort</strong> en sprint/individuel, et deux curseurs <strong>min/max</strong> en poursuite, mass start et relais pour rester dans les skis du skieur devant.</li>
+              <li>Rester dans l’aspiration d’un skieur devant (moins de 25 m) réduit la dépense d’énergie et protège du vent de face ; l’effet dépend de la caractéristique <strong>aspiration</strong>.</li>
             </ul>
           </div>
         </aside>

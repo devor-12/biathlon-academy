@@ -46,7 +46,7 @@ export default function Login({ meta, onLogin }: { meta: any; onLogin: (token: s
               <span className="hf-icon">⛷️</span>
               <div>
                 <strong>Courses 3D en direct</strong>
-                <p>Sprint, poursuite, individuel, mass start et relais. Pente, vent, énergie et curseur d’effort.</p>
+                <p>Sprint, poursuite, individuel, mass start et relais. Pente, vent, énergie, aspiration et contrôle d’effort.</p>
               </div>
             </div>
             <div className="hero-feature">

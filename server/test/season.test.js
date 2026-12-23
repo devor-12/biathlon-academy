@@ -7,8 +7,8 @@ fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
 const { get, all, run } = await import('../db.js');
 const W = await import('../engine/world.js');
 const RS = await import('../raceService.js');
-const { RACE_TYPES } = await import('../engine/data.js');
-const { formatTime } = await import('../engine/race.js');
+const { RACE_TYPES, PREVIOUSLY_GENERATED_FEMALE_NAMES } = await import('../engine/data.js');
+const { formatTime, RaceSim } = await import('../engine/race.js');
 
 function log(...a) {
   console.log(...a);
@@ -32,6 +32,22 @@ log(`Équipes: ${teamCount}, athlètes: ${athleteCount}, courses: ${raceCount}`)
 assert(teamCount === 180, '180 équipes (3 pays × 3 divisions × 20)');
 assert(athleteCount > 1000, 'plus de 1000 athlètes générés');
 assert(raceCount === 180, '180 courses par saison');
+
+// Monde 100 % masculin : aucun prénom féminin généré (athlètes, academy, agents libres)
+const bannedFirstNames = new Set(PREVIOUSLY_GENERATED_FEMALE_NAMES);
+const femaleAthletes = all(`SELECT first_name, last_name FROM athletes WHERE game_id=?`, game.id)
+  .filter((a) => bannedFirstNames.has(a.first_name));
+assert(femaleAthletes.length === 0, 'tous les athlètes générés sont des hommes (aucun prénom féminin)');
+for (const c of ['FRA', 'GER', 'NOR']) {
+  const pool = (await import('../engine/data.js')).COUNTRY_BY_CODE[c].firstNames;
+  assert(pool.every((n) => !bannedFirstNames.has(n)), `vivier de prénoms masculin pour ${c} (${pool.length} prénoms)`);
+}
+// Migration douce des anciennes parties : un prénom féminin est remplacé
+run(`UPDATE athletes SET first_name='Camille' WHERE id=(SELECT id FROM athletes WHERE game_id=? LIMIT 1)`, game.id);
+const migrated = W.migrateToMaleOnlyNames();
+assert(migrated >= 1 && get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND first_name='Camille'`, game.id).c === 0, 'migration des prénoms féminins des anciennes parties');
+const migratedName = get(`SELECT first_name FROM athletes WHERE game_id=? LIMIT 1`, game.id).first_name;
+assert(!bannedFirstNames.has(migratedName), 'prénom migré puisé dans le vivier masculin du pays');
 
 // Répartition des effectifs
 for (const div of [1, 2, 3]) {
@@ -171,6 +187,60 @@ if (liveRace) {
   log(`Course test instantanée : ${out.result?.results?.length || 0} résultats`);
 }
 
+// Moteur de course : aspiration côté poursuivant, économie d'énergie et peloton min/max
+{
+  const course = {
+    kind: 'rouleur', temp: 0, snow: 'Neige damée', wind: { dir: 0, speed: 0 },
+    segments: [{ start: 0, len: 12000, grad: 0, kind: 'flat', shoot: null, lap: 0 }],
+    total: 12000,
+  };
+  const mk = (id, name, aspiration = 60) => ({
+    key: `${id}:0`, athleteId: id, teamId: `t${id}`, teamName: `Team ${id}`, bib: Number(id), name, country: 'FRA', leg: 0,
+    attrs: {
+      sprint: 55, endurance: 55, speed: 55, power: 55, aspiration, mental: 55,
+      pronePrecision: 55, standingPrecision: 55, proneSpeed: 55, standingSpeed: 55,
+    },
+    hidden: { goldenAge: 26, declineAge: 32, preferredType: 'mass', preferredCourse: 'rouleur' },
+    character: [], form: 50, fatigue: 0, confShort: 50, confLong: 50, teamConf: 50, autoBias: 0, startAt: 0,
+  });
+  const { createRng } = await import('../engine/rng.js');
+  const race = { id: 'unit-draft', type: 'mass', weight: 1 };
+  const sim = new RaceSim({ race, course, entrants: [mk('1', 'Devant'), mk('2', 'Derrière')], rng: createRng(42) });
+  sim.runners[0].attrs.speed = 66;
+  sim.runners[1].attrs.speed = 50;
+  sim.step(5);
+  sim.step(5);
+  const front = sim.runners.find((r) => r.athleteId === '1');
+  const back = sim.runners.find((r) => r.athleteId === '2');
+  assert(front.draft === 0 && back.draft > 0.2 && back.draftBy === '1:0', 'aspiration : seul le skieur derrière profite de celui devant');
+  assert(back.ahead === front && back.aheadGap > 0.3 && back.aheadGap < 25, 'aspiration : skieur devant et écart détectés');
+  // Économie d'énergie : à effort égal, le poursuivant dépense moins que le meneur
+  const course2 = { ...course, wind: { dir: 0, speed: 0 } };
+  const sim2 = new RaceSim({ race, course: course2, entrants: [mk('1', 'Devant'), mk('2', 'Derrière')], rng: createRng(42) });
+  sim2.runners[0].attrs.speed = 66;
+  sim2.runners[1].attrs.speed = 50;
+  sim2.runners[0].manual = true; sim2.runners[0].manualEffort = 0.7;
+  sim2.runners[1].manual = true; sim2.runners[1].manualEffort = 0.7;
+  sim2.step(5);
+  sim2.step(5);
+  const front2 = sim2.runners.find((r) => r.athleteId === '1');
+  const back2 = sim2.runners.find((r) => r.athleteId === '2');
+  assert(back2.draft > 0.2 && back2.energy > front2.energy, 'aspiration : dépense d’énergie réduite derrière un skieur');
+  // Peloton : plage min/max, jamais en dehors, et effort minimum sans skieur devant
+  const sim3 = new RaceSim({ race, course: course2, entrants: [mk('1', 'Devant'), mk('2', 'Derrière')], rng: (await import('../engine/rng.js')).createRng(42) });
+  assert(sim3.setEffort('2', { min: 40, max: 75 }) && sim3.setEffort('2', { min: 20, max: 150 }), 'consigne min/max acceptée et bornée');
+  assert(sim3.runners[1].manualMin === 0.3 && sim3.runners[1].manualMax === 1, 'bornes min/max clampées à 30-100 %');
+  assert(sim3.setEffort('2', { min: 80, max: 50 }), 'plage inversée redressée');
+  assert(sim3.runners[1].manualMin === 0.8 && sim3.runners[1].manualMax === 0.8, 'min ≤ max garanti');
+  sim3.setEffort('2', { min: 40, max: 80 });
+  sim3.step(5);
+  assert(sim3.runners[1].effort >= 0.4 - 1e-9 && sim3.runners[1].effort <= 0.8 + 1e-9, 'effort de peloton maintenu dans la plage min/max');
+  sim3.setEffort('2', { min: 40, max: 80 });
+  sim3.runners[1].ahead = null; sim3.runners[1].aheadGap = null;
+  const seg = sim3.segmentFor(sim3.runners[1]);
+  assert(sim3.manualPackEffort(sim3.runners[1], seg) === 0.4, 'peloton : effort minimum quand aucun skieur devant');
+  assert(sim3.setEffort('2', null) && !sim3.runners[1].manual, 'retour au mode automatique');
+}
+
 // Test API-like state payload
-const { default: _ } = { default: null };
 log('Tests terminés avec succès.');

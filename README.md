@@ -1,6 +1,6 @@
 # 🎿 Biathlon Academy
 
-**Biathlon Academy** est un jeu de management de biathlon multijoueur (et contre l'IA) : dirigez un club de biathlon, recrutez et formez vos athlètes, signez des sponsors, construisez votre academy, et vivez vos courses en **3D en direct** avec pente, vent, énergie et curseur d'effort.
+**Biathlon Academy** est un jeu de management de biathlon multijoueur (et contre l'IA) : dirigez un club de biathlon, recrutez et formez vos athlètes, signez des sponsors, construisez votre academy, et vivez vos courses en **3D en direct** avec pente, vent, énergie, aspiration et contrôle d'effort. Le monde actuel est **100 % masculin** : tous les athlètes et jeunes de l'academy sont des hommes.
 
 Le jeu est entièrement en français, servi par un serveur Node.js unique (REST + Socket.IO + SQLite) et un client React/Vite/Three.js. Il est pensé pour être déployé derrière Caddy sur le réseau Docker `cognixia-games`.
 
@@ -23,11 +23,11 @@ Le jeu est entièrement en français, servi par un serveur Node.js unique (REST 
 
 ## Fonctionnalités
 
-- **Monde généré** : 3 pays (🇫🇷 France, 🇩🇪 Allemagne, 🇳🇴 Norvège) × 3 divisions × 20 clubs = **180 clubs** et environ **1 265 athlètes**.
+- **Monde généré 100 % masculin** : 3 pays (🇫🇷 France, 🇩🇪 Allemagne, 🇳🇴 Norvège) × 3 divisions × 20 clubs = **180 clubs** et environ **1 265 athlètes** (les parties existantes migrent automatiquement les prénoms féminins vers des prénoms masculins du même pays).
 - **Multijoueur** : connexion avec un mot de passe maître + nom de manager, création d'une partie, partage d'un code à 6 caractères, choix d'un club libre. Tous les clubs non pris sont dirigés par l'IA.
 - **Saison complète** : 10 week-ends de course, 2 courses par week-end et par ligue (20 courses par ligue, **180 courses par saison**), classements, montées/descentes, palmarès.
 - **5 formats de course** : sprint, poursuite, individuel, mass start et relais (4 relayeurs).
-- **Course 3D en direct** : scène Three.js avec ruban de piste et relief, pas de tir, sapins, montagnes, skieurs animés, caméra poursuite ou vue globale, conditions météo (vent, température, neige) et **curseur d'effort** pour ses propres athlètes.
+- **Course 3D en direct** : scène Three.js avec ruban de piste et relief, pas de tir, sapins, montagnes, skieurs animés, caméras poursuite, rapprochée ou vue globale, fiche de caractéristiques de l'athlète sélectionné (les vôtres ou n'importe quel concurrent), conditions météo (vent, température, neige), aspiration et **contrôle d'effort** (un curseur, ou deux curseurs min/max en course de peloton).
 - **Simulation instantanée** ou **avancement automatique** du week-end pour les courses non jouées.
 - **Gestion complète du club** : effectif détaillé, attributs cachés des jeunes, confiance, forme, fatigue, moral d'équipe, entraînement hebdomadaire, intensité d'entraînement, infrastructures (5 bâtiments × 5 niveaux), academy de jeunes (détection, recrutement, promotion), sponsors avec partie fixe + primes, transferts (agents libres, clubs IA et clubs humains), salaires mensuels, primes de course, conservation de fin de saison.
 - **Interface responsive** en thème « nuit alpine ».
@@ -60,6 +60,8 @@ Chaque athlète possède 10 caractéristiques : **sprint, endurance, vitesse, pu
 - un **parcours préféré** (montagne, plaine, altitude…) qui influence la performance ;
 - des **traits de caractère** (leader, travailleur, fragile mentalement, ambitieux, irrégulier, etc.) ;
 - des états fluctuants : **forme**, **fatigue**, **confiance courte** (course à course), **confiance longue** (saison), **confiance en l'équipe** (dépend du temps de jeu et de la sélection).
+
+Tous les athlètes générés (clubs, agents libres et prospects de l'academy) sont des hommes.
 
 Les athlètes progressent chaque semaine selon l'intensité d'entraînement, les infrastructures et le fait d'avoir couru ou non. Ils gagnent aussi en confiance en participant aux courses.
 
@@ -107,10 +109,13 @@ L'**intensité d'entraînement** (léger, normal, intense) s'applique à tous vo
 Depuis le tableau de bord ou le calendrier, lancez **▶ Courir en direct** sur une course de votre ligue (vous devez être le créateur de la partie ou appartenir à la ligue concernée).
 
 - **Vue 3D Three.js** : ruban de piste coloré par type de terrain (montée, plat, descente, pas de tir), relief calculé à partir des pentes du parcours, portiques départ/arrivée, fanions du pas de tir, sapins et montagnes.
-- **Caméra** : `🎥 Poursuite` suit le coureur sélectionné, `🗺️ Vue globale` montre l'ensemble du parcours.
-- **HUD** : classement, distance, pente et type de terrain, énergie, vitesse, fautes, et alerte de tir (couché/debout avec temps restant).
+- **Sélection et fiche athlète** : l'onglet `Mes athlètes` affiche tous vos engagés sans troncature ; l'onglet `Tous` permet de sélectionner n'importe quel concurrent (même adverse). Le panneau `📊 Caractéristiques` montre ses attributs, son état, ses traits et ses statistiques (les potentiels et le profil caché restent réservés à vos propres athlètes). La sélection pilote la caméra, le HUD et, pour vos athlètes, les contrôles d'effort.
+- **Caméras** : `🎥 Poursuite` suit le coureur sélectionné, `🔍 Rapprochée` offre un gros plan dynamique sur lui, `🗺️ Vue globale` montre l'ensemble du parcours.
+- **HUD** : classement, distance, pente et type de terrain, énergie, vitesse, effort courant, fautes, alerte de tir (couché/debout avec temps restant) et **état d'aspiration** (skieur suivi et pourcentage d'énergie économisé).
 - **Météo** : température, qualité de la neige, vent (direction et vitesse). Le vent et la pente influencent la vitesse et le tir.
-- **Curseur d'effort** (30 % à 100 %) : déplacez-le pour l'un de **vos** athlètes pendant la course. Plus l'effort est élevé, plus l'athlète avance vite… mais plus son énergie chute vite, et une énergie trop basse fait s'effondrer la vitesse. Le mode **Automatique** laisse l'athlète gérer son effort. (Les gestionnaires de l'athlète voient les curseurs en direct via Socket.IO ; les autres spectateurs regardent la course.)
+- **Aspiration** : un skieur qui se trouve à moins de 25 m derrière un autre skieur (d'avancement) bénéficie d'une aspiration d'autant plus forte qu'il est proche. L'aspiration réduit sa dépense d'énergie et le protège partiellement du vent de face ; son efficacité augmente avec la caractéristique **aspiration** de l'athlète. Le mode automatique en tient compte.
+- **Curseur d'effort** (30 % à 100 %) : pour les formats sans peloton (sprint, individuel), réglez un effort fixe pour l'un de **vos** athlètes. Plus l'effort est élevé, plus l'athlète avance vite… mais plus son énergie chute vite, et une énergie trop basse fait s'effondrer la vitesse.
+- **Deux curseurs min/max en course de peloton** (poursuite, mass start, relais) : l'athlète reste dans la plage choisie et cale son effort pour rester dans les skis du skieur devant (gap cible ≈ 5 m, suivi jusqu'à 100 m) afin de profiter de l'aspiration. Sans skieur devant, il tient l'effort minimum. Le mode **Automatique** laisse l'athlète gérer son effort. (Les gestionnaires de l'athlète envoient les consignes en direct via Socket.IO ; les autres spectateurs regardent la course.)
 - **Fil de la course** : tirs (5 cibles par passage, pénalités en secondes selon le format) et arrivées en temps réel.
 - **Fin de course** : podium et accès direct au résultat complet (classement individuel ou relais, classement par équipe de la course, primes, points).
 
@@ -179,7 +184,7 @@ npm test
 
 Ce test vérifie la génération du monde, les règles d'effectif et d'étrangers, les sponsors, une saison complète (10 week-ends, 180 courses), l'intersaison, la validation des effectifs, la saison 2, les salaires, les primes, les montées/descentes et les résultats de course.
 
-Le dépôt a également été validé par un test d'API HTTP + Socket.IO couvrant l'authentification, la création/rejoint de partie, le choix d'équipe, l'academy, les infrastructures, le marché (agents libres, clubs IA, offres entre humains), les alignements automatiques, une course en direct avec curseur d'effort, une course instantanée, l'avancement des week-ends et l'intersaison ; ainsi que par un test navigateur (Playwright) parcourant toute l'interface, y compris la course 3D en direct.
+Le dépôt a également été validé par un test d'API HTTP + Socket.IO couvrant l'authentification, la création/rejoint de partie, le choix d'équipe, l'academy, les infrastructures, le marché (agents libres, clubs IA, offres entre humains), les alignements automatiques, une course en direct avec curseur d'effort, une course instantanée, l'avancement des week-ends et l'intersaison ; ainsi que par un test navigateur (Playwright) parcourant toute l'interface, y compris la course 3D en direct, la sélection d'athlètes, la fiche de caractéristiques, la caméra rapprochée et les curseurs d'effort.
 
 ---
 
@@ -302,14 +307,16 @@ Toutes les routes `/api/*` (sauf `/api/meta` et `/api/auth/login`) attendent l'e
 | `POST` | `/api/races/:raceId/start` | `{ mode: 'live' \| 'instant' }` : lance la course en direct ou la simule immédiatement. |
 
 Le snapshot compact d'une course (`snap.r`) contient un tableau par coureur :
-`[key, dist, speed, energy, effort, flags, rangeLeft, misses, rank, finishTime, leg, started, rangeTotal]`.
-`flags` est un masque binaire : `1` = au pas de tir, `2` = arrivé, `4` = relais terminé pour ce relayeur. En relais, les clés sont `${athleteId}:${leg}`.
+`[key, dist, speed, energy, effort, flags, rangeLeft, misses, rank, finishTime, leg, started, rangeTotal, draft, draftBy]`.
+`flags` est un masque binaire : `1` = au pas de tir, `2` = arrivé, `4` = relais terminé pour ce relayeur. `draft` (0 à 1) est l'intensité de l'aspiration et `draftBy` la clé du skieur suivi (chaîne vide sinon). En relais, les clés sont `${athleteId}:${leg}`.
+
+Les `entrants` de `liveInfo` contiennent les caractéristiques publiques de chaque athlète (attributs, âge, traits, état, valeur, salaire, statistiques) ; `potentials`, `potentialOverall` et `hidden` ne sont inclus que pour les athlètes de votre équipe (selon `myTeamId`).
 
 ### Socket.IO
 
 Authentification via `auth: { token }`. Événements :
 
-- Client → serveur : `game:join { gameId }`, `race:effort { raceId, athleteId, effort, reqId? }` (`effort` : nombre 0-100 ou `'auto'`).
+- Client → serveur : `game:join { gameId }`, `race:effort { raceId, athleteId, effort, reqId? }` (`effort` : nombre 0-100 ou `'auto'`) ou `race:effort { raceId, athleteId, effortMin, effortMax, reqId? }` pour une plage de peloton (0-100, `min ≤ max`, bornée à 30-100).
 - Serveur → client : `game:update { reason }`, `race:started { raceId, gameId }`, `race:tick { raceId, t, r, ev, done }`, `race:finished { raceId, gameId }`, `race:error { raceId, message }`, `race:effort:ack { reqId, ok, error? }`.
 
 Les ticks de course arrivent toutes les 200 ms (5 s de course simulée par tick). Les événements de course (`ev`) décrivent les tirs (`{ k, type: 'shoot', stage, hits, misses, pen, dur, t }`), les arrivées (`{ k, type: 'finish', t, time }`) et les passages de relais (`{ k, type: 'handoff', t }`).

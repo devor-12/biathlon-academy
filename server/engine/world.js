@@ -3,8 +3,9 @@ import { get, all, run, tx } from '../db.js';
 import {
   COUNTRIES, COUNTRY_BY_CODE, COUNTRY_CODES, DIVISIONS, DIVISION_RULES, TEAMS_PER_DIVISION, RACE_TYPES,
   EVENT_PROGRAM, EVENT_COUNT, INFRA_DEFAULT, BUDGET_BY_DIVISION, LEVEL_BY_DIVISION, MAX_FOREIGN, RETENTION_RATE,
+  PREVIOUSLY_GENERATED_FEMALE_NAMES,
 } from './data.js';
-import { createRng, clamp, round1 } from './rng.js';
+import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
   generateAthlete, raceScore, developWeekly, ageOffseason, ratingOf,
 } from './athletes.js';
@@ -581,6 +582,26 @@ export function academyCapacity(level) {
 
 export function academyProspectCount(gameId, teamId) {
   return get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=1 AND retired=0`, gameId, teamId).c;
+}
+
+// Migration douce des parties existantes : remplace les prénoms féminins générés
+// avant le passage à un monde 100 % masculin par un prénom masculin du même pays.
+export function migrateToMaleOnlyNames() {
+  const banned = new Set(PREVIOUSLY_GENERATED_FEMALE_NAMES);
+  const rows = all(`SELECT id, country, first_name FROM athletes`);
+  let changed = 0;
+  tx(() => {
+    for (const row of rows) {
+      if (!banned.has(row.first_name)) continue;
+      const pool = COUNTRY_BY_CODE[row.country]?.firstNames || COUNTRY_BY_CODE.FRA.firstNames;
+      const replacement = pool[hashStr(String(row.id)) % pool.length];
+      if (replacement && replacement !== row.first_name) {
+        run(`UPDATE athletes SET first_name=? WHERE id=?`, replacement, row.id);
+        changed++;
+      }
+    }
+  });
+  return changed;
 }
 
 export function generateProspects(gameId, team, rng, count) {

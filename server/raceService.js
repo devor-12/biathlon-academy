@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from './db.js';
 import {
   RACE_TYPES, DIVISION_RULES, SALARY_MONTHS_EVENTS, COUNTRY_BY_CODE, MAX_FOREIGN, RETENTION_RATE, FACILITIES,
+  PURE_ATTRS, TRAITS,
 } from './engine/data.js';
 import { createRng, clamp, round1, hashStr } from './engine/rng.js';
 import {
@@ -47,23 +48,17 @@ export function buildEntrants(race, course) {
       const extra = autoSelectAthletes(athletes, race, required, course).filter((a) => !selected.some((s) => s.id === a.id));
       selected = [...selected, ...extra].slice(0, required);
     }
-    if (race.type === 'relay') {
-      selected.forEach((a, leg) => {
-        entrants.push({
-          key: `${a.id}:${leg}`, athleteId: a.id, teamId: team.id, teamName: team.name, bib: bib++, name: fullName(a), country: a.country,
-          leg, attrs: a.attrs, hidden: a.hidden, character: a.character, form: a.form, fatigue: a.fatigue, confShort: a.confShort,
-          confLong: a.confLong, teamConf: a.teamConf, autoBias: tacticBias(tactic), startAt: 0,
-        });
+    const pushEntrant = (a, leg) => {
+      entrants.push({
+        key: `${a.id}:${leg}`, athleteId: a.id, teamId: team.id, teamName: team.name, bib: bib++, name: fullName(a), country: a.country,
+        leg, age: a.age, attrs: a.attrs, potentials: a.potentials, hidden: a.hidden, character: a.character, form: a.form,
+        fatigue: a.fatigue, confShort: a.confShort, confLong: a.confLong, teamConf: a.teamConf, value: a.value, salary: a.salary,
+        seasonPoints: a.seasonPoints, careerPoints: a.careerPoints, seasonRaces: a.seasonRaces, careerRaces: a.careerRaces,
+        retained: a.retained, autoBias: tacticBias(tactic), startAt: 0,
       });
-    } else {
-      selected.forEach((a) => {
-        entrants.push({
-          key: `${a.id}:0`, athleteId: a.id, teamId: team.id, teamName: team.name, bib: bib++, name: fullName(a), country: a.country,
-          leg: 0, attrs: a.attrs, hidden: a.hidden, character: a.character, form: a.form, fatigue: a.fatigue, confShort: a.confShort,
-          confLong: a.confLong, teamConf: a.teamConf, autoBias: tacticBias(tactic), startAt: 0,
-        });
-      });
-    }
+    };
+    if (race.type === 'relay') selected.forEach((a, leg) => pushEntrant(a, leg));
+    else selected.forEach((a) => pushEntrant(a, 0));
   }
   return entrants;
 }
@@ -254,10 +249,13 @@ export function setIo(io) {
   ioRef = io;
 }
 
-export function getLiveInfo(raceId) {
+export function getLiveInfo(raceId, viewerTeamId = null) {
   const l = live.get(raceId);
   if (!l) return null;
-  return { raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: l.entrants, snapshot: l.sim.snapshot(), live: true };
+  return {
+    raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: metaOf(l.sim, viewerTeamId),
+    snapshot: l.sim.snapshot(), live: true,
+  };
 }
 
 export function isRaceLive(raceId) {
@@ -269,10 +267,35 @@ export function gameHasLive(gameId) {
   return false;
 }
 
-function metaOf(sim) {
-  return sim.runners.map((r) => ({
-    key: r.key, athleteId: r.athleteId, name: r.name, teamId: r.teamId, teamName: r.teamName, bib: r.bib, country: r.country, leg: r.leg, legStart: round1(r.legStart),
-  }));
+function metaOf(sim, viewerTeamId = null) {
+  return sim.runners.map((r) => {
+    const raw = r.rawAttrs || r.attrs || {};
+    const c = COUNTRY_BY_CODE[r.country];
+    const own = !!viewerTeamId && r.teamId === viewerTeamId;
+    const out = {
+      key: r.key, athleteId: r.athleteId, name: r.name, teamId: r.teamId, teamName: r.teamName, bib: r.bib,
+      country: r.country, flag: c?.flag || '', countryName: c?.name || r.country, leg: r.leg, legStart: round1(r.legStart),
+      age: r.age,
+      attrs: Object.fromEntries(PURE_ATTRS.map((k) => [k, round1(raw[k] ?? 0)])),
+      overall: ratingOf(raw),
+      character: r.character || [],
+      traitLabels: (r.character || []).map((t) => ({ key: t, ...(TRAITS[t] || {}) })),
+      form: round1(r.form ?? 50), fatigue: round1(r.fatigue ?? 0),
+      confShort: round1(r.confShort ?? 50), confLong: round1(r.confLong ?? 50), teamConf: round1(r.teamConf ?? 50),
+      value: r.value, salary: r.salary,
+      seasonPoints: round1(r.seasonPoints || 0), seasonRaces: r.seasonRaces || 0,
+      careerRaces: r.careerRaces || 0, careerPoints: round1(r.careerPoints || 0),
+    };
+    if (own) {
+      const potentials = r.potentials || {};
+      out.potentials = Object.fromEntries(PURE_ATTRS.map((k) => [k, round1(potentials[k] ?? raw[k] ?? 0)]));
+      const avgPot = PURE_ATTRS.reduce((s, k) => s + (potentials[k] ?? raw[k] ?? 0), 0) / PURE_ATTRS.length;
+      out.potentialOverall = round1(avgPot);
+      out.hidden = r.hidden;
+      out.retained = !!r.retained;
+    }
+    return out;
+  });
 }
 
 function makeSim(race) {
@@ -311,8 +334,8 @@ export function startRace({ raceId, mode }) {
     return { live: false, result };
   }
   run(`UPDATE races SET status='live' WHERE id=?`, raceId);
-  const meta = metaOf(sim);
-  const entry = { sim, raceId, gameId: race.game_id, entrants: meta, timer: null };
+  const meta = metaOf(sim, null);
+  const entry = { sim, raceId, gameId: race.game_id, timer: null };
   live.set(raceId, entry);
   if (ioRef) {
     ioRef.to(`game:${race.game_id}`).emit('race:started', { raceId, gameId: race.game_id });
@@ -345,15 +368,41 @@ export function startRace({ raceId, mode }) {
   return { live: true, alreadyLive: false, meta, course, type: race.type };
 }
 
-export function applyEffort({ raceId, userId, athleteId, effort }) {
+export function applyEffort({ raceId, userId, athleteId, effort, effortMin, effortMax, min, max }) {
   const entry = live.get(raceId);
   if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };
   const member = get(`SELECT * FROM members WHERE game_id=? AND user_id=?`, entry.gameId, userId);
   if (!member || !member.team_id) return { ok: false, error: 'Vous ne managez aucune équipe.' };
   const runner = entry.sim.runners.find((r) => r.athleteId === athleteId);
   if (!runner || runner.teamId !== member.team_id) return { ok: false, error: 'Cet athlète n’est pas dans votre équipe.' };
-  const ok = entry.sim.setEffort(athleteId, effort === null || effort === undefined || effort === 'auto' ? null : Number(effort));
-  return { ok };
+
+  const lo = effortMin ?? min;
+  const hi = effortMax ?? max;
+  const hasRange = lo !== undefined && lo !== null || hi !== undefined && hi !== null;
+  const isAuto = effort === null || effort === undefined || effort === 'auto'
+    || (effort && typeof effort === 'object' && effort.effort === 'auto');
+  let spec;
+  if (hasRange) {
+    spec = { min: lo, max: hi };
+  } else if (isAuto) {
+    spec = null;
+  } else if (effort && typeof effort === 'object') {
+    spec = effort.effort !== undefined ? effort.effort : effort;
+  } else {
+    spec = effort;
+  }
+  if (spec && typeof spec === 'object') {
+    const a = spec.min ?? spec.effortMin;
+    const b = spec.max ?? spec.effortMax;
+    if (a === undefined && b === undefined) return { ok: false, error: 'Effort invalide.' };
+    if ((a !== undefined && !Number.isFinite(Number(a))) || (b !== undefined && !Number.isFinite(Number(b)))) {
+      return { ok: false, error: 'Effort invalide.' };
+    }
+  } else if (spec !== null && !Number.isFinite(Number(spec))) {
+    return { ok: false, error: 'Effort invalide.' };
+  }
+  const ok = entry.sim.setEffort(athleteId, spec);
+  return { ok, error: ok ? undefined : 'Effort invalide.' };
 }
 
 // ---------------------------------------------------------------------------

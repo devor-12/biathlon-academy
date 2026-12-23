@@ -169,6 +169,7 @@ function raceMeta(race, myTeamId, game) {
     raceIndex: race.race_index,
     type: race.type,
     typeName: def.name,
+    pack: !!def.pack,
     description: def.description,
     weight: race.weight,
     distance: def.distance,
@@ -892,7 +893,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
   if (!member) throw new Error('Vous n’êtes pas membre de cette partie.');
   const myTeamId = member.team_id || null;
   const meta = raceMeta(race, myTeamId, game);
-  const liveInfo = RS.getLiveInfo(race.id);
+  const liveInfo = RS.getLiveInfo(race.id, myTeamId);
   res.json({
     ...meta,
     course: JSON.parse(race.course),
@@ -944,7 +945,11 @@ io.on('connection', (socket) => {
   });
   socket.on('race:effort', (payload = {}) => {
     try {
-      const r = RS.applyEffort({ raceId: payload.raceId, userId: socket.user.id, athleteId: payload.athleteId, effort: payload.effort });
+      const r = RS.applyEffort({
+        raceId: payload.raceId, userId: socket.user.id, athleteId: payload.athleteId,
+        effort: payload.effort, effortMin: payload.effortMin, effortMax: payload.effortMax,
+        min: payload.min, max: payload.max,
+      });
       if (payload.reqId) socket.emit('race:effort:ack', { reqId: payload.reqId, ok: r.ok, error: r.error });
     } catch (err) {
       if (payload.reqId) socket.emit('race:effort:ack', { reqId: payload.reqId, ok: false, error: err.message });
@@ -970,6 +975,9 @@ app.use((err, req, res, next) => {
   console.error(err);
   res.status(err.status || 500).json({ error: err.message || 'Erreur serveur' });
 });
+
+const migratedNames = W.migrateToMaleOnlyNames();
+if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🎿 Biathlon Academy server prêt sur http://0.0.0.0:${PORT}`);
