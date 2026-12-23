@@ -7,7 +7,8 @@ services:
     environment:
       MASTER_PASSWORD: ${MASTER_PASSWORD:?Définissez MASTER_PASSWORD dans un fichier .env}
       PORT: 4500
-      DATA_DIR: /data5    volumes:
+      DATA_DIR: /data
+    volumes:
       - biathlon-data:/data
     networks:
       - cognixia-games
