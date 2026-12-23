@@ -1,0 +1,21 @@
+services:
+  biathlon-academy:
+    build: .
+    image: biathlon-academy:latest
+    container_name: biathlon-academy
+    restart: unless-stopped
+    environment:
+      MASTER_PASSWORD: ${MASTER_PASSWORD:?Définissez MASTER_PASSWORD dans un fichier .env}
+      PORT: 4000
+      DATA_DIR: /data
+    volumes:
+      - biathlon-data:/data
+    networks:
+      - cognixia-games
+
+networks:
+  cognixia-games:
+    external: true
+
+volumes:
+  biathlon-data:

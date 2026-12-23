@@ -1,0 +1,139 @@
+import { useMemo, useState } from 'react';
+import { api } from '../api';
+import { Bar, Modal, OverallBadge } from '../ui';
+import { RACE_ICONS, TACTICS, attrColor, traitSummary } from '../util';
+
+export default function LineupModal({ race, state, meta, onClose, onSaved }: { race: any; state: any; meta: any; onClose: () => void; onSaved: (msg?: string) => void }) {
+  const gameId = state.game.id;
+  const required = race.type === 'relay' ? 4 : state.team.rules.starters;
+  const seniors = useMemo(
+    () => state.roster.filter((a: any) => !a.academy).sort((a: any, b: any) => b.overall - a.overall),
+    [state.roster],
+  );
+  const validIds = new Set(seniors.map((a: any) => a.id));
+  const [selected, setSelected] = useState<string[]>((race.lineup?.athleteIds || []).filter((id: string) => validIds.has(id)).slice(0, required));
+  const [tactic, setTactic] = useState(race.lineup?.tactic || 'balanced');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+
+  function toggle(id: string) {
+    setError('');
+    setInfo('');
+    setSelected((cur) => {
+      if (cur.includes(id)) return cur.filter((x) => x !== id);
+      if (cur.length >= required) return cur;
+      return [...cur, id];
+    });
+  }
+
+  async function save() {
+    setError('');
+    if (selected.length !== required) {
+      setError(`Sélectionnez exactement ${required} athlète${required > 1 ? 's' : ''} (actuellement ${selected.length}).`);
+      return;
+    }
+    setBusy('save');
+    try {
+      await api(`/games/${gameId}/lineup`, { method: 'POST', body: { raceId: race.id, athleteIds: selected, tactic } });
+      onSaved(`Alignement enregistré pour le ${race.typeName.toLowerCase()} (${selected.length} athlètes).`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function auto() {
+    setBusy('auto');
+    setError('');
+    setInfo('');
+    try {
+      const res = await api(`/games/${gameId}/lineup/auto`, { method: 'POST', body: { raceId: race.id, tactic } });
+      setSelected(res.lineup.athleteIds);
+      setInfo('Sélection automatique proposée : la meilleure équipe disponible a été choisie. Vous pouvez l’ajuster puis enregistrer.');
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <Modal
+      title={`${RACE_ICONS[race.type]} ${race.typeName} – ${race.eventName}`}
+      onClose={onClose}
+      wide
+      footer={
+        <div className="lineup-foot">
+          <span className={`counter ${selected.length === required ? 'ok' : 'warn'}`}>{selected.length} / {required} sélectionné{selected.length > 1 ? 's' : ''}</span>
+          <div className="row gap">
+            <button className="btn btn-secondary" onClick={auto} disabled={!!busy}>✨ Sélection auto</button>
+            <button className="btn btn-secondary" onClick={onClose}>Annuler</button>
+            <button className="btn btn-primary" onClick={save} disabled={!!busy || selected.length !== required}>
+              {busy === 'save' ? 'Enregistrement…' : 'Enregistrer l’alignement'}
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="lineup-info">
+        <p>{race.description}</p>
+        <p className="muted small">
+          {race.courseInfo.kindName} · {race.courseInfo.wind.label} {race.courseInfo.wind.speed} m/s · {race.courseInfo.temp} °C · {race.courseInfo.snow} · poids des points ×{race.weight}
+        </p>
+        {race.type === 'relay' && <p className="small note">🤝 Relais : l’ordre de sélection correspond à l’ordre de passage (1er, 2e, 3e et 4e relayeur).</p>}
+        {race.type !== 'relay' && required > state.roster.filter((a: any) => !a.academy).length && (
+          <p className="small neg">⚠️ Votre effectif est trop court pour cette division : il faut {required} athlètes professionnels.</p>
+        )}
+      </div>
+
+      <div className="tactic-row">
+        {TACTICS.map((t) => (
+          <button key={t.key} className={`tactic-card ${tactic === t.key ? 'active' : ''}`} onClick={() => setTactic(t.key)} type="button">
+            <strong>{t.label}</strong>
+            <span>{t.desc}</span>
+          </button>
+        ))}
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+      {info && <div className="alert alert-ok">{info}</div>}
+
+      <div className="lineup-list">
+        {seniors.map((a: any) => {
+          const idx = selected.indexOf(a.id);
+          const isSel = idx >= 0;
+          const full = !isSel && selected.length >= required;
+          const pref = a.hidden?.preferredType === race.type;
+          return (
+            <button
+              key={a.id}
+              type="button"
+              className={`lineup-row ${isSel ? 'selected' : ''} ${full ? 'full' : ''}`}
+              onClick={() => toggle(a.id)}
+              disabled={full}
+            >
+              <span className="lineup-check">{isSel ? (race.type === 'relay' ? idx + 1 : '✓') : ''}</span>
+              <OverallBadge value={a.overall} small />
+              <span className="flag">{a.flag}</span>
+              <span className="lineup-name">
+                <strong>{a.name}</strong>
+                <span className="muted small">
+                  {a.age} ans · {traitSummary(a.traitLabels)}
+                  {pref && <span className="pref-badge" title="Course préférée : +2 dans toutes les caractéristiques pures et +5 de confiance"> ⭐ course préférée</span>}
+                </span>
+              </span>
+              <span className="lineup-state">
+                <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={5} /></span>
+                <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={5} /></span>
+              </span>
+              <span className="lineup-pts" title="Points marqués cette saison">{a.seasonPoints}<small> pts</small></span>
+            </button>
+          );
+        })}
+      </div>
+      {tactic === 'aggressive' && <p className="muted small">Tactique offensive : les athlètes partiront sur un rythme élevé (effort automatique +7 %). En course en direct, vous pourrez reprendre la main sur le curseur d’effort.</p>}
+    </Modal>
+  );
+}

@@ -1,0 +1,23 @@
+{
+  "name": "biathlon-academy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Biathlon Academy - un jeu de management de biathlon (clubs, divisions, transferts, sponsors, courses 3D)",
+  "scripts": {
+    "dev:server": "node server/index.js",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node server/test/season.test.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

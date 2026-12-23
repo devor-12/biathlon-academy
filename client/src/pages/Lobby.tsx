@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import { Loading, StatusBadge, useMeta } from '../ui';
+import { PHASE_LABEL } from '../util';
+
+export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (gameId: string) => void; onLogout: () => void }) {
+  const meta = useMeta();
+  const [games, setGames] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [createName, setCreateName] = useState(`Ligue de ${user.name}`);
+  const [joinCode, setJoinCode] = useState('');
+  const [busy, setBusy] = useState('');
+  const [showCreate, setShowCreate] = useState(false);
+  const timer = useRef<any>(null);
+
+  async function load(silent = false) {
+    try {
+      const res = await api('/games');
+      setGames(res.games);
+    } catch (e: any) {
+      if (!silent) setError(e.message);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    timer.current = setInterval(() => load(true), 8000);
+    return () => clearInterval(timer.current);
+  }, []);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy('create');
+    try {
+      const res = await api('/games', { method: 'POST', body: { name: createName } });
+      onOpen(res.game.id);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function join(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setMsg('');
+    setBusy('join');
+    try {
+      const res = await api('/games/join', { method: 'POST', body: { code: joinCode } });
+      onOpen(res.game.id);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function enter(g: any) {
+    setError('');
+    setMsg('');
+    try {
+      if (!g.myTeam) await api('/games/join', { method: 'POST', body: { code: g.code } });
+      onOpen(g.id);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <div className="lobby-page">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-icon">🎿</span>
+          <span>Biathlon <b>Academy</b></span>
+        </div>
+        <div className="topbar-right">
+          <span className="user-chip">👤 {user.name}</span>
+          <button className="btn btn-ghost" onClick={onLogout}>Déconnexion</button>
+        </div>
+      </header>
+
+      <main className="lobby-main">
+        <section className="lobby-hero">
+          <div>
+            <h1>Salon des parties</h1>
+            <p className="muted">
+              Créez une partie et partagez son code à vos amis, ou rejoignez une partie existante. Les clubs non pris par un manager
+              sont dirigés par l’IA. Les {meta.divisions.length} divisions de chaque pays comptent 20 clubs.
+            </p>
+          </div>
+          <div className="lobby-actions">
+            <button className="btn btn-primary btn-lg" onClick={() => setShowCreate((v) => !v)}>
+              ＋ Créer une partie
+            </button>
+            <form className="join-form" onSubmit={join}>
+              <input
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="CODE"
+                maxLength={6}
+                className="code-input"
+              />
+              <button className="btn btn-secondary" disabled={busy === 'join' || joinCode.length < 4}>
+                {busy === 'join' ? '…' : 'Rejoindre'}
+              </button>
+            </form>
+          </div>
+        </section>
+
+        {showCreate && (
+          <form className="create-panel" onSubmit={create}>
+            <div>
+              <strong>Nouvelle partie</strong>
+              <p className="muted small">
+                180 clubs, plus de 1 200 athlètes, 3 pays (France, Allemagne, Norvège) et 10 week-ends de course par saison sont générés.
+              </p>
+            </div>
+            <div className="create-row">
+              <input value={createName} onChange={(e) => setCreateName(e.target.value)} maxLength={40} placeholder="Nom de la partie" required />
+              <button className="btn btn-primary" disabled={busy === 'create'}>
+                {busy === 'create' ? 'Génération du monde…' : 'Créer et ouvrir'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {error && <div className="alert alert-error">{error}</div>}
+        {msg && <div className="alert alert-ok">{msg}</div>}
+
+        {!games ? (
+          <Loading text="Chargement des parties…" />
+        ) : games.length === 0 ? (
+          <div className="empty big">
+            <span>🏔️</span>
+            <p>Aucune partie pour le moment. Créez la première et invitez vos amis !</p>
+          </div>
+        ) : (
+          <div className="game-grid">
+            {games.map((g) => (
+              <div key={g.id} className={`game-card ${g.myTeam ? 'mine' : ''}`}>
+                <div className="game-card-head">
+                  <div>
+                    <h3>{g.name}</h3>
+                    <div className="game-meta">
+                      <span className="mono code-pill">{g.code}</span>
+                      <StatusBadge status={g.phase} />
+                      <span className="muted small">Saison {g.season}</span>
+                    </div>
+                  </div>
+                  <div className="game-players-count">
+                    <strong>{g.playerCount}</strong>
+                    <span>manager{g.playerCount > 1 ? 's' : ''} humain{g.playerCount > 1 ? 's' : ''}</span>
+                  </div>
+                </div>
+                <div className="game-card-body">
+                  {g.phase === 'season' ? (
+                    <div className="small muted">Week-end {Math.min(g.currentEvent + 1, g.eventCount)} / {g.eventCount}</div>
+                  ) : (
+                    <div className="small muted">{PHASE_LABEL[g.phase]}</div>
+                  )}
+                  <div className="player-list">
+                    {g.players.filter((p: any) => p.teamName).map((p: any) => (
+                      <div key={p.userId} className="player-row">
+                        <span>👤 {p.name}</span>
+                        <span className="muted">{p.teamName}</span>
+                      </div>
+                    ))}
+                    {g.players.filter((p: any) => !p.teamName).map((p: any) => (
+                      <div key={p.userId} className="player-row">
+                        <span>👤 {p.name}</span>
+                        <span className="muted">en attente d’équipe</span>
+                      </div>
+                    ))}
+                    {g.playerCount === 0 && <div className="muted small">Toutes les équipes sont dirigées par l’IA pour l’instant.</div>}
+                  </div>
+                </div>
+                <div className="game-card-foot">
+                  {g.myTeam?.teamName ? (
+                    <span className="my-team-label">Votre club : {g.myTeam.teamName}</span>
+                  ) : (
+                    <span className="muted small">Aucune équipe choisie</span>
+                  )}
+                  <button className="btn btn-primary" onClick={() => enter(g)}>
+                    {g.myTeam || g.isOwner ? 'Entrer' : 'Rejoindre'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

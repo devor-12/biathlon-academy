@@ -1,0 +1,432 @@
+import { RACE_TYPES } from './data.js';
+import { clamp, round1, round2 } from './rng.js';
+import { effectiveAttrs } from './athletes.js';
+import { windInfo } from './course.js';
+
+const PENALTY = { individual: 60, default: 25 };
+const has = (r, t) => r.character.includes(t);
+
+export function formatTime(sec) {
+  if (sec == null || !isFinite(sec)) return '—';
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+const POINTS = [90, 75, 60, 50, 45, 40, 36, 32, 29, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+
+export function racePoints(rank, weight) {
+  if (rank < 1 || rank > POINTS.length) return 0;
+  return Math.round(POINTS[rank - 1] * weight * 10) / 10;
+}
+
+export function racePrize(type, rank) {
+  const def = RACE_TYPES[type];
+  if (!def || rank < 1 || rank > POINTS.length) return 0;
+  const share = (POINTS[rank - 1] / 90) * (0.75 + 0.25 * def.weight);
+  return Math.round((def.prizeBase * share) / 10) * 10;
+}
+
+export class RaceSim {
+  constructor({ race, course, entrants, rng }) {
+    this.race = race;
+    this.course = course;
+    this.rng = rng;
+    this.def = RACE_TYPES[race.type];
+    this.isRelay = race.type === 'relay';
+    this.legCount = this.isRelay ? this.def.legs : 1;
+    this.legLen = this.isRelay ? this.def.legDistance : course.total;
+    this.total = course.total;
+    this.wind = windInfo(course.wind);
+    this.t = 0;
+    this.done = false;
+    this.pendingEvents = [];
+    this.stops = course.segments
+      .filter((s) => s.kind === 'range')
+      .map((s) => ({ start: s.start, end: s.start + s.len, shoot: s.shoot, lap: s.lap }));
+    this.runners = entrants.map((e, i) => this.makeRunner(e, i));
+    this.teamRunners = new Map();
+    for (const r of this.runners) {
+      if (!this.teamRunners.has(r.teamId)) this.teamRunners.set(r.teamId, []);
+      this.teamRunners.get(r.teamId).push(r);
+    }
+    for (const arr of this.teamRunners.values()) arr.sort((a, b) => a.leg - b.leg);
+    this.maxT = this.total / 1.6 + 4200;
+  }
+
+  makeRunner(e, i) {
+    const eff = effectiveAttrs({ attrs: e.attrs, hidden: e.hidden }, this.race.type, this.course.kind);
+    const pref = e.hidden && e.hidden.preferredType === this.race.type;
+    const leg = e.leg || 0;
+    const legStart = leg * this.legLen;
+    const legEnd = legStart + this.legLen;
+    const character = e.character || [];
+    const startAt = e.startAt != null ? e.startAt : 0;
+    let base =
+      0.7 + (e.attrs.endurance - 50) * 0.0015 + (pref ? 0.015 : 0) + (e.autoBias || 0) + (character.includes('professional') ? 0.03 : 0);
+    if (this.isRelay) base -= 0.02;
+    base = clamp(base, 0.55, 0.92);
+    const stops = this.stops.filter((s) => s.start >= legStart && s.start < legEnd);
+    return {
+      key: e.key,
+      index: i,
+      athleteId: e.athleteId,
+      teamId: e.teamId,
+      teamName: e.teamName || '',
+      bib: e.bib,
+      name: e.name,
+      country: e.country,
+      leg,
+      legStart,
+      legEnd,
+      stops,
+      nextStopIdx: 0,
+      dist: legStart,
+      energy: 100,
+      speed: 0,
+      effort: base,
+      manual: false,
+      manualEffort: 0.7,
+      autoBase: base,
+      noise: 0,
+      attrs: eff,
+      character,
+      mental: eff.mental,
+      form: e.form ?? 50,
+      fatigue: e.fatigue ?? 0,
+      confShort: clamp((e.confShort ?? 50) + (pref ? 5 : 0), 0, 100),
+      inconsistent: character.includes('inconsistent'),
+      misses: 0,
+      stage: null,
+      inRange: false,
+      rangeLeft: 0,
+      rangeTotal: 0,
+      started: leg === 0 && startAt <= 0,
+      startAt: leg === 0 ? startAt : Infinity,
+      legDone: false,
+      finished: false,
+      finishTime: null,
+      draft: 0,
+      segIdx: 0,
+    };
+  }
+
+  segmentFor(r) {
+    const segs = this.course.segments;
+    let idx = r.segIdx;
+    if (idx < 0 || idx >= segs.length || r.dist < segs[idx].start) idx = 0;
+    while (idx < segs.length - 1 && r.dist >= segs[idx].start + segs[idx].len) idx++;
+    r.segIdx = idx;
+    return segs[idx];
+  }
+
+  autoEffort(r, seg) {
+    const frac = clamp((r.legEnd - r.dist) / this.legLen, 0, 1);
+    let e = r.autoBase + r.noise;
+    if (r.energy < 28 && frac > 0.15) e -= 0.14;
+    else if (r.energy < 48 && frac > 0.4) e -= 0.07;
+    if (frac < 0.1) e += 0.28;
+    else if (frac < 0.22) e += 0.12;
+    else if (frac < 0.4) e += 0.04;
+    if (seg.grad > 3) e += (r.attrs.power - 55) * 0.002;
+    if (r.misses >= 2 && r.mental < 55) e -= 0.05;
+    if (has(r, 'clutch') && frac < 0.1) e += 0.08;
+    return clamp(e, 0.35, 1.0);
+  }
+
+  computeSpeed(r, seg) {
+    const a = r.attrs;
+    const i = r.effort;
+    let v = 4.3 + a.speed * 0.035;
+    v *= 0.55 + 0.55 * i;
+    const grad = seg.grad;
+    if (grad > 0) v /= 1 + (grad * 0.085 * (1 - a.power / 170));
+    else if (grad < 0) v *= Math.min(1.45, 1 + -grad * 0.045);
+    const remain = r.legEnd - r.dist;
+    if (remain < 900) {
+      v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'clutch') ? 1.35 : 1);
+    }
+    const draftFactor = 1 - (a.aspiration / 100) * 0.65 * r.draft;
+    v *= 1 - 0.012 * this.wind.head * draftFactor;
+    if (r.energy < 20) v *= 0.62 + 0.38 * (r.energy / 20);
+    v *= 1 - Math.min(0.12, r.fatigue / 800);
+    v *= 1 + (r.confShort - 50) / 2500;
+    v *= 1 + (r.form - 50) / 3000;
+    v *= 1 + r.noise * 0.6;
+    return Math.max(1.0, v);
+  }
+
+  enterRange(r, stop) {
+    const isProne = stop.shoot === 'prone';
+    const prec = isProne ? r.attrs.pronePrecision : r.attrs.standingPrecision;
+    const spd = isProne ? r.attrs.proneSpeed : r.attrs.standingSpeed;
+    const w = this.wind;
+    const windPenalty =
+      w.cross * (isProne ? 0.014 : 0.024) * clamp(1.25 - prec / 180, 0.35, 1.2) + Math.max(0, w.head) * (isProne ? 0.004 : 0.007);
+    const fatPenalty = r.fatigue / 600 + (r.energy < 25 ? 0.05 : 0);
+    const confBonus = (r.confShort - 50) / 450;
+    const mentalBonus = (r.mental - 50) / 650;
+    const base = isProne ? 0.94 : 0.87;
+    const p = clamp(base + (prec - 50) / 210 + confBonus + mentalBonus - windPenalty - fatPenalty, 0.12, 0.985);
+    let misses = 0;
+    const shots = [];
+    for (let s = 0; s < 5; s++) {
+      const hit = this.rng() < p;
+      shots.push(hit ? 1 : 0);
+      if (!hit) misses++;
+    }
+    let shootTime = (isProne ? 20 : 24) - (spd - 50) * 0.07 + r.fatigue * 0.035 + (this.rng() - 0.5) * 3;
+    shootTime = clamp(shootTime, 11, 42);
+    const penPerMiss = this.race.type === 'individual' ? PENALTY.individual : PENALTY.default;
+    r.rangeTotal = round1(shootTime + misses * penPerMiss);
+    r.rangeLeft = r.rangeTotal;
+    r.misses += misses;
+    r.stage = stop.shoot;
+    r.inRange = true;
+    r.speed = 0;
+    return { k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses, pen: penPerMiss, dur: r.rangeTotal, t: round1(this.t) };
+  }
+
+  finishLeg(r, events) {
+    r.speed = 0;
+    if (this.isRelay && r.leg < this.legCount - 1) {
+      r.legDone = true;
+      const next = this.teamRunners.get(r.teamId).find((x) => x.leg === r.leg + 1);
+      if (next) {
+        next.startAt = this.t;
+        next.dist = next.legStart;
+        next.started = true;
+      }
+      events.push({ k: r.key, type: 'handoff', t: round1(this.t) });
+    } else {
+      r.finished = true;
+      r.finishTime = round1(this.t);
+      r.dist = r.legEnd;
+      events.push({ k: r.key, type: 'finish', t: round1(this.t), time: r.finishTime });
+    }
+  }
+
+  step(dt) {
+    if (this.done) return;
+    this.t = round2(this.t + dt);
+    const events = this.pendingEvents;
+
+    for (const r of this.runners) {
+      if (!r.started && !r.finished && !r.legDone && this.t >= r.startAt) {
+        r.started = true;
+        r.dist = r.legStart;
+      }
+    }
+
+    // Aspiration : drafting derrière le skieur juste devant
+    const moving = [];
+    for (const r of this.runners) {
+      r.draft = 0;
+      if (r.started && !r.finished && !r.legDone && !r.inRange) moving.push(r);
+    }
+    moving.sort((a, b) => b.dist - a.dist);
+    for (let i = 0; i < moving.length; i++) {
+      const r = moving[i];
+      for (let k = 1; k <= 4 && i + k < moving.length; k++) {
+        const gap = r.dist - moving[i + k].dist;
+        if (gap >= 25) break;
+        if (gap > 0.3) {
+          r.draft = 1;
+          break;
+        }
+      }
+    }
+
+    for (const r of this.runners) {
+      if (r.finished || r.legDone || !r.started) continue;
+      if (r.inRange) {
+        r.energy = clamp(r.energy + dt * 0.035, 0, 100);
+        r.rangeLeft = Math.max(0, r.rangeLeft - dt);
+        if (r.rangeLeft <= 0) {
+          r.inRange = false;
+          r.stage = null;
+        }
+        continue;
+      }
+      r.noise = clamp(
+        r.noise * 0.985 + (this.rng() - 0.5) * 0.006 + (r.inconsistent ? (this.rng() - 0.5) * 0.022 : 0),
+        -0.08,
+        0.08,
+      );
+      const seg = this.segmentFor(r);
+      r.effort = r.manual ? clamp(r.manualEffort, 0.3, 1.0) : this.autoEffort(r, seg);
+      const v = this.computeSpeed(r, seg);
+      r.speed = v;
+
+      // Dépense d'énergie
+      const a = r.attrs;
+      const i = r.effort;
+      let drain = (0.006 + 0.04 * Math.pow(i, 1.9)) * (1.35 - a.endurance / 160) * (1 + Math.max(seg.grad, 0) * 0.06);
+      if (i > 0.9) drain *= 1 + (i - 0.9) * 3;
+      drain *= 1 - 0.15 * (a.aspiration / 100) * r.draft;
+      drain *= 1 + r.fatigue / 400;
+      r.energy = clamp(r.energy - drain * dt, 0, 100);
+
+      let nd = r.dist + v * dt;
+      const stop = r.stops[r.nextStopIdx];
+      if (stop && nd >= stop.start) {
+        r.dist = stop.start;
+        r.nextStopIdx++;
+        events.push(this.enterRange(r, stop));
+      } else if (nd >= r.legEnd) {
+        r.dist = r.legEnd;
+        this.finishLeg(r, events);
+      } else {
+        r.dist = nd;
+      }
+    }
+
+    // Sécurité : si la course s'éternise, on termine de force
+    const allDone = this.runners.filter((r) => r.leg === this.legCount - 1).every((r) => r.finished);
+    if (allDone) {
+      this.done = true;
+      return;
+    }
+    if (this.t > this.maxT) {
+      const remaining = this.runners.filter((r) => !r.finished && !r.legDone).sort((a, b) => b.dist - a.dist);
+      let extra = 0;
+      for (const r of remaining) {
+        extra += 30;
+        r.finished = true;
+        r.finishTime = round1(this.t + extra);
+        r.inRange = false;
+        r.speed = 0;
+        if (this.isRelay && r.leg < this.legCount - 1) r.legDone = true;
+      }
+      this.done = true;
+    }
+  }
+
+  runToEnd(dt = 5, maxIter = 4000) {
+    let iter = 0;
+    while (!this.done && iter++ < maxIter) this.step(dt);
+    if (!this.done) {
+      this.t = this.maxT + 1;
+      this.step(0.01);
+    }
+    return this.results();
+  }
+
+  setEffort(athleteId, effort) {
+    const rs = this.runners.filter((r) => r.athleteId === athleteId);
+    if (!rs.length) return false;
+    for (const r of rs) {
+      if (effort === null || effort === undefined) {
+        r.manual = false;
+      } else {
+        r.manual = true;
+        r.manualEffort = clamp(Number(effort) / 100, 0.3, 1.0);
+      }
+    }
+    return true;
+  }
+
+  computeRanks() {
+    const rankByKey = new Map();
+    if (this.isRelay) {
+      const teams = [];
+      for (const [teamId, arr] of this.teamRunners.entries()) {
+        const last = arr[arr.length - 1];
+        if (last.finished) {
+          teams.push({ teamId, time: last.finishTime, done: true, last });
+        } else {
+          let progressed = 0;
+          for (const x of arr) {
+            if (x.legDone || x.finished) progressed += x.legLen;
+            else if (x.started) progressed += clamp(x.dist - x.legStart, 0, this.legLen);
+          }
+          const remaining = Math.max(0, this.total - progressed);
+          teams.push({ teamId, time: this.t + remaining / 4.6 + 1, done: false, last });
+        }
+      }
+      teams.sort((a, b) => a.time - b.time);
+      teams.forEach((tm, idx) => {
+        for (const x of this.teamRunners.get(tm.teamId)) rankByKey.set(x.key, idx + 1);
+      });
+    } else {
+      const arr = [...this.runners].sort((a, b) => this.projection(a) - this.projection(b));
+      arr.forEach((r, idx) => rankByKey.set(r.key, idx + 1));
+    }
+    return rankByKey;
+  }
+
+  projection(r) {
+    if (r.finished) return r.finishTime;
+    if (!r.started) return r.startAt + this.total / 5;
+    const rem = Math.max(0, r.legEnd - r.dist);
+    return this.t + (r.inRange ? r.rangeLeft : 0) + rem / Math.max(3.2, r.speed || 4.8);
+  }
+
+  snapshot() {
+    const rankByKey = this.computeRanks();
+    const snap = {
+      t: round1(this.t),
+      r: this.runners.map((r) => [
+        r.key,
+        round1(r.dist),
+        round2(r.speed),
+        round1(r.energy),
+        round2(r.effort),
+        (r.inRange ? 1 : 0) | (r.finished ? 2 : 0) | (r.legDone ? 4 : 0),
+        round1(r.rangeLeft),
+        r.misses,
+        rankByKey.get(r.key) || 0,
+        r.finished ? round1(r.finishTime) : 0,
+        r.leg,
+        r.started ? 1 : 0,
+        round1(r.rangeTotal),
+      ]),
+      ev: this.pendingEvents,
+      done: this.done,
+    };
+    this.pendingEvents = [];
+    return snap;
+  }
+
+  results() {
+    if (this.isRelay) {
+      const teams = [];
+      for (const [teamId, arr] of this.teamRunners.entries()) {
+        const last = arr[arr.length - 1];
+        teams.push({
+          teamId,
+          teamName: last.teamName,
+          country: last.country,
+          time: round1(last.finishTime ?? this.t),
+          misses: arr.reduce((s, x) => s + x.misses, 0),
+          members: arr.map((x) => ({
+            athleteId: x.athleteId,
+            name: x.name,
+            leg: x.leg,
+            misses: x.misses,
+            time: round1(x.finishTime ?? this.t),
+          })),
+        });
+      }
+      teams.sort((a, b) => a.time - b.time);
+      teams.forEach((t, i) => (t.rank = i + 1));
+      return { type: 'relay', teams };
+    }
+    const arr = [...this.runners].sort((a, b) => (a.finishTime ?? 1e9) - (b.finishTime ?? 1e9));
+    return {
+      type: this.race.type,
+      individuals: arr.map((r, i) => ({
+        rank: i + 1,
+        athleteId: r.athleteId,
+        name: r.name,
+        teamId: r.teamId,
+        teamName: r.teamName,
+        country: r.country,
+        time: round1(r.finishTime ?? this.t),
+        misses: r.misses,
+        leg: 0,
+      })),
+    };
+  }
+}

@@ -1,0 +1,346 @@
+# 🎿 Biathlon Academy
+
+**Biathlon Academy** est un jeu de management de biathlon multijoueur (et contre l'IA) : dirigez un club de biathlon, recrutez et formez vos athlètes, signez des sponsors, construisez votre academy, et vivez vos courses en **3D en direct** avec pente, vent, énergie et curseur d'effort.
+
+Le jeu est entièrement en français, servi par un serveur Node.js unique (REST + Socket.IO + SQLite) et un client React/Vite/Three.js. Il est pensé pour être déployé derrière Caddy sur le réseau Docker `cognixia-games`.
+
+---
+
+## Sommaire
+
+- [Fonctionnalités](#fonctionnalités)
+- [Règles du jeu](#règles-du-jeu)
+- [La course en direct 3D](#la-course-en-direct-3d)
+- [Stack technique](#stack-technique)
+- [Démarrage local](#démarrage-local)
+- [Tests](#tests)
+- [Déploiement Docker + Caddy](#déploiement-docker--caddy)
+- [Variables d'environnement](#variables-denvironnement)
+- [API & Socket.IO](#api--socketio)
+- [Structure du projet](#structure-du-projet)
+
+---
+
+## Fonctionnalités
+
+- **Monde généré** : 3 pays (🇫🇷 France, 🇩🇪 Allemagne, 🇳🇴 Norvège) × 3 divisions × 20 clubs = **180 clubs** et environ **1 265 athlètes**.
+- **Multijoueur** : connexion avec un mot de passe maître + nom de manager, création d'une partie, partage d'un code à 6 caractères, choix d'un club libre. Tous les clubs non pris sont dirigés par l'IA.
+- **Saison complète** : 10 week-ends de course, 2 courses par week-end et par ligue (20 courses par ligue, **180 courses par saison**), classements, montées/descentes, palmarès.
+- **5 formats de course** : sprint, poursuite, individuel, mass start et relais (4 relayeurs).
+- **Course 3D en direct** : scène Three.js avec ruban de piste et relief, pas de tir, sapins, montagnes, skieurs animés, caméra poursuite ou vue globale, conditions météo (vent, température, neige) et **curseur d'effort** pour ses propres athlètes.
+- **Simulation instantanée** ou **avancement automatique** du week-end pour les courses non jouées.
+- **Gestion complète du club** : effectif détaillé, attributs cachés des jeunes, confiance, forme, fatigue, moral d'équipe, entraînement hebdomadaire, intensité d'entraînement, infrastructures (5 bâtiments × 5 niveaux), academy de jeunes (détection, recrutement, promotion), sponsors avec partie fixe + primes, transferts (agents libres, clubs IA et clubs humains), salaires mensuels, primes de course, conservation de fin de saison.
+- **Interface responsive** en thème « nuit alpine ».
+
+---
+
+## Règles du jeu
+
+### Clubs et divisions
+
+Chaque pays possède 3 divisions de 20 clubs :
+
+| Division | Effectif pro | Titulaires par course | Relais |
+| --- | --- | --- | --- |
+| Division 1 | 8 à 10 athlètes | 5 | 4 |
+| Division 2 | 6 à 8 athlètes | 4 | 4 |
+| Division 3 | 4 à 6 athlètes | 3 | 4 |
+
+- En fin de saison : les **3 premiers** de chaque division montent, les **3 derniers** descendent (sauf D1 en haut et D3 en bas).
+- Les athlètes « academy » ne comptent pas dans l'effectif professionnel tant qu'ils ne sont pas promus.
+- **Maximum 2 athlètes étrangers** par club (un athlète est étranger s'il ne possède pas la nationalité du pays de votre club).
+
+### Athlètes
+
+Chaque athlète possède 10 caractéristiques : **sprint, endurance, vitesse, puissance, aspiration, mental, précision couché, précision debout, vitesse de tir couché, vitesse de tir debout**, ainsi que :
+
+- des **potentiels** par caractéristique (visibles pour vos athlètes, partiellement estimés pour les autres) ;
+- un **âge d'or** et un **âge de déclin** cachés : la progression ralentit puis s'inverse avec l'âge ;
+- une **course préférée** (+2 dans toutes les caractéristiques pures et +5 de confiance sur ce format) ;
+- un **parcours préféré** (montagne, plaine, altitude…) qui influence la performance ;
+- des **traits de caractère** (leader, travailleur, fragile mentalement, ambitieux, irrégulier, etc.) ;
+- des états fluctuants : **forme**, **fatigue**, **confiance courte** (course à course), **confiance longue** (saison), **confiance en l'équipe** (dépend du temps de jeu et de la sélection).
+
+Les athlètes progressent chaque semaine selon l'intensité d'entraînement, les infrastructures et le fait d'avoir couru ou non. Ils gagnent aussi en confiance en participant aux courses.
+
+### Sponsors
+
+- Les sponsors se signent à la **pré-saison** ou à l'**intersaison** : montant fixe annuel versé à la signature + primes par victoire, podium et point marqué.
+- À la création d'une partie, le meilleur sponsor est automatiquement signé pour toutes les équipes.
+- En fin de saison, les sponsors sont remis à zéro : les clubs IA signent automatiquement, les managers humains choisissent leur offre (ou reçoivent la meilleure automatiquement au démarrage de la saison suivante).
+
+### Transferts et marché
+
+- Les transferts ont lieu uniquement en **pré-saison** et à l'**intersaison**.
+- Chaque athlète a une **valeur d'achat** et un **salaire mensuel** (versés après les week-ends 4, 8 et 10).
+- Un club ne peut pas vendre en dessous de la valeur de l'athlète. Les clubs IA demandent une prime de 20 % pour leurs deux joueurs les plus précieux et refusent de vendre s'ils passeraient sous l'effectif minimum de leur division.
+- Les offres aux clubs humains sont mises en attente ; le vendeur les accepte ou les refuse depuis l'onglet Transferts.
+- Les frais de signature et les salaires sont débités du budget ; les primes de course, les revenus de transferts et les sponsors l'alimentent.
+
+### Fin de saison et conservation
+
+- À l'intersaison, chaque athlète professionnel doit être **conservé** en payant une prime de **6 % de sa valeur** (paramétrée par `RETENTION_RATE` côté moteur). Les athlètes non conservés sont libérés et rejoignent le marché des agents libres.
+- Seuls les athlètes que vous avez les moyens de conserver peuvent être retenus : un budget insuffisant bloque la conservation.
+- L'effectif et la limite d'étrangers sont vérifiés avant chaque début de saison ; un effectif non conforme empêche le démarrage de la saison suivante.
+
+### Infrastructures et academy
+
+Cinq infrastructures, jusqu'au niveau 5, avec un coût croissant (`coût de base × niveau actuel`) :
+
+- **Centre d'entraînement** : +12 % de progression des caractéristiques par niveau.
+- **Pas de tir** : +20 % de progression de la précision et de la vitesse de tir par niveau.
+- **Salle de musculation** : +20 % de progression de la vitesse, du sprint et de la puissance par niveau.
+- **Centre de récupération** : réduit la fatigue hebdomadaire et améliore la forme.
+- **Academy** (niveau 1 à 5) : détecte et forme des jeunes (16-18 ans), capacité `2 + 2 × niveau`. Les jeunes progressent chaque semaine ; à 20 ans ils peuvent être promus en équipe première s'il reste une place, sinon ils quittent le club à 21 ans. Recruter un jeune coûte 30 000 €.
+
+L'**intensité d'entraînement** (léger, normal, intense) s'applique à tous vos athlètes chaque fin de week-end : plus d'intensité = plus de progression mais plus de fatigue.
+
+### Calendrier et points
+
+- 10 week-ends, chacun avec 2 courses par ligue. Le programme alterne sprint, poursuite, individuel, mass start et relais, avec des poids de course différents (×1 à ×1,5) qui augmentent les points et les primes.
+- Les primes de course dépendent du format, du classement et de l'importance de la course.
+
+---
+
+## La course en direct 3D
+
+Depuis le tableau de bord ou le calendrier, lancez **▶ Courir en direct** sur une course de votre ligue (vous devez être le créateur de la partie ou appartenir à la ligue concernée).
+
+- **Vue 3D Three.js** : ruban de piste coloré par type de terrain (montée, plat, descente, pas de tir), relief calculé à partir des pentes du parcours, portiques départ/arrivée, fanions du pas de tir, sapins et montagnes.
+- **Caméra** : `🎥 Poursuite` suit le coureur sélectionné, `🗺️ Vue globale` montre l'ensemble du parcours.
+- **HUD** : classement, distance, pente et type de terrain, énergie, vitesse, fautes, et alerte de tir (couché/debout avec temps restant).
+- **Météo** : température, qualité de la neige, vent (direction et vitesse). Le vent et la pente influencent la vitesse et le tir.
+- **Curseur d'effort** (30 % à 100 %) : déplacez-le pour l'un de **vos** athlètes pendant la course. Plus l'effort est élevé, plus l'athlète avance vite… mais plus son énergie chute vite, et une énergie trop basse fait s'effondrer la vitesse. Le mode **Automatique** laisse l'athlète gérer son effort. (Les gestionnaires de l'athlète voient les curseurs en direct via Socket.IO ; les autres spectateurs regardent la course.)
+- **Fil de la course** : tirs (5 cibles par passage, pénalités en secondes selon le format) et arrivées en temps réel.
+- **Fin de course** : podium et accès direct au résultat complet (classement individuel ou relais, classement par équipe de la course, primes, points).
+
+La course avance à 25× la vitesse réelle (un tick toutes les 200 ms = 5 s de course), ce qui permet de suivre un sprint en environ 1 min 30.
+
+---
+
+## Stack technique
+
+- **Serveur** : Node.js 22, Express, Socket.IO, better-sqlite3 (SQLite en mode WAL, fichier `DATA_DIR/biathlon.db`).
+- **Moteur** : génération de monde déterministe par seed, moteur de course pas-à-pas (RNG sans état partagé), développement des athlètes, sponsoring, transferts, academy.
+- **Client** : React 18, Vite 6, TypeScript, Three.js (sans bibliothèque 3D additionnelle).
+- **Déploiement** : Docker multi-étapes, docker-compose, Caddy.
+
+---
+
+## Démarrage local
+
+Prérequis : **Node.js ≥ 20** (Node 22 recommandé) et npm.
+
+```bash
+# 1) Dépendances serveur + client
+npm install
+npm --prefix client install
+
+# 2) Variables d'environnement
+cp .env.example .env
+# éditez .env : MASTER_PASSWORD=..., PORT=4000, DATA_DIR=./data
+
+# 3) Compilation du client
+npm run build          # génère client/dist
+
+# 4) Lancement du serveur (sert l'API et le client compilé)
+npm start              # http://localhost:4000
+```
+
+Le serveur sert automatiquement le client compilé depuis `server/public` (utilisé par Docker) ou `client/dist` (build local). Sans build, la racine renvoie un simple message invitant à lancer `npm run build`.
+
+### Développement avec rechargement à chaud
+
+```bash
+# Terminal 1 : serveur API + Socket.IO sur le port 4000
+npm run dev:server
+
+# Terminal 2 : client Vite sur le port 5173 (proxy /api et /socket.io vers 4000)
+npm run dev:client
+```
+
+### Connexion
+
+1. Ouvrez l'application, saisissez un **nom de manager** et le **mot de passe maître** (`MASTER_PASSWORD`).
+2. Créez une partie dans le salon, ou rejoignez une partie avec son code à 6 caractères.
+3. Choisissez un club libre, préparez votre effectif, votre sponsor et vos infrastructures, puis démarrez la saison (créateur de la partie).
+
+> En l'absence de `MASTER_PASSWORD`, le serveur utilise `biathlon` par défaut (pratique pour un essai local). **Définissez toujours un mot de passe fort en production.**
+
+---
+
+## Tests
+
+Le moteur et l'API disposent de tests de bout en bout :
+
+```bash
+npm test
+```
+
+Ce test vérifie la génération du monde, les règles d'effectif et d'étrangers, les sponsors, une saison complète (10 week-ends, 180 courses), l'intersaison, la validation des effectifs, la saison 2, les salaires, les primes, les montées/descentes et les résultats de course.
+
+Le dépôt a également été validé par un test d'API HTTP + Socket.IO couvrant l'authentification, la création/rejoint de partie, le choix d'équipe, l'academy, les infrastructures, le marché (agents libres, clubs IA, offres entre humains), les alignements automatiques, une course en direct avec curseur d'effort, une course instantanée, l'avancement des week-ends et l'intersaison ; ainsi que par un test navigateur (Playwright) parcourant toute l'interface, y compris la course 3D en direct.
+
+---
+
+## Déploiement Docker + Caddy
+
+Le dépôt fournit :
+
+- `Dockerfile` : build multi-étapes (client Vite → dépendances serveur → image d'exécution Node 22, utilisateur non-root, healthcheck, volume `/data`) ;
+- `docker-compose.yml` : service `biathlon-academy` attaché au réseau externe `cognixia-games`, volume persistant `biathlon-data` pour `/data` ;
+- `Caddyfile` : configuration du virtualhost pour Caddy.
+
+```caddyfile
+biathlon-academy.cognixia.fr {
+    import cognixia_common
+    header -Server
+    reverse_proxy biathlon-academy:4000 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+}
+```
+
+### Mise en service
+
+```bash
+# 1) Mot de passe maître dans un fichier .env à côté du compose
+cp .env.example .env
+# éditez .env → MASTER_PASSWORD=un-mot-de-passe-solide
+
+# 2) Réseau partagé avec Caddy (s'il n'existe pas déjà)
+docker network create cognixia-games
+
+# 3) Construction et démarrage
+docker compose up -d --build
+
+# 4) Vérifications
+docker compose ps
+docker compose logs -f biathlon-academy
+curl http://biathlon-academy:4000/api/meta   # depuis un conteneur du réseau
+```
+
+Le conteneur n'expose aucun port vers l'hôte : Caddy joint `biathlon-academy:4000` via le réseau `cognixia-games`. Sur le serveur Caddy, ajoutez le bloc `biathlon-academy.cognixia.fr` (fichier `Caddyfile` fourni) dans votre configuration Caddy, puis rechargez Caddy. Caddy doit lui-même être attaché au réseau `cognixia-games`.
+
+Pour un essai local sans Caddy, décommentez la section `ports:` du service dans `docker-compose.yml` :
+
+```yaml
+    ports:
+      - "4000:4000"
+```
+
+### Données et sauvegarde
+
+Toutes les données (utilisateurs, parties, athlètes, résultats, palmarès) sont stockées dans le volume Docker `biathlon-data`, monté sur `/data` (`/data/biathlon.db`). Pour sauvegarder :
+
+```bash
+docker run --rm -v biathlon-academy_biathlon-data:/data -v "$PWD":/backup alpine \
+  sh -c "cp /data/biathlon.db /backup/biathlon-$(date +%F).db"
+```
+
+(adaptez le nom du volume si votre projet Compose porte un autre nom).
+
+---
+
+## Variables d'environnement
+
+| Variable | Défaut | Description |
+| --- | --- | --- |
+| `MASTER_PASSWORD` | `biathlon` | Mot de passe maître exigé pour se connecter (et créer un compte manager). **Obligatoire via `.env` avec Docker Compose.** |
+| `PORT` | `4000` | Port d'écoute HTTP/Socket.IO du serveur. |
+| `DATA_DIR` | `./data` (local) / `/data` (Docker) | Dossier du fichier SQLite `biathlon.db`. |
+| `NODE_ENV` | `production` dans l'image | Environnement Node. |
+
+---
+
+## API & Socket.IO
+
+Toutes les routes `/api/*` (sauf `/api/meta` et `/api/auth/login`) attendent l'en-tête `Authorization: Bearer <token>`. Les erreurs métier renvoient `{ "error": "message" }` avec un code 400 (ou 401/403/404).
+
+### Authentification et parties
+
+| Méthode | Route | Rôle |
+| --- | --- | --- |
+| `GET` | `/api/meta` | Données statiques (pays, divisions, attributs, types de course, traits, infrastructures, barème de points…). |
+| `POST` | `/api/auth/login` | `{ name, password }` → `{ token, user }`. Crée le manager s'il n'existe pas. |
+| `GET` | `/api/games` | Liste des parties avec joueurs, phase, équipe du manager. |
+| `POST` | `/api/games` | Crée une partie (génère les 180 clubs et ~1 265 athlètes). |
+| `POST` | `/api/games/join` | Rejoint une partie par `{ code }`. |
+| `GET` | `/api/games/:id/state` | État complet pour le manager : équipe, effectif, calendrier, classement, sponsors, offres, actualités, academy, palmarès. |
+| `GET` | `/api/games/:id/teams` | Liste des clubs (filtrable côté client) avec effectif, budget, réputation, manager. |
+| `POST` | `/api/games/:id/claim` | `{ teamId }` : prend les rênes d'un club libre. |
+| `POST` | `/api/games/:id/ai` | Confie les clubs libres à l'IA (créateur). |
+
+### Gestion du club
+
+| Méthode | Route | Rôle |
+| --- | --- | --- |
+| `POST` | `/api/games/:id/advance` | `{ action: 'startSeason' \| 'simulateEvent' }` (créateur) : démarre la saison ou simule le week-end en cours. |
+| `POST` | `/api/games/:id/lineup` | `{ raceId, athleteIds, tactic }` : enregistre un alignement. |
+| `POST` | `/api/games/:id/lineup/auto` | `{ raceId, tactic }` : sélection automatique des titulaires. |
+| `POST` | `/api/games/:id/facilities/upgrade` | `{ key }` : améliore une infrastructure. |
+| `POST` | `/api/games/:id/academy/recruit` | Recrute un jeune à l'academy (30 000 €). |
+| `POST` | `/api/games/:id/academy/promote` | `{ athleteId }` : promeut un jeune en équipe professionnelle. |
+| `POST` | `/api/games/:id/intensity` | `{ level: 0 \| 1 \| 2 }` : intensité d'entraînement. |
+| `POST` | `/api/games/:id/sponsor` | `{ offerId? }` : signe un sponsor. |
+| `POST` | `/api/games/:id/retain` | `{ athleteId }` : conserve un athlète à l'intersaison (6 % de sa valeur). |
+| `POST` | `/api/games/:id/release` | `{ athleteId }` : libère un athlète à l'intersaison. |
+| `GET` | `/api/games/:id/market` | Marché : filtres `country`, `division`, `q`, `free`, `foreign`, `sort`, `page`. |
+| `POST` | `/api/games/:id/market/offer` | `{ athleteId, amount }` : offre de transfert (signature immédiate, offre en attente ou acceptation IA). |
+| `POST` | `/api/games/:id/offers/:offerId/respond` | `{ accept }` : réponse du vendeur à une offre. |
+| `GET` | `/api/games/:id/standings` | Classement d'une ligue (`country`, `division`). |
+| `GET` | `/api/games/:id/scorers` | Meilleurs athlètes d'une ligue. |
+| `GET` | `/api/games/:id` | Résumé d'une partie. |
+| `GET` | `/api/me` | Manager connecté et ses parties. |
+
+### Courses
+
+| Méthode | Route | Rôle |
+| --- | --- | --- |
+| `GET` | `/api/races/:raceId` | Détail de la course. Si elle est en direct : `liveInfo { t, snap, entrants, course, type }`. Sinon `rawResults` si terminée. |
+| `POST` | `/api/races/:raceId/start` | `{ mode: 'live' \| 'instant' }` : lance la course en direct ou la simule immédiatement. |
+
+Le snapshot compact d'une course (`snap.r`) contient un tableau par coureur :
+`[key, dist, speed, energy, effort, flags, rangeLeft, misses, rank, finishTime, leg, started, rangeTotal]`.
+`flags` est un masque binaire : `1` = au pas de tir, `2` = arrivé, `4` = relais terminé pour ce relayeur. En relais, les clés sont `${athleteId}:${leg}`.
+
+### Socket.IO
+
+Authentification via `auth: { token }`. Événements :
+
+- Client → serveur : `game:join { gameId }`, `race:effort { raceId, athleteId, effort, reqId? }` (`effort` : nombre 0-100 ou `'auto'`).
+- Serveur → client : `game:update { reason }`, `race:started { raceId, gameId }`, `race:tick { raceId, t, r, ev, done }`, `race:finished { raceId, gameId }`, `race:error { raceId, message }`, `race:effort:ack { reqId, ok, error? }`.
+
+Les ticks de course arrivent toutes les 200 ms (5 s de course simulée par tick). Les événements de course (`ev`) décrivent les tirs (`{ k, type: 'shoot', stage, hits, misses, pen, dur, t }`), les arrivées (`{ k, type: 'finish', t, time }`) et les passages de relais (`{ k, type: 'handoff', t }`).
+
+---
+
+## Structure du projet
+
+```
+biathlon-academy/
+├── server/
+│   ├── index.js              # API REST, auth, Socket.IO, fichiers statiques
+│   ├── raceService.js        # Courses en direct (boucle 200 ms), instantanées, week-ends, salaires
+│   ├── db.js                 # Schéma SQLite (better-sqlite3, WAL)
+│   ├── engine/
+│   │   ├── data.js           # Constantes : pays, divisions, attributs, traits, infrastructures, barèmes
+│   │   ├── rng.js            # RNG déterministe et utilitaires
+│   │   ├── course.js         # Génération des parcours, pentes, météo
+│   │   ├── athletes.js       # Notes, valeur, salaire, développement, traits
+│   │   ├── race.js           # Moteur de course pas-à-pas et classements
+│   │   └── world.js          # Création du monde, sponsors, intersaison, academy, montées/descentes
+│   ├── test/season.test.js   # Test de bout en bout d'une saison complète
+│   └── public/               # Client compilé (généré par Docker)
+├── client/
+│   └── src/
+│       ├── App.tsx, main.tsx, api.ts, socket.ts, util.ts, styles.css, ui.tsx, AthleteDetail.tsx
+│       └── pages/            # Login, Lobby, Game, TeamSelect, Dashboard, Roster, Calendar, Standings,
+│                             # Market, Facilities, Contracts, History, LiveRace, RaceActions, LineupModal, ResultModal
+├── Dockerfile
+├── docker-compose.yml
+├── Caddyfile
+├── .env.example
+└── package.json
+```

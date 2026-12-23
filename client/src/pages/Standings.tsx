@@ -1,0 +1,147 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { Loading, useMeta } from '../ui';
+import { overallColor } from '../util';
+
+export default function Standings({ ctx }: { ctx: any }) {
+  const meta = useMeta();
+  const { gameId, state, notify } = ctx;
+  const myTeam = state.team;
+  const [country, setCountry] = useState(myTeam?.country || 'FRA');
+  const [division, setDivision] = useState(myTeam?.division || 1);
+  const [view, setView] = useState<'teams' | 'scorers'>('teams');
+  const [data, setData] = useState<any>(null);
+  const [scorers, setScorers] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([
+      api(`/games/${gameId}/standings?country=${country}&division=${division}`),
+      api(`/games/${gameId}/scorers?country=${country}&division=${division}`),
+    ])
+      .then(([s, sc]) => {
+        if (cancelled) return;
+        setData(s);
+        setScorers(sc.scorers || []);
+      })
+      .catch((e: any) => notify(e.message, 'error'))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId, country, division, state.game.currentEvent, state.game.season, state.game.phase]);
+
+  const rows = data?.standings || [];
+
+  return (
+    <div className="standings-page">
+      <div className="page-head">
+        <div>
+          <h2>Classements — Saison {state.game.season}</h2>
+          <p className="muted">Toutes les ligues sont consultables. 🟢 Top 3 : montée en division supérieure · 🔴 Bottom 3 : descente.</p>
+        </div>
+        <div className="seg">
+          <button className={`seg-btn ${view === 'teams' ? 'active' : ''}`} onClick={() => setView('teams')}>🏆 Classement des clubs</button>
+          <button className={`seg-btn ${view === 'scorers' ? 'active' : ''}`} onClick={() => setView('scorers')}>🎯 Meilleurs athlètes</button>
+        </div>
+      </div>
+
+      <div className="filters-row">
+        <div className="seg">
+          {meta.countries.map((c: any) => (
+            <button key={c.code} className={`seg-btn ${country === c.code ? 'active' : ''}`} onClick={() => setCountry(c.code)}>
+              {c.flag} {c.name}
+            </button>
+          ))}
+        </div>
+        <div className="seg">
+          {meta.divisions.map((d: any) => (
+            <button key={d.division} className={`seg-btn ${division === d.division ? 'active' : ''}`} onClick={() => setDivision(d.division)}>
+              {d.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && !data ? (
+        <Loading text="Chargement du classement…" />
+      ) : view === 'teams' ? (
+        <div className="panel table-wrap">
+          <div className="table-caption">
+            <strong>{data?.label}</strong>
+            <span className="muted small">20 clubs · {rows[0]?.played || 0} course(s) jouée(s) · points doublés selon l’importance de la course</span>
+          </div>
+          <table className="data-table standings-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Club</th>
+                <th>Manager</th>
+                <th className="num">Courses</th>
+                <th className="num">Victoires</th>
+                <th className="num">Podiums</th>
+                <th className="num">Points</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r: any) => {
+                const zone = (division > 1 && r.rank <= 3) ? 'zone-up' : (division < 3 && r.rank > rows.length - 3) ? 'zone-down' : '';
+                return (
+                  <tr key={r.teamId} className={`${r.isMine ? 'mine' : ''} ${zone}`}>
+                    <td>{r.rank}</td>
+                    <td><strong>{meta.countries.find((c: any) => c.code === r.country)?.flag} {r.name}</strong>{r.isMine && <span className="tag tag-blue tiny">Vous</span>}</td>
+                    <td>{r.manager || <span className="muted">IA</span>}</td>
+                    <td className="num">{r.played}</td>
+                    <td className="num">{r.wins}</td>
+                    <td className="num">{r.podiums}</td>
+                    <td className="num"><strong>{r.points}</strong></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="standings-legend">
+            {division > 1 && <span><i className="dot dot-up" /> Montée en {meta.divisions.find((d: any) => d.division === division - 1)?.label}</span>}
+            {division < 3 && <span><i className="dot dot-down" /> Descente en {meta.divisions.find((d: any) => d.division === division + 1)?.label}</span>}
+            {division === 1 && <span><i className="dot dot-gold" /> Titre de champion national</span>}
+          </div>
+        </div>
+      ) : (
+        <div className="panel table-wrap">
+          <div className="table-caption">
+            <strong>Meilleurs athlètes — {data?.label}</strong>
+            <span className="muted small">Points marqués cette saison (toutes courses confondues)</span>
+          </div>
+          {scorers.length === 0 ? (
+            <div className="empty">Aucun athlète n’a encore marqué de points dans cette ligue.</div>
+          ) : (
+            <table className="data-table standings-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Athlète</th>
+                  <th>Âge</th>
+                  <th>Club</th>
+                  <th className="num">Points</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scorers.map((s: any) => (
+                  <tr key={s.athleteId} className={s.isMine ? 'mine' : ''}>
+                    <td>{s.rank}</td>
+                    <td><strong>{s.flag} {s.name}</strong>{s.isMine && <span className="tag tag-blue tiny">Vous</span>}</td>
+                    <td>{s.age}</td>
+                    <td>{s.teamName}</td>
+                    <td className="num"><strong style={{ color: overallColor(Math.min(100, s.points / 8)) }}>{s.points}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
