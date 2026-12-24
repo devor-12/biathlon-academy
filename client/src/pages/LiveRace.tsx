@@ -97,7 +97,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0b1e36');
-    scene.fog = new THREE.Fog('#0b1e36', 130, 560);
+    scene.fog = new THREE.Fog('#0b1e36', 170, 620);
 
     const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.1, 3000);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -107,29 +107,64 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
 
     scene.add(new THREE.HemisphereLight('#dbeafe', '#0f172a', 1.2));
     const sun = new THREE.DirectionalLight('#ffffff', 1.8);
-    sun.position.set(70, 140, 90);
+    sun.position.set(90, 170, 110);
     scene.add(sun);
     const rim = new THREE.DirectionalLight('#7dd3fc', 0.65);
-    rim.position.set(-90, 40, -80);
+    rim.position.set(-110, 60, -90);
     scene.add(rim);
 
     const segs: any[] = course.segments;
     const total: number = course.total;
-    const zAt = (d: number) => (0.5 - Math.max(0, Math.min(total, d)) / total) * WORLD_LEN;
-    const elevAt = (d: number) => {
-      const dd = Math.max(0, Math.min(total, d));
+    const lapLen: number = course.lapLen || Math.round(total / Math.max(1, course.lapCount || 1));
+    const lapCount: number = course.lapCount || Math.max(1, Math.round(total / lapLen));
+    const lapSegs = segs.filter((s) => (s.lap ?? 0) === 0).slice().sort((a, b) => a.start - b.start);
+
+    // -----------------------------------------------------------------
+    // Tracé d'un anneau fermé (stade) : toutes les boucles empruntent ce circuit.
+    // -----------------------------------------------------------------
+    const RX = 58;
+    const RZ = 94;
+    const loopPts = [
+      [0, RZ], [RX * 0.55, RZ * 0.92], [RX * 0.95, RZ * 0.55], [RX, 0],
+      [RX * 0.95, -RZ * 0.55], [RX * 0.55, -RZ * 0.92], [0, -RZ],
+      [-RX * 0.55, -RZ * 0.92], [-RX * 0.95, -RZ * 0.55], [-RX, 0],
+      [-RX * 0.95, RZ * 0.55], [-RX * 0.55, RZ * 0.92],
+    ].map(([x, z]) => new THREE.Vector3(x, 0, z));
+    const loopCurve = new THREE.CatmullRomCurve3(loopPts, true, 'centripetal');
+    loopCurve.arcLengthDivisions = 600;
+
+    const elevLocal = (dist: number) => {
+      const lap = Math.max(0, Math.min(lapCount - 1, Math.floor(Math.max(0, dist) / lapLen)));
+      let local = Math.max(0, dist) - lap * lapLen;
+      if (dist >= total) local = lapLen - 0.001;
       let lo = 0;
-      let hi = segs.length - 1;
+      let hi = lapSegs.length - 1;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        if (dd < segs[mid].start + segs[mid].len) hi = mid;
+        const s = lapSegs[mid];
+        if (local < s.start + s.len) hi = mid;
         else lo = mid + 1;
       }
-      const s = segs[lo];
-      return (s.elev + ((dd - s.start) * s.grad) / 100) * ELEV_SCALE;
+      const s = lapSegs[lo] || lapSegs[0];
+      const rel = Math.max(0, local - (s.start || 0));
+      return ((s.elev || 0) + (rel * (s.grad || 0)) / 100) * ELEV_SCALE;
     };
+    const elevAt = (dist: number) => elevLocal(dist);
 
-    // --- Ruban de piste ---
+    const pointAtU = (uRaw: number) => {
+      const u = ((uRaw % 1) + 1) % 1;
+      return loopCurve.getPointAt(u);
+    };
+    const tangentAtU = (uRaw: number) => {
+      const u = ((uRaw % 1) + 1) % 1;
+      const t = loopCurve.getTangentAt(u);
+      t.y = 0;
+      t.normalize();
+      return t;
+    };
+    const normalOf = (t: THREE.Vector3) => new THREE.Vector3(t.z, 0, -t.x);
+
+    // --- Ruban de piste du circuit principal (une boucle visuelle, N tours logiques) ---
     const topPos: number[] = [];
     const topCol: number[] = [];
     const wallPos: number[] = [];
@@ -140,98 +175,166 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
         carr.push(c.r, c.g, c.b);
       }
     };
-    for (const s of segs) {
-      const d0 = s.start;
-      const d1 = s.start + s.len;
-      const y0 = elevAt(d0) + 0.08;
-      const y1 = elevAt(d1) + 0.08;
-      const z0 = zAt(d0);
-      const z1 = zAt(d1);
-      const base = new THREE.Color(KIND_COLORS[s.kind] || '#e2e8f0');
-      const tx = TRACK_HALF;
-      // dessus
-      const p0 = [-tx, y0, z0];
-      const p1 = [tx, y0, z0];
-      const p2 = [tx, y1, z1];
-      const p3 = [-tx, y1, z1];
-      pushTri(topPos, topCol, base, p0, p1, p2);
-      pushTri(topPos, topCol, base, p0, p2, p3);
-      // joues latérales
-      const dark = base.clone().multiplyScalar(0.5);
-      const depth = 2.2;
-      for (const side of [-1, 1]) {
-        const x = side * tx;
-        const a = [x, y0, z0];
-        const b = [x, y1, z1];
-        const c = [x, y1 - depth, z1];
-        const d = [x, y0 - depth, z0];
-        pushTri(wallPos, wallCol, dark, a, b, c);
-        pushTri(wallPos, wallCol, dark, a, c, d);
+    const pushQuad = (arr: number[], carr: number[], c: THREE.Color, a: number[], b: number[], d: number[], e: number[]) => {
+      pushTri(arr, carr, c, a, b, d);
+      pushTri(arr, carr, c, a, d, e);
+    };
+
+    const addLoopRibbon = (segments: any[], halfWidth: number, colorOverride?: string, flatY?: number) => {
+      for (const s of segments) {
+        const steps = Math.max(2, Math.ceil((s.len || 1) / 24));
+        const base = new THREE.Color(colorOverride || KIND_COLORS[s.kind] || '#e2e8f0');
+        const dark = base.clone().multiplyScalar(0.5);
+        const depth = 2.2;
+        for (let i = 0; i < steps; i++) {
+          const d0 = (s.start || 0) + ((s.len || 0) * i) / steps;
+          const d1 = (s.start || 0) + ((s.len || 0) * (i + 1)) / steps;
+          const u0 = d0 / lapLen;
+          const u1 = d1 / lapLen;
+          const p0 = pointAtU(u0);
+          const p1 = pointAtU(u1);
+          const n0 = normalOf(tangentAtU(u0));
+          const n1 = normalOf(tangentAtU(u1));
+          const y0 = (flatY !== undefined ? flatY : elevLocal(d0)) + 0.08;
+          const y1 = (flatY !== undefined ? flatY : elevLocal(d1)) + 0.08;
+          const l0 = [p0.x + n0.x * halfWidth, y0, p0.z + n0.z * halfWidth];
+          const r0 = [p0.x - n0.x * halfWidth, y0, p0.z - n0.z * halfWidth];
+          const l1 = [p1.x + n1.x * halfWidth, y1, p1.z + n1.z * halfWidth];
+          const r1 = [p1.x - n1.x * halfWidth, y1, p1.z - n1.z * halfWidth];
+          pushQuad(topPos, topCol, base, l0, r0, r1, l1);
+          for (const side of [1, -1]) {
+            const a0 = side === 1 ? l0 : r0;
+            const a1 = side === 1 ? l1 : r1;
+            const b0 = [a0[0], a0[1] - depth, a0[2]];
+            const b1 = [a1[0], a1[1] - depth, a1[2]];
+            pushQuad(wallPos, wallCol, dark, a0, a1, b1, b0);
+          }
+        }
       }
-    }
+    };
+    addLoopRibbon(lapSegs, TRACK_HALF);
     const topGeo = new THREE.BufferGeometry();
     topGeo.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
     topGeo.setAttribute('color', new THREE.Float32BufferAttribute(topCol, 3));
     topGeo.computeVertexNormals();
-    const topMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.04, side: THREE.DoubleSide });
-    scene.add(new THREE.Mesh(topGeo, topMat));
+    scene.add(new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.04, side: THREE.DoubleSide })));
     const wallGeo = new THREE.BufferGeometry();
     wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
     wallGeo.computeVertexNormals();
     scene.add(new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide })));
 
-    // --- Pas de tir : tapis + fanions ---
-    for (const s of segs) {
-      if (s.kind !== 'range') continue;
-      const d0 = s.start;
-      const d1 = s.start + s.len;
-      const mid = (d0 + d1) / 2;
-      const z0 = zAt(d0);
-      const z1 = zAt(d1);
-      const lenZ = Math.max(1.5, Math.abs(z1 - z0));
-      const mat = new THREE.Mesh(
-        new THREE.BoxGeometry(TRACK_HALF * 2 - 0.8, 0.16, lenZ),
-        new THREE.MeshStandardMaterial({ color: '#ef4444', transparent: true, opacity: 0.55, roughness: 0.6, emissive: '#7f1d1d', emissiveIntensity: 0.25 }),
+    // --- Pas de tir et fanions sur la boucle ---
+    const rangeSeg = lapSegs.find((s) => s.kind === 'range');
+    let penaltyCurve: THREE.CatmullRomCurve3 | null = null;
+    let penaltyY = 0;
+    const penaltyLen = course.penalty?.mode === 'loop' ? (course.penalty.loop || 150) : 0;
+    if (rangeSeg) {
+      const rangeU0 = rangeSeg.start / lapLen;
+      const rangeU1 = (rangeSeg.start + rangeSeg.len) / lapLen;
+      const midU = (rangeU0 + rangeU1) / 2;
+      const pm = pointAtU(midU);
+      const tm = tangentAtU(midU);
+      const nm = normalOf(tm);
+      // Bande rouge du pas de tir, perchée sur le ruban.
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(TRACK_HALF * 1.9, 0.12, Math.max(2, (rangeSeg.len / lapLen) * 170)),
+        new THREE.MeshStandardMaterial({ color: '#ef4444', transparent: true, opacity: 0.42, roughness: 0.6, emissive: '#7f1d1d', emissiveIntensity: 0.25 }),
       );
-      mat.position.set(0, elevAt(mid) + 0.22, (z0 + z1) / 2);
-      scene.add(mat);
-      const flagColor = s.shoot === 'prone' ? '#38bdf8' : '#f472b6';
+      pad.position.set(pm.x, elevLocal(rangeSeg.start + rangeSeg.len / 2) + 0.24, pm.z);
+      pad.rotation.y = Math.atan2(tm.x, tm.z);
+      scene.add(pad);
+
+      const flagColor = rangeSeg.shoot === 'prone' ? '#38bdf8' : '#f472b6';
+      const pStart = pointAtU(rangeU0);
+      const nStart = normalOf(tangentAtU(rangeU0));
       for (const side of [-1, 1]) {
-        const px = side * (TRACK_HALF + 0.9);
+        const px = pStart.x + nStart.x * side * (TRACK_HALF + 0.9);
+        const pz = pStart.z + nStart.z * side * (TRACK_HALF + 0.9);
+        const baseY = elevLocal(rangeSeg.start) + 0.08;
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 4.2, 6), new THREE.MeshStandardMaterial({ color: '#e2e8f0' }));
-        post.position.set(px, elevAt(d0) + 2.1, z0);
+        post.position.set(px, baseY + 2.1, pz);
         scene.add(post);
         const flag = new THREE.Mesh(
           new THREE.PlaneGeometry(1.7, 1.05),
           new THREE.MeshStandardMaterial({ color: flagColor, side: THREE.DoubleSide, emissive: flagColor, emissiveIntensity: 0.35 }),
         );
-        flag.position.set(px + side * 0.85, elevAt(d0) + 3.55, z0);
+        flag.position.set(px + nStart.x * side * 0.85, baseY + 3.55, pz + nStart.z * side * 0.85);
         scene.add(flag);
+      }
+
+      // --- Boucle de pénalité (150 m) accolée au pas de tir, sauf en individuel ---
+      if (penaltyLen > 0) {
+        const inward = new THREE.Vector3(-pStart.x, 0, -pStart.z).normalize();
+        const centre = new THREE.Vector3(
+          pStart.x + inward.x * 25 + nStart.x * 10,
+          0,
+          pStart.z + inward.z * 25 + nStart.z * 10,
+        );
+        penaltyY = elevLocal(rangeSeg.start) + 0.1;
+        const pPts = [];
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          pPts.push(new THREE.Vector3(centre.x + Math.cos(a) * 9.5, 0, centre.z + Math.sin(a) * 15.5));
+        }
+        penaltyCurve = new THREE.CatmullRomCurve3(pPts, true, 'centripetal');
+        penaltyCurve.arcLengthDivisions = 200;
+        const pTopPos: number[] = [];
+        const pTopCol: number[] = [];
+        const pColor = new THREE.Color('#fb923c');
+        const pSteps = 36;
+        for (let i = 0; i < pSteps; i++) {
+          const u0 = i / pSteps;
+          const u1 = (i + 1) / pSteps;
+          const q0 = penaltyCurve.getPointAt(u0);
+          const q1 = penaltyCurve.getPointAt(u1);
+          const t0 = penaltyCurve.getTangentAt(u0);
+          const t1 = penaltyCurve.getTangentAt(u1);
+          const n0 = new THREE.Vector3(t0.z, 0, -t0.x).normalize();
+          const n1 = new THREE.Vector3(t1.z, 0, -t1.x).normalize();
+          const hw = 2.15;
+          const a0 = [q0.x + n0.x * hw, penaltyY + 0.24, q0.z + n0.z * hw];
+          const b0 = [q0.x - n0.x * hw, penaltyY + 0.24, q0.z - n0.z * hw];
+          const a1 = [q1.x + n1.x * hw, penaltyY + 0.24, q1.z + n1.z * hw];
+          const b1 = [q1.x - n1.x * hw, penaltyY + 0.24, q1.z - n1.z * hw];
+          pushQuad(pTopPos, pTopCol, pColor, a0, b0, b1, a1);
+        }
+        const pGeo = new THREE.BufferGeometry();
+        pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pTopPos, 3));
+        pGeo.setAttribute('color', new THREE.Float32BufferAttribute(pTopCol, 3));
+        pGeo.computeVertexNormals();
+        scene.add(new THREE.Mesh(pGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide })));
+        const pSign = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.2, 6), new THREE.MeshStandardMaterial({ color: '#f97316' }));
+        const q0 = penaltyCurve.getPointAt(0);
+        pSign.position.set(q0.x, penaltyY + 1.8, q0.z);
+        scene.add(pSign);
       }
     }
 
-    // --- Portiques départ / arrivée ---
-    const addGate = (dist: number, color: string) => {
-      const z = zAt(dist);
-      const y = elevAt(dist);
+    // --- Portiques départ / arrivée (même point sur l'anneau) ---
+    const addGate = (u: number, color: string) => {
+      const p = pointAtU(u);
+      const t = tangentAtU(u);
+      const n = normalOf(t);
+      const y = elevLocal(u * lapLen) + 0.08;
       const postGeo = new THREE.BoxGeometry(0.3, 4.4, 0.3);
       const postMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0' });
-      const l = new THREE.Mesh(postGeo, postMat);
-      l.position.set(-TRACK_HALF - 0.6, y + 2.2, z);
-      const r = new THREE.Mesh(postGeo, postMat);
-      r.position.set(TRACK_HALF + 0.6, y + 2.2, z);
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(p.x + n.x * side * (TRACK_HALF + 0.6), y + 2.2, p.z + n.z * side * (TRACK_HALF + 0.6));
+        scene.add(post);
+      }
       const bar = new THREE.Mesh(
-        new THREE.BoxGeometry(2 * TRACK_HALF + 1.6, 0.55, 0.4),
+        new THREE.BoxGeometry(0.4, 0.55, 2 * TRACK_HALF + 1.6),
         new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.45 }),
       );
-      bar.position.set(0, y + 4.55, z);
-      scene.add(l, r, bar);
+      bar.position.set(p.x, y + 4.55, p.z);
+      bar.rotation.y = Math.atan2(n.x, n.z);
+      scene.add(bar);
     };
     addGate(0, '#22d3ee');
-    addGate(total, '#f59e0b');
 
-    // --- Décor déterministe (montagnes, sapins) ---
+    // --- Décor déterministe (montagnes, sapins autour de l'anneau) ---
     let seed = 987654321;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -240,17 +343,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
     const mtnMatA = new THREE.MeshStandardMaterial({ color: '#1d3f6b', roughness: 1, flatShading: true });
     const mtnMatB = new THREE.MeshStandardMaterial({ color: '#17335a', roughness: 1, flatShading: true });
     const capMat = new THREE.MeshStandardMaterial({ color: '#dbeafe', roughness: 0.9, flatShading: true });
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 20; i++) {
       const side = i % 2 === 0 ? 1 : -1;
-      const z = -155 + (i / 17) * 310 + (rnd() - 0.5) * 16;
-      const x = side * (100 + rnd() * 90);
-      const h = 48 + rnd() * 58;
-      const r = 32 + rnd() * 30;
+      const z = -180 + (i / 19) * 360 + (rnd() - 0.5) * 22;
+      const x = side * (150 + rnd() * 110);
+      const h = 56 + rnd() * 72;
+      const r = 36 + rnd() * 36;
       const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), i % 3 === 0 ? mtnMatA : mtnMatB);
-      m.position.set(x, -16 + h / 2, z);
+      m.position.set(x, -18 + h / 2, z);
       scene.add(m);
       const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.37, h * 0.33, 7), capMat);
-      cap.position.set(x, -16 + h * 0.835, z);
+      cap.position.set(x, -18 + h * 0.835, z);
       scene.add(cap);
     }
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.2, 0.9, 5);
@@ -258,12 +361,15 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
     const leafGeo = new THREE.ConeGeometry(0.95, 3.4, 7);
     const leafMatA = new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.9, flatShading: true });
     const leafMatB = new THREE.MeshStandardMaterial({ color: '#14532d', roughness: 0.9, flatShading: true });
-    for (let i = 0; i < 90; i++) {
-      const dist = 40 + rnd() * (total - 80);
+    for (let i = 0; i < 95; i++) {
+      const u = rnd();
       const side = rnd() < 0.5 ? -1 : 1;
-      const x = side * (TRACK_HALF + 3.5 + rnd() * 13);
-      const y = elevAt(dist) - 0.2;
-      const z = zAt(dist);
+      const p = pointAtU(u);
+      const n = normalOf(tangentAtU(u));
+      const off = side * (TRACK_HALF + 3.5 + rnd() * 15);
+      const x = p.x + n.x * off;
+      const z = p.z + n.z * off;
+      const y = elevLocal(u * lapLen) - 0.2;
       const sc = 0.8 + rnd() * 0.8;
       const trunk = new THREE.Mesh(trunkGeo, trunkMat);
       trunk.position.set(x, y + 0.45 * sc, z);
@@ -316,7 +422,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       runnerRoot.add(g);
       runners.set(e.key, {
         group: g, label, lane, teamId: e.teamId,
-        displayDist: e.legStart || 0, target: undefined as number | undefined, flags: 0, started: false, rank: 99, speed: 0, init: false,
+        displayDist: e.legStart || 0, target: undefined as number | undefined,
+        flags: 0, started: false, rank: 99, speed: 0, init: false,
+        rangeLeft: 0, rangeTotal: 0, tX: 0, tZ: -1, nX: 1, nZ: 0,
       });
     }
 
@@ -330,8 +438,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
     scene.add(ring);
 
     // --- Boucle d'animation ---
-    const camPos = new THREE.Vector3(20, 24, zAt(0) + 30);
-    const lookTarget = new THREE.Vector3(0, elevAt(0), zAt(0));
+    const camPos = new THREE.Vector3(25, 28, 155);
+    const lookTarget = new THREE.Vector3(0, 0, 0);
     const tmpDesired = new THREE.Vector3();
     const tmpLook = new THREE.Vector3();
     const targetPos = new THREE.Vector3();
@@ -359,8 +467,10 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
           st.target = row[1];
           st.speed = row[2];
           st.flags = row[5] || 0;
+          st.rangeLeft = row[6] || 0;
           st.rank = row[8] || 99;
           st.started = !!row[11];
+          st.rangeTotal = row[12] || 0;
           if (!st.init) {
             st.displayDist = row[1];
             st.init = true;
@@ -373,7 +483,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       for (const [key, st] of runners) {
         if (st.target === undefined) continue;
         const diff = st.target - st.displayDist;
-        if (Math.abs(diff) > 500) st.displayDist = st.target;
+        if (Math.abs(diff) > 900) st.displayDist = st.target;
         else st.displayDist += diff * smooth;
         const visible = st.started && !(st.flags & 4);
         st.group.visible = visible;
@@ -381,24 +491,54 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
           st.label.visible = false;
           continue;
         }
-        const y = elevAt(st.displayDist);
-        const z = zAt(st.displayDist);
-        st.group.position.set(st.lane, y + 0.05, z);
+        let x = 0;
+        let y = 0;
+        let z = 0;
+        if (st.flags & 8 && penaltyCurve) {
+          // Boucle de pénalité : progression réelle autour du petit anneau.
+          const loopLen = Math.max(1, penaltyLen || 150);
+          const donePen = Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0));
+          const u = (donePen % loopLen) / loopLen;
+          const p = penaltyCurve.getPointAt(u);
+          const t = penaltyCurve.getTangentAt(u);
+          const n = new THREE.Vector3(t.z, 0, -t.x).normalize();
+          x = p.x + n.x * st.lane * 0.24;
+          z = p.z + n.z * st.lane * 0.24;
+          y = penaltyY;
+          st.tX = t.x;
+          st.tZ = t.z;
+          st.nX = n.x;
+          st.nZ = n.z;
+        } else {
+          const d = st.displayDist;
+          const u = ((d % lapLen) + lapLen) % lapLen / lapLen;
+          const p = pointAtU(u);
+          const t = tangentAtU(u);
+          const n = normalOf(t);
+          x = p.x + n.x * st.lane;
+          z = p.z + n.z * st.lane;
+          y = elevAt(d);
+          st.tX = t.x;
+          st.tZ = t.z;
+          st.nX = n.x;
+          st.nZ = n.z;
+        }
+        st.group.position.set(x, y + 0.05, z);
         if (!(st.flags & 3) && st.speed > 0.5) {
           st.group.position.y += Math.sin(now * 0.012 + (hashStr(key) % 100)) * 0.08;
         }
         const isSel = key === view.selectedKey;
         st.label.visible = false;
-        if (isSel || st.teamId === myTeamId || st.rank <= 8 || !!(st.flags & 1)) {
+        if (isSel || st.teamId === myTeamId || st.rank <= 8 || !!(st.flags & 9)) {
           labelOrder.push({
             key,
             st,
-            priority: isSel ? 0 : st.teamId === myTeamId ? 1 : !!(st.flags & 1) ? 2 : 3 + Math.min(89, st.rank || 99),
+            priority: isSel ? 0 : st.teamId === myTeamId ? 1 : !!(st.flags & 9) ? 2 : 3 + Math.min(89, st.rank || 99),
           });
         }
         if (isSel) {
           ring.visible = true;
-          ring.position.set(st.lane, y + 0.2, z);
+          ring.position.set(x, y + 0.2, z);
         }
       }
 
@@ -413,21 +553,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
         }
       }
       if (follow) {
-        targetPos.set(follow.lane * 0.6, elevAt(follow.displayDist) + 1.4, zAt(follow.displayDist));
+        targetPos.set(follow.group.position.x, follow.group.position.y + 1.2, follow.group.position.z);
         if (!camInit) {
-          camPos.set(targetPos.x + 17, targetPos.y + 11, targetPos.z + 25);
+          camPos.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
           lookTarget.copy(targetPos);
           camInit = true;
         }
         if (view.cameraMode === 'overview') {
-          tmpDesired.set(0, 250, 270);
-          tmpLook.set(0, 12, -10);
+          tmpDesired.set(0, 250, 250);
+          tmpLook.set(0, 0, -8);
         } else if (view.cameraMode === 'close') {
-          tmpDesired.set(targetPos.x + 4.2, targetPos.y + 2.8, targetPos.z + 8.4);
-          tmpLook.set(targetPos.x, targetPos.y + 1.0, targetPos.z - 1.1);
+          tmpDesired.set(targetPos.x - follow.tX * 7 + follow.nX * 2.2, targetPos.y + 2.6, targetPos.z - follow.tZ * 7 + follow.nZ * 2.2);
+          tmpLook.set(targetPos.x, targetPos.y + 0.5, targetPos.z);
         } else {
-          tmpDesired.set(targetPos.x + 17, targetPos.y + 11, targetPos.z + 25);
-          tmpLook.set(targetPos.x, targetPos.y + 1, targetPos.z - 4);
+          tmpDesired.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
+          tmpLook.set(targetPos.x + follow.tX * 4, targetPos.y + 0.8, targetPos.z + follow.tZ * 4);
         }
         const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
         camPos.lerp(tmpDesired, k);
@@ -448,7 +588,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       labelOrder.sort((a, b) => a.priority - b.priority);
       for (let i = 0; i < labelOrder.length; i++) {
         const st = labelOrder[i].st;
-        const wx = st.lane;
+        const wx = st.group.position.x;
         const wy = st.group.position.y + 3.35;
         const wz = st.group.position.z;
         projCenter.set(wx, wy, wz).project(camera);
@@ -577,7 +717,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [feed, setFeed] = useState<any[]>([]);
   const [manualEffort, setManualEffort] = useState<Record<string, number>>({});
   const [manualRange, setManualRange] = useState<Record<string, { min: number; max: number }>>({});
-  const [showDetails, setShowDetails] = useState(true);
+  const smallScreenInit = typeof window !== 'undefined' && window.innerWidth <= 1080;
+  const [showDetails, setShowDetails] = useState(!smallScreenInit);
+  const [showHud, setShowHud] = useState(!smallScreenInit);
+  const [showCam, setShowCam] = useState(!smallScreenInit);
+  const [showBoard, setShowBoard] = useState(true);
+  const [showFeed, setShowFeed] = useState(true);
   const [effortErr, setEffortErr] = useState('');
 
   const snapshotRef = useRef<any>(null);
@@ -620,7 +765,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
     const onTick = (payload: any) => {
       if (!payload || payload.raceId !== raceId) return;
-      const snap = { t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done };
+      const snap = { t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, splits: payload.splits || {} };
       snapshotRef.current = snap;
       setSnapshot(snap);
       if (snap.ev.length) {
@@ -884,6 +1029,123 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const focusAspiration = focusRow?.meta?.attrs?.aspiration ?? 50;
   const draftSavingPct = draftActive ? Math.max(1, Math.round((focusRow?.draft || 0) * (0.08 + 0.24 * (focusAspiration / 100)) * 100)) : 0;
   const podium = board.slice(0, 3);
+  const isIntervalStart = race.startMode === 'interval';
+  const focusSplits: any[] = (snapshot?.splits && focusRow ? snapshot.splits[focusRow.key] : null) || [];
+  const elapsedOfRow = (r: any) => {
+    if (r.flags & 2) return r.finishTime || 0;
+    if (!r.started) return 0;
+    return isIntervalStart ? Math.max(0, t - (r.meta?.startAt || 0)) : t;
+  };
+  const focusElapsed = focusRow ? elapsedOfRow(focusRow) : 0;
+  const focusNotStarted = !!focusRow && !focusRow.started;
+  const focusInPenalty = !!focusRow && !!(focusRow.flags & 8);
+  const lapLen = course.lapLen || course.total || 1;
+  const lapCount = course.lapCount || Math.max(1, Math.round((course.total || 0) / lapLen));
+  const focusLap = focusRow ? Math.max(1, Math.min(lapCount, Math.floor(Math.max(0, focusRow.dist) / lapLen) + 1)) : 1;
+
+  const effortBlock = focusRow ? (
+    <div className="live-effort">
+      {isMine ? (
+        <>
+          <div className="live-effort-head">
+            <strong>🎚️ Effort de {focusRow.meta.name}</strong>
+            <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
+          </div>
+          {isPackRace ? (
+            <>
+              <div className="effort-slider-row">
+                <span className="effort-slider-label">Min</span>
+                <span className="muted tiny">Économe</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={100}
+                  step={1}
+                  value={sliderMinVal}
+                  onChange={(e) => changeRangeMin(Number(e.target.value))}
+                  className="effort-slider effort-slider-min"
+                  aria-label="Effort minimum"
+                />
+                <strong className="effort-val">{sliderMinVal}%</strong>
+              </div>
+              <div className="effort-slider-row">
+                <span className="effort-slider-label">Max</span>
+                <span className="muted tiny">À fond</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={100}
+                  step={1}
+                  value={sliderMaxVal}
+                  onChange={(e) => changeRangeMax(Number(e.target.value))}
+                  className="effort-slider effort-slider-max"
+                  aria-label="Effort maximum"
+                />
+                <strong className="effort-val">{sliderMaxVal}%</strong>
+              </div>
+              <div className="live-effort-foot">
+                <span className="muted tiny">
+                  Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Sans skieur devant, il tient l’effort minimum. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
+                </span>
+                <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="effort-slider-row">
+                <span className="muted tiny">Économe</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={100}
+                  step={1}
+                  value={sliderVal}
+                  onChange={(e) => changeEffort(Number(e.target.value))}
+                  className="effort-slider"
+                  aria-label="Effort"
+                />
+                <span className="muted tiny">À fond</span>
+                <strong className="effort-val">{sliderVal}%</strong>
+              </div>
+              <div className="live-effort-foot">
+                <span className="muted tiny">Plus l’effort est élevé, plus l’athlète va vite… mais plus son énergie baisse vite. Rester dans les skis d’un skieur devant (aspiration) réduit la dépense d’énergie.</span>
+                <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
+              </div>
+            </>
+          )}
+          {effortErr && <div className="live-effort-err">{effortErr}</div>}
+        </>
+      ) : (
+        <div className="live-effort-spectator">
+          <strong>🎚️ Curseur d’effort</strong>
+          <span className="muted small">
+            {effectiveMyTeamId
+              ? 'Sélectionnez l’un de vos athlètes dans la liste pour régler son effort pendant la course.'
+              : 'Vous regardez la course en spectateur. Les managers règlent l’effort de leurs athlètes en direct.'}
+          </span>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const splitsBlock = focusRow ? (
+    <div className="live-splits">
+      <div className="live-splits-title">⏱ Temps intermédiaires</div>
+      {focusSplits.length === 0 ? (
+        <span className="muted tiny">Les temps de passage aux pas de tir s’afficheront ici.</span>
+      ) : (
+        <div className="live-splits-list">
+          {focusSplits.map((sp: any, i: number) => (
+            <div key={`${sp.lap}-${sp.stage}-${i}`} className="live-split-row">
+              <span>Tour {sp.lap}/{sp.laps} · {sp.stage === 'prone' ? 'Couché' : 'Debout'}</span>
+              <strong className="mono">{fmtTime(sp.elapsed)}</strong>
+              <span className="muted tiny">tour {fmtTime(sp.lapTime)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div className="live-overlay">
@@ -918,150 +1180,116 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             viewRef={viewRef}
           />
 
-          {/* HUD athlète sélectionné */}
-          {focusRow && (
-            <div className="live-hud">
-              <div className="live-hud-name">
-                <span className="live-dot" style={{ background: colorForTeam(focusRow.meta.teamId, effectiveMyTeamId) }} />
-                <strong>{isRelay ? focusRow.meta.teamName : focusRow.meta.name}</strong>
-                <span className="muted small">{isRelay ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4` : focusRow.meta.teamName}</span>
-                <button
-                  className="live-hud-btn"
-                  onClick={() => setShowDetails((v) => !v)}
-                  title="Afficher ou masquer la fiche de caractéristiques"
-                >
-                  📊 {showDetails ? 'Masquer la fiche' : 'Caractéristiques'}
-                </button>
-              </div>
-              <div className="live-hud-sub">
-                <span>#{focusRow.rank || '–'} · {(focusRow.dist / 1000).toFixed(2)} km / {(course.total / 1000).toFixed(1)} km</span>
-                <span>
-                  📐 Pente {seg ? `${seg.grad > 0 ? '+' : ''}${seg.grad} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
-                </span>
-              </div>
-              <div className="live-hud-bars">
-                <span className="live-hud-bar"><em>Énergie</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
-                <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
-                <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
-                <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
-              </div>
-              <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>
-                {draftActive ? (
+          <div className="live-left-stack">
+            {/* HUD athlète sélectionné */}
+            {focusRow && (
+              <div className={`live-hud ${showHud ? '' : 'collapsed'}`}>
+                <div className="live-hud-name">
+                  <span className="live-dot" style={{ background: colorForTeam(focusRow.meta.teamId, effectiveMyTeamId) }} />
+                  <strong>{isRelay ? focusRow.meta.teamName : focusRow.meta.name}</strong>
+                  <span className="muted small">{isRelay ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4` : focusRow.meta.teamName}</span>
+                  <button
+                    className="live-hud-btn"
+                    onClick={() => setShowDetails((v) => !v)}
+                    title="Afficher ou masquer la fiche athlète et le curseur d’effort"
+                  >
+                    📊 {showDetails ? 'Masquer' : 'Fiche'}
+                  </button>
+                  <button
+                    className="live-hud-btn"
+                    onClick={() => setShowHud((v) => !v)}
+                    title={showHud ? 'Réduire le panneau athlète' : 'Afficher le panneau athlète'}
+                  >
+                    {showHud ? 'Réduire' : 'Afficher'}
+                  </button>
+                </div>
+                {showHud && (
                   <>
-                    💨 Aspiration : dans les skis de <strong>{draftByMeta ? shortName(draftByMeta.name) : 'un adversaire'}</strong>
-                    {' '}· −{draftSavingPct} % d’énergie
+                    <div className="live-hud-sub">
+                      <span>
+                        #{focusRow.rank || '–'} · {focusNotStarted && isIntervalStart
+                          ? `Départ dans ${Math.max(0, Math.ceil((focusRow.meta.startAt || 0) - t))} s`
+                          : `⏱ ${fmtTime(focusElapsed)}`}
+                        {' '}· {(focusRow.dist / 1000).toFixed(2)} km / {(course.total / 1000).toFixed(1)} km · Tour {focusLap}/{lapCount}
+                      </span>
+                      <span>
+                        📐 Pente {seg ? `${seg.grad > 0 ? '+' : ''}${seg.grad} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
+                      </span>
+                    </div>
+                    <div className="live-hud-bars">
+                      <span className="live-hud-bar"><em>Énergie</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
+                      <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
+                      <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
+                      <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
+                    </div>
+                    <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>
+                      {draftActive ? (
+                        <>
+                          💨 Aspiration : dans les skis de <strong>{draftByMeta ? shortName(draftByMeta.name) : 'un adversaire'}</strong>
+                          {' '}· −{draftSavingPct} % d’énergie
+                        </>
+                      ) : (
+                        <>💨 Aspiration inactive (aucun skieur à moins de 25 m devant)</>
+                      )}
+                    </div>
+                    {shootStage && (
+                      <div className="live-shoot-alert">
+                        🎯 {shootStage} — {focusRow.rangeLeft > 0 ? `${focusRow.rangeLeft.toFixed(1)} s restantes` : 'bientôt terminé'}
+                      </div>
+                    )}
+                    {focusInPenalty && (
+                      <div className="live-shoot-alert live-penalty-alert">
+                        🟠 Boucle de pénalité — {Math.max(0, focusRow.rangeLeft).toFixed(0)} m restants
+                      </div>
+                    )}
+                    {focusSplits.length > 0 && (
+                      <div className="live-last-split">
+                        ⏱ Dernier passage : tour {focusSplits[focusSplits.length - 1].lap}/{focusSplits[focusSplits.length - 1].laps}{' '}
+                        en <strong>{fmtTime(focusSplits[focusSplits.length - 1].elapsed)}</strong>
+                      </div>
+                    )}
                   </>
-                ) : (
-                  <>💨 Aspiration inactive (aucun skieur à moins de 25 m devant)</>
                 )}
               </div>
-              {shootStage && (
-                <div className="live-shoot-alert">
-                  🎯 {shootStage} — {focusRow.rangeLeft > 0 ? `${focusRow.rangeLeft.toFixed(1)} s restantes` : 'bientôt terminé'}
+            )}
+
+            {/* Fiche athlète + curseur d'effort + temps intermédiaires */}
+            {showDetails && selectedAthlete && (
+              <div className="live-characteristics">
+                <div className="live-char-head">
+                  <span>📊 Fiche athlète & effort · {focusRow?.meta?.teamName}</span>
+                  <button className="icon-btn" onClick={() => setShowDetails(false)} aria-label="Fermer la fiche">✕</button>
                 </div>
-              )}
-            </div>
-          )}
-
-          {/* Fiche de caractéristiques de l'athlète sélectionné */}
-          {showDetails && selectedAthlete && (
-            <div className="live-characteristics">
-              <div className="live-char-head">
-                <span>📊 Caractéristiques · {focusRow?.meta?.teamName}</span>
-                <button className="icon-btn" onClick={() => setShowDetails(false)} aria-label="Fermer la fiche">✕</button>
+                <AthleteDetail
+                  a={selectedAthlete}
+                  showHidden={isMine}
+                  extra={(
+                    <>
+                      {effortBlock}
+                      {splitsBlock}
+                    </>
+                  )}
+                />
               </div>
-              <AthleteDetail a={selectedAthlete} showHidden={isMine} />
-            </div>
-          )}
-
-          {/* Caméra */}
-          <div className="live-cam-toggle">
-            <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
-            <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => setCameraMode('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
-            <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
+            )}
           </div>
 
-          {/* Curseur d'effort */}
-          <div className="live-effort">
-            {isMine ? (
+          {/* Caméra */}
+          <div className={`live-cam-toggle ${showCam ? 'open' : 'collapsed'}`}>
+            <button
+              className="live-cam-btn"
+              onClick={() => setShowCam((v) => !v)}
+              title={showCam ? 'Masquer les caméras' : 'Afficher les caméras'}
+              aria-label="Caméras"
+            >
+              🎥
+            </button>
+            {showCam && (
               <>
-                <div className="live-effort-head">
-                  <strong>🎚️ Effort de {focusRow.meta.name}</strong>
-                  <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
-                </div>
-                {isPackRace ? (
-                  <>
-                    <div className="effort-slider-row">
-                      <span className="effort-slider-label">Min</span>
-                      <span className="muted tiny">Économe</span>
-                      <input
-                        type="range"
-                        min={30}
-                        max={100}
-                        step={1}
-                        value={sliderMinVal}
-                        onChange={(e) => changeRangeMin(Number(e.target.value))}
-                        className="effort-slider effort-slider-min"
-                        aria-label="Effort minimum"
-                      />
-                      <strong className="effort-val">{sliderMinVal}%</strong>
-                    </div>
-                    <div className="effort-slider-row">
-                      <span className="effort-slider-label">Max</span>
-                      <span className="muted tiny">À fond</span>
-                      <input
-                        type="range"
-                        min={30}
-                        max={100}
-                        step={1}
-                        value={sliderMaxVal}
-                        onChange={(e) => changeRangeMax(Number(e.target.value))}
-                        className="effort-slider effort-slider-max"
-                        aria-label="Effort maximum"
-                      />
-                      <strong className="effort-val">{sliderMaxVal}%</strong>
-                    </div>
-                    <div className="live-effort-foot">
-                      <span className="muted tiny">
-                        Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Sans skieur devant, il tient l’effort minimum. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
-                      </span>
-                      <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="effort-slider-row">
-                      <span className="muted tiny">Économe</span>
-                      <input
-                        type="range"
-                        min={30}
-                        max={100}
-                        step={1}
-                        value={sliderVal}
-                        onChange={(e) => changeEffort(Number(e.target.value))}
-                        className="effort-slider"
-                        aria-label="Effort"
-                      />
-                      <span className="muted tiny">À fond</span>
-                      <strong className="effort-val">{sliderVal}%</strong>
-                    </div>
-                    <div className="live-effort-foot">
-                      <span className="muted tiny">Plus l’effort est élevé, plus l’athlète va vite… mais plus son énergie baisse vite. Rester dans les skis d’un skieur devant (aspiration) réduit la dépense d’énergie.</span>
-                      <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
-                    </div>
-                  </>
-                )}
-                {effortErr && <div className="live-effort-err">{effortErr}</div>}
+                <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
+                <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => setCameraMode('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
+                <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
               </>
-            ) : (
-              <div className="live-effort-spectator">
-                <strong>🎚️ Curseur d’effort</strong>
-                <span className="muted small">
-                  {effectiveMyTeamId
-                    ? 'Sélectionnez l’un de vos athlètes dans la liste pour régler son effort pendant la course.'
-                    : 'Vous regardez la course en spectateur. Les managers règlent l’effort de leurs athlètes en direct.'}
-                </span>
-              </div>
             )}
           </div>
 
@@ -1086,87 +1314,148 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           )}
         </div>
 
-        <aside className="live-panel">
+        <aside className={`live-panel ${showBoard ? '' : 'board-hidden'}`}>
           <div className="live-panel-head">
-            <div className="seg live-tabs">
-              <button className={`seg-btn ${viewTab === 'mine' ? 'active' : ''}`} onClick={() => setViewTab('mine')}>
-                Mes athlètes{effectiveMyTeamId ? ` (${board.filter((r) => r.meta.teamId === effectiveMyTeamId).length})` : ''}
-              </button>
-              <button className={`seg-btn ${viewTab === 'all' ? 'active' : ''}`} onClick={() => setViewTab('all')}>
-                Tous ({board.length})
+            <div className="live-panel-head-row">
+              <strong className="live-panel-title">🏁 Classement</strong>
+              <button
+                className="icon-btn live-panel-toggle"
+                onClick={() => setShowBoard((v) => !v)}
+                title={showBoard ? 'Masquer le classement' : 'Afficher le classement'}
+                aria-label={showBoard ? 'Masquer le classement' : 'Afficher le classement'}
+              >
+                {showBoard ? '▾' : '▸'}
               </button>
             </div>
-            <div className="live-board-cols">
-              <span>#</span><span></span><span>{isRelay ? 'Équipe' : 'Athlète'}</span><span>État</span><span>Énergie</span><span>F.</span>
-            </div>
-          </div>
-          <div className="live-board">
-            {visibleBoard.length === 0 && (
-              <div className="empty">
-                {viewTab === 'mine' ? 'Aucun athlète de votre équipe dans cette course.' : 'Aucun partant.'}
-              </div>
+            {showBoard && (
+              <>
+                <div className="seg live-tabs">
+                  <button className={`seg-btn ${viewTab === 'mine' ? 'active' : ''}`} onClick={() => setViewTab('mine')}>
+                    Mes athlètes{effectiveMyTeamId ? ` (${board.filter((r) => r.meta.teamId === effectiveMyTeamId).length})` : ''}
+                  </button>
+                  <button className={`seg-btn ${viewTab === 'all' ? 'active' : ''}`} onClick={() => setViewTab('all')}>
+                    Tous ({board.length})
+                  </button>
+                </div>
+                <div className="live-board-cols">
+                  <span>#</span><span></span><span>{isRelay ? 'Équipe' : 'Athlète'}</span><span>État</span><span>Énergie</span><span>F.</span>
+                </div>
+              </>
             )}
-            {visibleBoard.map((r: any) => {
-              const mine = r.meta.teamId === effectiveMyTeamId;
-              const selected = focusRow?.key === r.key || (isRelay && focusRow?.teamId === r.meta.teamId);
-              const inR = !!(r.flags & 1);
-              return (
-                <button
-                  key={r.teamId || r.key}
-                  className={`live-row ${selected ? 'selected' : ''} ${mine ? 'mine' : ''}`}
-                  onClick={() => selectRow(r)}
-                >
-                  <span className="live-rank">{r.rank || '–'}</span>
-                  <span className="live-dot" style={{ background: colorForTeam(r.meta.teamId, effectiveMyTeamId) }} />
-                  <span className="live-name">
-                    <strong>{isRelay ? r.meta.teamName : r.meta.name}</strong>
-                    <small>{isRelay ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4` : r.meta.teamName}</small>
-                  </span>
-                  <span className="live-state">
-                    {inR ? (
-                      <span className="shoot-badge">🎯 {r.rangeLeft.toFixed(1)}s</span>
-                    ) : r.flags & 2 ? (
-                      <span className="done-badge">{fmtTime(r.finishTime)}</span>
-                    ) : !r.started ? (
-                      <span className="muted tiny">—</span>
-                    ) : (
-                      <span className="live-speed">
-                        {Math.round(r.speed * 3.6)} km/h{r.draft > 0.05 ? <span className="draft-mini" title="Aspiration active : dans les skis d’un skieur devant"> 💨</span> : null}
+          </div>
+          {showBoard && (
+            <div className="live-board">
+              {visibleBoard.length === 0 && (
+                <div className="empty">
+                  {viewTab === 'mine' ? 'Aucun athlète de votre équipe dans cette course.' : 'Aucun partant.'}
+                </div>
+              )}
+              {visibleBoard.map((r: any) => {
+                const mine = r.meta.teamId === effectiveMyTeamId;
+                const selected = focusRow?.key === r.key || (isRelay && focusRow?.teamId === r.meta.teamId);
+                const inR = !!(r.flags & 1);
+                const inPen = !!(r.flags & 8);
+                const elapsed = elapsedOfRow(r);
+                return (
+                  <button
+                    key={r.teamId || r.key}
+                    className={`live-row ${selected ? 'selected' : ''} ${mine ? 'mine' : ''} ${inPen ? 'in-penalty' : ''}`}
+                    onClick={() => selectRow(r)}
+                  >
+                    <span className="live-rank">{r.rank || '–'}</span>
+                    <span className="live-dot" style={{ background: colorForTeam(r.meta.teamId, effectiveMyTeamId) }} />
+                    <span className="live-name">
+                      <strong>{isRelay ? r.meta.teamName : r.meta.name}</strong>
+                      <small>
+                        {isRelay ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4` : r.meta.teamName}
+                        {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
+                      </small>
+                    </span>
+                    <span className="live-state">
+                      {inR ? (
+                        <span className="shoot-badge">🎯 {r.rangeLeft.toFixed(1)}s</span>
+                      ) : inPen ? (
+                        <span className="pen-badge">🟠 {Math.max(0, r.rangeLeft).toFixed(0)} m</span>
+                      ) : r.flags & 2 ? (
+                        <span className="done-badge">{fmtTime(r.finishTime)}</span>
+                      ) : !r.started ? (
+                        isIntervalStart
+                          ? <span className="muted tiny">Départ {Math.max(0, Math.ceil((r.meta.startAt || 0) - t))}s</span>
+                          : <span className="muted tiny">—</span>
+                      ) : (
+                        <span className="live-speed">
+                          {Math.round(r.speed * 3.6)} km/h{r.draft > 0.05 ? <span className="draft-mini" title="Aspiration active : dans les skis d’un skieur devant"> 💨</span> : null}
+                        </span>
+                      )}
+                    </span>
+                    <span className="live-energy"><Bar value={r.energy} color={energyColor(r.energy)} height={5} /></span>
+                    <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className={`live-feed ${showFeed ? '' : 'collapsed'}`}>
+            <div className="live-feed-title">
+              <span>📣 Fil de la course</span>
+              <button
+                className="icon-btn live-panel-toggle"
+                onClick={() => setShowFeed((v) => !v)}
+                title={showFeed ? 'Masquer le fil de la course' : 'Afficher le fil de la course'}
+                aria-label={showFeed ? 'Masquer le fil de la course' : 'Afficher le fil de la course'}
+              >
+                {showFeed ? '▾' : '▸'}
+              </button>
+            </div>
+            {showFeed && (
+              <div className="live-feed-list">
+                {feed.length === 0 && <div className="muted small live-feed-empty">Les tirs, temps intermédiaires et arrivées apparaîtront ici en temps réel.</div>}
+                {feed.map((e: any) => (
+                  <div key={e.id} className={`feed-item feed-${e.type}`}>
+                    <span className="feed-time mono">{fmtTime(e.t)}</span>
+                    {e.type === 'start' && (
+                      <span className="feed-text">🚩 <strong>{shortName(e.name)}</strong> s’élance</span>
+                    )}
+                    {e.type === 'split' && (
+                      <span className="feed-text">
+                        ⏱ <strong>{shortName(e.name)}</strong> — tour {e.lap}/{e.laps} · {e.stage === 'prone' ? 'couché' : 'debout'} :{' '}
+                        <strong className="mono">{fmtTime(e.elapsed)}</strong> <span className="muted">(tour en {fmtTime(e.lapTime)})</span>
                       </span>
                     )}
-                  </span>
-                  <span className="live-energy"><Bar value={r.energy} color={energyColor(r.energy)} height={5} /></span>
-                  <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="live-feed">
-            <div className="live-feed-title">📣 Fil de la course</div>
-            <div className="live-feed-list">
-              {feed.length === 0 && <div className="muted small live-feed-empty">Les tirs et arrivées apparaîtront ici en temps réel.</div>}
-              {feed.map((e: any) => (
-                <div key={e.id} className={`feed-item feed-${e.type}`}>
-                  <span className="feed-time mono">{fmtTime(e.t)}</span>
-                  {e.type === 'shoot' && (
-                    <span className="feed-text">
-                      <strong>{shortName(e.name)}</strong> — {e.stage === 'prone' ? 'couché' : 'debout'}{' '}
-                      <span className="shot-dots">
-                        {e.hits?.map((h: number, i: number) => <i key={i} className={h ? 'hit' : 'miss'} />)}
-                      </span>{' '}
-                      {e.misses > 0 ? <span className="neg">{e.misses} faute{e.misses > 1 ? 's' : ''} (+{Math.round(e.misses * e.pen)} s)</span> : <span className="ok-text">5/5</span>}
-                    </span>
-                  )}
-                  {e.type === 'finish' && (
-                    <span className="feed-text">🏁 <strong>{shortName(e.name)}</strong> termine en {fmtTime(e.time)}</span>
-                  )}
-                  {e.type === 'handoff' && (
-                    <span className="feed-text">🤝 <strong>{shortName(e.name)}</strong> passe le relais</span>
-                  )}
-                </div>
-              ))}
-            </div>
+                    {e.type === 'shoot' && (
+                      <span className="feed-text">
+                        <strong>{shortName(e.name)}</strong> — {e.stage === 'prone' ? 'couché' : 'debout'}{' '}
+                        <span className="shot-dots">
+                          {e.hits?.map((h: number, i: number) => <i key={i} className={h ? 'hit' : 'miss'} />)}
+                        </span>{' '}
+                        {e.misses > 0 ? (
+                          e.penMode === 'loop' ? (
+                            <span className="neg">{e.misses} faute{e.misses > 1 ? 's' : ''} → {e.misses} boucle{e.misses > 1 ? 's' : ''} de {e.pen} m</span>
+                          ) : (
+                            <span className="neg">{e.misses} faute{e.misses > 1 ? 's' : ''} (+{Math.round(e.misses * e.pen)} s)</span>
+                          )
+                        ) : <span className="ok-text">5/5</span>}
+                      </span>
+                    )}
+                    {e.type === 'penalty' && (
+                      <span className="feed-text">
+                        🟠 <strong>{shortName(e.name)}</strong> — {e.loops} boucle{e.loops > 1 ? 's' : ''} de pénalité ({e.distance} m)
+                      </span>
+                    )}
+                    {e.type === 'penaltyEnd' && (
+                      <span className="feed-text">✅ <strong>{shortName(e.name)}</strong> repart du pas de tir</span>
+                    )}
+                    {e.type === 'finish' && (
+                      <span className="feed-text">🏁 <strong>{shortName(e.name)}</strong> termine en {fmtTime(e.time)}</span>
+                    )}
+                    {e.type === 'handoff' && (
+                      <span className="feed-text">🤝 <strong>{shortName(e.name)}</strong> passe le relais</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </aside>
       </div>

@@ -92,7 +92,16 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
                     <td>{row.rank}</td>
                     <td><strong>{row.name}</strong> <span className="muted small">{row.country}</span></td>
                     <td>{row.teamName}</td>
-                    <td className="mono">{fmtTime(row.time)}</td>
+                    <td className="mono">
+                      {fmtTime(row.time)}
+                      {row.splits?.length > 0 && (
+                        <div className="result-splits muted tiny">
+                          {row.splits.map((sp: any, i: number) => (
+                            <span key={i}>T{sp.lap} {fmtTime(sp.elapsed)}</span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td>{row.misses}</td>
                     <td><strong>{row.points}</strong></td>
                     <td>{euro(row.prize)}</td>

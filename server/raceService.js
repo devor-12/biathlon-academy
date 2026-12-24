@@ -181,6 +181,12 @@ export function buildEntrants(race, course) {
     if (race.type === 'relay') selected.slice(0, 4).forEach((a, leg) => pushEntrant(a, leg));
     else selected.forEach((a) => pushEntrant(a, 0));
   }
+  // Sprint et individuel : départs échelonnés un par un (temps de parcours propre à chacun).
+  const def = RACE_TYPES[race.type];
+  if (def.startMode === 'interval') {
+    const interval = def.startInterval || 10;
+    entrants.forEach((e, i) => { e.startAt = round1(i * interval); });
+  }
   return entrants;
 }
 
@@ -424,6 +430,7 @@ function metaOf(sim, viewerTeamId = null) {
     const out = {
       key: r.key, athleteId: r.athleteId, name: r.name, teamId: r.teamId, teamName: r.teamName, bib: r.bib,
       country: r.country, flag: c?.flag || '', countryName: c?.name || r.country, leg: r.leg, legStart: round1(r.legStart),
+      startAt: Number.isFinite(r.startAt) ? round1(r.startAt) : 0,
       age: r.age,
       attrs: Object.fromEntries(PURE_ATTRS.map((k) => [k, round1(raw[k] ?? 0)])),
       overall: ratingOf(raw),

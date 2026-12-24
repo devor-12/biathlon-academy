@@ -333,6 +333,101 @@ if (pendingRace) {
   assert(sim3.setEffort('2', null) && !sim3.runners[1].manual, 'retour au mode automatique');
 }
 
+// Boucles, tirs par tour, départs échelonnés et boucles de pénalité
+{
+  const { createRng } = await import('../engine/rng.js');
+  const { generateCourse } = await import('../engine/course.js');
+  const attrs = {
+    sprint: 55, endurance: 55, speed: 55, power: 55, aspiration: 55, mental: 55, recovery: 55,
+    pronePrecision: 55, standingPrecision: 55, proneSpeed: 55, standingSpeed: 55,
+  };
+  const mkE = (id, startAt = 0) => ({
+    key: `${id}:0`, athleteId: id, teamId: `t${id}`, teamName: `Team ${id}`, bib: Number(id), name: `Skieur ${id}`, country: 'FRA', leg: 0,
+    attrs: { ...attrs }, hidden: { goldenAge: 26, declineAge: 32, preferredType: 'sprint', preferredCourse: 'Annecy' },
+    character: [], form: 50, fatigue: 0, confShort: 50, confLong: 50, teamConf: 50, morale: 50, autoBias: 0, startAt,
+  });
+  const expected = {
+    sprint: { distance: 10000, laps: 2, startMode: 'interval', penaltyMode: 'loop' },
+    pursuit: { distance: 12500, laps: 4, startMode: 'pursuit', penaltyMode: 'loop' },
+    individual: { distance: 20000, laps: 4, startMode: 'interval', penaltyMode: 'time' },
+    mass: { distance: 15000, laps: 4, startMode: 'mass', penaltyMode: 'loop' },
+    relay: { distance: 30000, laps: 8, startMode: 'relay', penaltyMode: 'loop' },
+  };
+  for (const [t, exp] of Object.entries(expected)) {
+    const def = RACE_TYPES[t];
+    assert(def.distance === exp.distance && def.startMode === exp.startMode && def.penaltyMode === exp.penaltyMode, `${t} : distance officielle, mode de départ et pénalité`);
+    const course = generateCourse(createRng(42), t, 'montagne');
+    const ranges = course.segments.filter((sg) => sg.kind === 'range');
+    const sum = course.segments.reduce((acc, sg) => acc + sg.len, 0);
+    assert(course.lapCount === exp.laps && ranges.length === exp.laps, `${t} : ${exp.laps} boucles avec exactement un pas de tir par boucle`);
+    assert(Math.abs(sum - exp.distance) < 0.01 && course.total === exp.distance, `${t} : distance totale officielle ${exp.distance} m`);
+    const stagesOk = ranges.every((rg, i) => {
+      const st = t === 'relay' ? def.stages[i % def.stages.length] : def.stages[i];
+      return rg.lap === i && rg.shoot === st;
+    });
+    assert(stagesOk, `${t} : un tir par tour conforme au programme (couché/debout)`);
+    assert(course.penalty.mode === exp.penaltyMode && (exp.penaltyMode === 'loop' ? course.penalty.loop === 150 : course.penalty.seconds === 60), `${t} : pénalité ${exp.penaltyMode === 'loop' ? 'par boucle de 150 m' : 'de 60 s'}`);
+    const desc = def.description.toLowerCase();
+    assert(exp.penaltyMode === 'loop' ? desc.includes('boucle de pénalité') : desc.includes('60 s de pénalité'), `${t} : description officielle de la pénalité`);
+  }
+
+  // Départ échelonné sprint : temps total propre, classement au temps de course, temps intermédiaires
+  const sprintCourse = generateCourse(createRng(7), 'sprint', 'rouleur');
+  const sprint = new RaceSim({ race: { id: 'unit-sprint', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0), mkE('2', 20)], rng: createRng(11) });
+  sprint.runners[0].attrs.speed = 35;
+  sprint.runners[1].attrs.speed = 95;
+  const events = [];
+  const snapshots = [];
+  let guard = 0;
+  while (!sprint.done && guard++ < 2000) {
+    sprint.step(5);
+    const snap = sprint.snapshot();
+    events.push(...snap.ev);
+    snapshots.push(snap);
+  }
+  assert(guard < 2000, 'sprint échelonné terminé');
+  assert(snapshots.every((sn) => sn.r.every((row) => row.length === 15)), 'snapshot conserve 15 champs par coureur');
+  const started2 = events.find((e) => e.type === 'start' && e.k === '2:0');
+  const r2 = sprint.runners.find((r) => r.athleteId === '2');
+  assert(started2 && started2.t >= 20 && r2.startAt === 20, 'sprint : second skieur s’élance après son temps de départ échelonné');
+  assert(events.filter((e) => e.type === 'split').length === 4, 'sprint : un temps intermédiaire par passage au pas de tir');
+  const sprintRes = sprint.results();
+  assert(sprintRes.individuals[0].athleteId === '2' && sprintRes.individuals[0].startAt === 20, 'sprint : classement au temps total de course (et non à l’heure de passage)');
+  const winner = sprintRes.individuals[0];
+  const winnerRunner = sprint.runners.find((r) => r.athleteId === '2');
+  assert(Math.abs(winner.time - (winnerRunner.finishTime - 20)) < 0.11 && winner.time < sprintRes.individuals[1].time, 'sprint : temps affiché = temps écoulé depuis le départ individuel');
+  assert(winner.splits.length === 2 && winner.splits.every((sp) => sp.elapsed > 0 && sp.lapTime > 0) && winner.splits[1].elapsed > winner.splits[0].elapsed, 'sprint : temps intermédiaires par tour cohérents');
+  const snapCols = sprint.snapshot();
+  assert(snapCols.splits && snapCols.splits['2:0']?.length === 2, 'snapshot expose les temps intermédiaires');
+
+  // Pénalité sprint : boucle réelle de 150 m par faute, sans temps ajouté
+  const rngMiss = () => 0.99;
+  const penSim = new RaceSim({ race: { id: 'unit-pen', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(3) });
+  penSim.rng = rngMiss;
+  const penRunner = penSim.runners[0];
+  const shootEv = penSim.enterRange(penRunner, penSim.stops[0]);
+  assert(shootEv.misses === 5 && shootEv.penMode === 'loop' && penRunner.pendingPenalty === 5, 'sprint : fautes converties en boucles de pénalité en attente');
+  assert(penRunner.rangeTotal < 60, 'sprint : aucun temps de pénalité fixe ajouté au temps de tir');
+  penSim.step(25);
+  const penaltyEv = penSim.pendingEvents.find((e) => e.type === 'penalty');
+  assert(penaltyEv && penaltyEv.distance === 750 && penaltyEv.loops === 5, 'sprint : 5 fautes = 5 boucles de 150 m à skier');
+  assert(penRunner.inPenalty && penRunner.penaltyTotal === 750 && penRunner.rangeLeft > 0, 'sprint : skieur en boucle de pénalité');
+  const penSnap = penSim.snapshot();
+  assert((penSnap.r[0][5] & 8) === 8 && penSnap.r[0][6] > 0, 'snapshot signale la boucle de pénalité en cours');
+  const beforeLeft = penRunner.penaltyLeft;
+  penSim.step(10);
+  assert(penRunner.penaltyLeft < beforeLeft && penRunner.speed > 0, 'sprint : la boucle de pénalité se skie réellement');
+
+  // Individuel : 60 s ajoutées par faute, pas de boucle de pénalité
+  const indivCourse = generateCourse(createRng(9), 'individual', 'rouleur');
+  const indivSim = new RaceSim({ race: { id: 'unit-indiv', type: 'individual', weight: 1 }, course: indivCourse, entrants: [mkE('1', 0)], rng: createRng(5) });
+  indivSim.rng = rngMiss;
+  const indivRunner = indivSim.runners[0];
+  const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
+  assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
+  assert(indivRunner.rangeTotal >= 300, 'individuel : 5 fautes ajoutent bien 300 s au temps de tir');
+}
+
 // Vérifications complémentaires
 {
   assert(RACE_TYPES.mass.pack && RACE_TYPES.pursuit.pack && RACE_TYPES.relay.pack, 'poursuite, mass start et relais = courses de peloton');

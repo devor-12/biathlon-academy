@@ -1,7 +1,7 @@
 import { RACE_TYPES, COURSE_KINDS } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 
-// Profils de base des boucles : [type, fraction, pente min, pente max]
+// Profils de base des portions courues autour de l'anneau : [type, fraction, pente min, pente max]
 const TERRAIN_PATTERNS = {
   montagne: [
     ['climb', 0.34, 5, 9],
@@ -27,7 +27,13 @@ const TERRAIN_PATTERNS = {
 };
 
 const SNOW_TYPES = ['Neige dure', 'Neige damée', 'Poudreuse', 'Neige transformée'];
+const RANGE_MIN = 90;
+const RANGE_MAX = 150;
 
+// Une course est un circuit fermé (une boucle de base) répété `lapCount` fois.
+// Chaque tour de boucle comporte exactement un pas de tir. La distance totale est
+// la distance officielle du format (10 km sprint, 12,5 km poursuite, 20 km individuel,
+// 15 km mass start, 4 × 7,5 km relais).
 export function generateCourse(rng, type, kind) {
   const def = RACE_TYPES[type];
   const isRelay = type === 'relay';
@@ -39,36 +45,51 @@ export function generateCourse(rng, type, kind) {
   }
   const pattern = TERRAIN_PATTERNS[kind] || TERRAIN_PATTERNS.rouleur;
 
-  const segments = [];
-  let start = 0;
+  // Profil de la boucle de base : portions de terrain + un pas de tir par tour.
+  const rangeLen = Math.min(RANGE_MAX, Math.max(RANGE_MIN, Math.round(lapLen * 0.035)));
+  const terrainLen = lapLen - rangeLen;
+  const template = [];
+  let used = 0;
+  let local = 0;
   let elev = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const [segKind, frac, gMin, gMax] = pattern[i];
+    let len = i === pattern.length - 1 ? terrainLen - used : Math.round(terrainLen * frac);
+    len = Math.max(0, Math.min(terrainLen - used, len));
+    const variation = 1 + (rng() - 0.5) * 0.22;
+    let grad = rng.range(gMin, gMax) * (Math.abs(gMin + gMax) < 0.1 ? 1 : variation);
+    grad = round1(grad);
+    used += len;
+    const seg = { len, grad, kind: segKind, shoot: null, localStart: local, elev: round1(elev) };
+    elev += (len * grad) / 100;
+    local += len;
+    template.push(seg);
+  }
+  template.push({
+    len: rangeLen,
+    grad: 0.2,
+    kind: 'range',
+    shoot: null,
+    localStart: local,
+    elev: round1(elev),
+  });
+
+  // Répète la boucle de base pour obtenir le parcours complet de la course.
+  const segments = [];
   for (let lap = 0; lap < lapCount; lap++) {
-    let terrainUsed = 0;
-    for (const [segKind, frac, gMin, gMax] of pattern) {
-      const len = Math.round(lapLen * frac);
-      const variation = 1 + (rng() - 0.5) * 0.22;
-      let grad = rng.range(gMin, gMax) * (Math.abs(gMin + gMax) < 0.1 ? 1 : variation);
-      grad = round1(grad);
-      terrainUsed += len;
-      const seg = { len, grad, kind: segKind, shoot: null, lap, start, elev: round1(elev) };
-      elev += (len * grad) / 100;
-      segments.push(seg);
-      start += len;
+    const base = lap * lapLen;
+    for (const tpl of template) {
+      segments.push({
+        len: tpl.len,
+        grad: tpl.grad,
+        kind: tpl.kind,
+        start: base + tpl.localStart,
+        localStart: tpl.localStart,
+        lap,
+        elev: tpl.elev,
+        shoot: tpl.kind === 'range' ? stages[lap] : null,
+      });
     }
-    // Sas de tir en fin de boucle (plus court que la boucle pour compléter exactement)
-    const rangeLen = Math.round(lapLen - terrainUsed);
-    const stage = stages[lap];
-    segments.push({
-      len: rangeLen,
-      grad: 0.4,
-      kind: 'range',
-      shoot: stage,
-      lap,
-      start,
-      elev: round1(elev),
-    });
-    elev += (rangeLen * 0.4) / 100;
-    start += rangeLen;
   }
 
   const windDir = Math.floor(rng() * 360);
@@ -79,8 +100,16 @@ export function generateCourse(rng, type, kind) {
     total: def.distance,
     lapLen: Math.round(lapLen),
     lapCount,
+    loop: { length: Math.round(lapLen), count: lapCount, rangesPerLap: 1 },
     legs: isRelay ? def.legs : 1,
     legLen: isRelay ? def.legDistance : def.distance,
+    startMode: def.startMode,
+    startInterval: def.startInterval || 0,
+    penalty: {
+      mode: def.penaltyMode,
+      loop: def.penaltyMode === 'loop' ? def.penaltyLoop : 0,
+      seconds: def.penaltyMode === 'time' ? def.penaltySeconds : 0,
+    },
     wind: { speed: windSpeed, dir: windDir },
     temp: round1(rng.range(-9, 3)),
     snow: rng.pick(SNOW_TYPES),

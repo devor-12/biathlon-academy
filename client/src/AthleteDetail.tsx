@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react';
 import { Bar, OverallBadge, StatBar, useMeta } from './ui';
 import { ATTR_KEYS, INTENSITY_LABEL, attrColor, euro, traitSummary } from './util';
 
-export default function AthleteDetail({ a, showHidden = true }: { a: any; showHidden?: boolean }) {
+export default function AthleteDetail({ a, showHidden = true, extra }: { a: any; showHidden?: boolean; extra?: ReactNode }) {
   const meta = useMeta();
   if (!a) return null;
   const raceNames = Object.fromEntries(meta.raceTypes.map((r: any) => [r.key, r.name]));
@@ -28,6 +29,8 @@ export default function AthleteDetail({ a, showHidden = true }: { a: any; showHi
           </div>
         </div>
       </div>
+
+      {extra}
 
       <div className="ad-quick">
         <div><span>Note</span><strong>{a.overall}</strong></div>
