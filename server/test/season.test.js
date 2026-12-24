@@ -11,7 +11,7 @@ const {
   SALARY_MONTHS_EVENTS, TRAINING_FOCUSES, VENUE_INFO, PURE_ATTRS,
 } = await import('../engine/data.js');
 const { formatTime, RaceSim } = await import('../engine/race.js');
-const { teamStatuses } = await import('../engine/athletes.js');
+const { teamStatuses, applyRaceOutcome, weeklyMoraleUpdate, applyStageParticipation } = await import('../engine/athletes.js');
 
 function log(...a) {
   console.log(...a);
@@ -271,9 +271,77 @@ assert(g2.phase === 'season' && g2.season === 2, 'saison 2 démarrée');
 const race2 = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=2`, game.id).c;
 const expectedRaceCount2 = 9 * W.worldOf(g2).calendar.reduce((s, e) => s + e.program.length, 0);
 assert(race2 === expectedRaceCount2 && W.worldOf(g2).calendar.length === 30, `calendrier de la saison 2 généré (${race2} courses, 30 étapes)`);
-W.setStageRegistration(game.id, 2, 0, team.id, rosterNow.map((a) => a.id));
-const s2 = RS.simulateEvent(game.id);
-log(`Saison 2, étape 1 : ${s2.simulated} courses simulées`);
+const team2 = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, team.id));
+const roster2 = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`, game.id, team.id).map(W.athleteFromRow);
+const focused = roster2[0];
+const rested = roster2[1];
+const statusMap2 = teamStatuses(roster2);
+
+// --- Relais : points d'équipe uniquement (aucun point individuel pour les relayeurs)
+{
+  const relayRace2 = get(
+    `SELECT * FROM races WHERE game_id=? AND season=2 AND type='relay' AND status='pending' AND country<>? ORDER BY event_index, race_index LIMIT 1`,
+    game.id, team2.country,
+  ) || get(`SELECT * FROM races WHERE game_id=? AND season=2 AND type='relay' AND status='pending' LIMIT 1`, game.id);
+  assert(!!relayRace2, 'une course de relais est disponible en saison 2');
+  const beforePts = new Map(all(`SELECT id, season_points, career_points FROM athletes WHERE game_id=?`, game.id)
+    .map((r) => [r.id, { season: r.season_points, career: r.career_points }]));
+  const relayOut = RS.simulateRaceInstant(relayRace2.id);
+  assert(relayOut.type === 'relay' && relayOut.results.length > 0, 'relais simulé avec classement par équipes');
+  const relayMembers = relayOut.results.flatMap((tm) => tm.members);
+  assert(relayMembers.length >= 4 && relayMembers.every((m) => m.points === 0), 'relais : aucun point individuel attribué aux relayeurs');
+  const memberIds = [...new Set(relayMembers.map((m) => m.athleteId))];
+  const athletesWithPoints = memberIds.filter((id) => {
+    const row = get(`SELECT season_points, career_points FROM athletes WHERE id=?`, id);
+    const prev = beforePts.get(id);
+    return row && prev && (row.season_points !== prev.season || row.career_points !== prev.career);
+  });
+  assert(athletesWithPoints.length === 0, 'relais : season_points et career_points des relayeurs inchangés');
+  const winnerTeam = relayOut.results[0];
+  assert(winnerTeam.points > 0, 'relais : des points sont bien attribués à l’équipe');
+  const teamRowAfter = get(`SELECT season_points, budget FROM teams WHERE id=?`, winnerTeam.teamId);
+  const standAfter = get(`SELECT points FROM standings WHERE game_id=? AND team_id=?`, game.id, winnerTeam.teamId);
+  assert(teamRowAfter.season_points > 0 && standAfter.points >= winnerTeam.points, 'relais : les points d’équipe alimentent le club et le classement');
+}
+
+// Étape 1 de la saison 2 : focus amené mais laissé au repos, rested resté à la maison
+{
+  const bringIds = roster2.filter((a) => a.id !== rested.id).map((a) => a.id);
+  W.setStageRegistration(game.id, 2, 0, team.id, bringIds);
+  const racingIds = roster2.filter((a) => a.id !== focused.id && a.id !== rested.id).map((a) => a.id);
+  const eventRaces2 = all(
+    `SELECT * FROM races WHERE game_id=? AND season=2 AND event_index=0 AND country=? AND division=? ORDER BY race_index`,
+    game.id, team2.country, team2.division,
+  );
+  const starters = (await import('../engine/data.js')).DIVISION_RULES[team2.division].starters;
+  for (const rc of eventRaces2) {
+    if (rc.type === 'mass') continue;
+    const need = rc.type === 'relay' ? 4 : starters;
+    const ids = racingIds.slice(0, Math.min(need, racingIds.length));
+    run(
+      `INSERT INTO lineups (race_id, team_id, athlete_ids, tactic, updated_at) VALUES (?,?,?,?,?)
+       ON CONFLICT(race_id, team_id) DO UPDATE SET athlete_ids=excluded.athlete_ids, tactic=excluded.tactic, updated_at=excluded.updated_at`,
+      rc.id, team.id, JSON.stringify(ids), 'balanced', Date.now(),
+    );
+  }
+  const beforeFocused = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, focused.id));
+  const beforeRested = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, rested.id));
+  const expectedFocused = JSON.parse(JSON.stringify(beforeFocused));
+  const expectedRested = JSON.parse(JSON.stringify(beforeRested));
+  applyStageParticipation(expectedFocused, { brought: true, status: statusMap2.get(focused.id) });
+  applyStageParticipation(expectedRested, { brought: false, status: statusMap2.get(rested.id) });
+  const s2 = RS.simulateEvent(game.id);
+  log(`Saison 2, étape 1 : ${s2.simulated} courses simulées, développement hebdo=${s2.weeklyDeveloped}`);
+  assert(s2.weeklyDeveloped === false, 'saison 2 : étape 1 de la semaine sans développement hebdomadaire');
+  const afterFocused = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, focused.id));
+  const afterRested = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, rested.id));
+  assert(afterFocused.morale === expectedFocused.morale && afterFocused.fatigue === beforeFocused.fatigue, 'amené sans courir : moral ajusté selon statut et fatigue inchangée');
+  assert(afterRested.morale === expectedRested.morale && afterRested.fatigue === expectedRested.fatigue, 'resté à la maison : récupération et moral ajustés selon statut');
+  assert(afterRested.fatigue <= beforeRested.fatigue, 'resté à la maison : récupération améliorée');
+  const again = RS.applyStageParticipationEffects(game.id, 2, 0);
+  const afterFocused2 = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, focused.id));
+  assert(again === false && afterFocused2.morale === afterFocused.morale && afterFocused2.fatigue === afterFocused.fatigue, 'effets de participation appliqués une seule fois par étape');
+}
 const ages = all(`SELECT MIN(age) mn, MAX(age) mx FROM athletes WHERE game_id=? AND retired=0`, game.id)[0];
 log(`  Âges après vieillissement : ${ages.mn}–${ages.mx} ans`);
 
@@ -426,6 +494,99 @@ if (pendingRace) {
   const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
   assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
   assert(indivRunner.rangeTotal >= 300, 'individuel : 5 fautes ajoutent bien 300 s au temps de tir');
+}
+
+// Moral : variations ralenties, participation aux étapes et classement cohérent
+{
+  const baseAttrs = {
+    sprint: 55, endurance: 55, speed: 55, power: 55, aspiration: 55, mental: 55, recovery: 50,
+    pronePrecision: 55, standingPrecision: 55, proneSpeed: 55, standingSpeed: 55,
+  };
+  const mkMoral = (over = {}) => ({
+    id: 'moral-test', athleteId: 'moral-test', teamId: 't', country: 'FRA', age: 26,
+    attrs: { ...baseAttrs }, potentials: { ...baseAttrs }, hidden: {}, character: [],
+    form: 50, fatigue: 40, confShort: 50, confLong: 50, teamConf: 50, morale: 50,
+    seasonPoints: 0, careerPoints: 0, seasonRaces: 0, careerRaces: 0, academy: false, retired: false,
+    ...over,
+  });
+  const racedA = mkMoral({ morale: 50 });
+  applyRaceOutcome(racedA, { rank: 1, fieldSize: 20, expectedRank: 20, points: 100, fatigueCost: 10, raced: true, venue: 'Annecy', category: 3 });
+  assert(racedA.morale - 50 <= 5 && racedA.morale - 50 >= 4, `victoire inattendue : moral modéré (+${(racedA.morale - 50).toFixed(1)} pts)`);
+  const weeklyA = mkMoral({ morale: 20, fatigue: 0 });
+  weeklyMoraleUpdate(weeklyA, { raced: false, status: null, teamMaxRaces: 0 });
+  assert(weeklyA.morale - 20 <= 2.1, `retour vers la base hebdomadaire ralenti (+${(weeklyA.morale - 20).toFixed(1)} pts)`);
+  const weeklyDeficit = mkMoral({ morale: 50, fatigue: 0 });
+  weeklyMoraleUpdate(weeklyDeficit, { raced: false, status: 'meneur', teamMaxRaces: 100 });
+  assert(weeklyDeficit.morale >= 42.5 && weeklyDeficit.morale <= 44.5, `manque de temps de jeu : baisse hebdomadaire bornée (${weeklyDeficit.morale} pts)`);
+
+  const broughtCadre = mkMoral({ morale: 60, fatigue: 40 });
+  const broughtEspoir = mkMoral({ morale: 60, fatigue: 40 });
+  applyStageParticipation(broughtCadre, { brought: true, status: 'cadre' });
+  applyStageParticipation(broughtEspoir, { brought: true, status: 'espoir' });
+  assert(broughtCadre.morale < 60 && broughtCadre.fatigue === 40, 'amené sans courir : moral en baisse, pas de récupération bonus');
+  assert(broughtCadre.morale < broughtEspoir.morale, 'amené sans courir : baisse plus forte pour un cadre que pour un espoir');
+  const homeMeneur = mkMoral({ morale: 60, fatigue: 40 });
+  const homeEspoir = mkMoral({ morale: 60, fatigue: 40 });
+  applyStageParticipation(homeMeneur, { brought: false, status: 'meneur' });
+  applyStageParticipation(homeEspoir, { brought: false, status: 'espoir' });
+  assert(homeMeneur.fatigue < 39 && homeEspoir.fatigue < 39, 'resté à la maison : récupération améliorée');
+  assert(homeEspoir.morale > homeMeneur.morale && homeEspoir.morale > 60, 'resté à la maison : moral dépend du statut (espoir valorisé, meneur déçu)');
+  const academyAth = mkMoral({ academy: true, morale: 50, fatigue: 40 });
+  applyStageParticipation(academyAth, { brought: false, status: 'espoir' });
+  assert(academyAth.morale === 50 && academyAth.fatigue === 40, 'academy non affectée par la participation des pros');
+
+  const { createRng } = await import('../engine/rng.js');
+  const { generateCourse } = await import('../engine/course.js');
+  const sprCourse = generateCourse(createRng(17), 'sprint', 'rouleur');
+  const mkE = (id, startAt = 0) => ({
+    key: `${id}:0`, athleteId: id, teamId: `t${id}`, teamName: `Team ${id}`, bib: Number(id), name: `Skieur ${id}`, country: 'FRA', leg: 0,
+    attrs: { ...baseAttrs }, hidden: { goldenAge: 26, declineAge: 32, preferredType: 'sprint', preferredCourse: 'Annecy' },
+    character: [], form: 50, fatigue: 0, confShort: 50, confLong: 50, teamConf: 50, morale: 50, autoBias: 0, startAt,
+  });
+  const projSim = new RaceSim({ race: { id: 'unit-proj', type: 'sprint', weight: 1 }, course: sprCourse, entrants: [mkE('1', 0), mkE('2', 30)], rng: createRng(5) });
+  const notStarted = projSim.runners.find((r) => r.athleteId === '2');
+  projSim.t = 0; const pEarly = projSim.projection(notStarted);
+  projSim.t = 12; const pMid = projSim.projection(notStarted);
+  assert(Math.abs(pEarly - pMid) < 1e-6, 'classement live : projection d’un coureur pas encore parti stable (ne recule pas)');
+
+  const relayCourse = generateCourse(createRng(23), 'relay', 'rouleur');
+  const mkRelayEntrants = () => {
+    const list = [];
+    let bib = 1;
+    for (const tid of ['A', 'B']) {
+      for (let leg = 0; leg < 4; leg++) {
+        list.push({
+          key: `${tid}${leg}:${leg}`, athleteId: `${tid}${leg}`, teamId: tid, teamName: `Team ${tid}`, bib: bib++, name: `${tid} Relayeur ${leg + 1}`, country: 'FRA', leg,
+          attrs: { ...baseAttrs }, hidden: { goldenAge: 26, declineAge: 32, preferredType: 'relay', preferredCourse: 'Annecy' },
+          character: [], form: 50, fatigue: 0, confShort: 50, confLong: 50, teamConf: 50, morale: 50, autoBias: 0, startAt: 0,
+        });
+      }
+    }
+    return list;
+  };
+  const relayRankSim = new RaceSim({ race: { id: 'unit-relay-rank', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(29) });
+  for (let i = 0; i < 120; i++) relayRankSim.step(5);
+  const teamRanks = relayRankSim.computeRanks();
+  assert(
+    teamRanks.get('A0:0') === teamRanks.get('A1:1') && teamRanks.get('A0:0') === teamRanks.get('A2:2') && teamRanks.get('A0:0') === teamRanks.get('A3:3'),
+    'relais : tous les relayeurs d’une équipe partagent le rang affiché',
+  );
+  const relaySim = new RaceSim({ race: { id: 'unit-relay', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(31) });
+  const relayEvents = [];
+  let guardR = 0;
+  while (!relaySim.done && guardR++ < 8000) {
+    relaySim.step(5);
+    if (relaySim.pendingEvents.length) {
+      relayEvents.push(...relaySim.pendingEvents);
+      relaySim.pendingEvents = [];
+    }
+  }
+  assert(guardR < 8000 && relayEvents.filter((e) => e.type === 'handoff').length === 6, 'relais : 6 passages de relais (3 par équipe)');
+  const handoffEv = relayEvents.find((e) => e.type === 'handoff' && e.teamId === 'A' && e.leg === 0);
+  assert(
+    handoffEv && handoffEv.fromName && handoffEv.toName && handoffEv.teamName === 'Team A' && handoffEv.nextLeg === 1 && handoffEv.toKey === 'A1:1',
+    'relais : événement handoff enrichi (équipe, relayeurs, jambe suivante)',
+  );
 }
 
 // Vérifications complémentaires

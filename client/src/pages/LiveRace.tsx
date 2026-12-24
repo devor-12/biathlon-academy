@@ -50,45 +50,59 @@ function shortName(name: string): string {
   return `${parts[0][0]}. ${parts.slice(1).join(' ')}`;
 }
 
-function makeLabel(text: string, isMine: boolean): THREE.Sprite {
+type LabelStyle = { bg?: string; fg?: string; border?: string; fontSize?: number };
+
+function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 384;
   canvas.height = 96;
   const ctx = canvas.getContext('2d')!;
-  ctx.font = 'bold 44px system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const tw = Math.min(360, ctx.measureText(text).width + 36);
-  const x0 = (384 - tw) / 2;
-  const r = 24;
-  ctx.beginPath();
-  ctx.moveTo(x0 + r, 12);
-  ctx.lineTo(x0 + tw - r, 12);
-  ctx.quadraticCurveTo(x0 + tw, 12, x0 + tw, 12 + r);
-  ctx.lineTo(x0 + tw, 84 - r);
-  ctx.quadraticCurveTo(x0 + tw, 84, x0 + tw - r, 84);
-  ctx.lineTo(x0 + r, 84);
-  ctx.quadraticCurveTo(x0, 84, x0, 84 - r);
-  ctx.lineTo(x0, 12 + r);
-  ctx.quadraticCurveTo(x0, 12, x0 + r, 12);
-  ctx.closePath();
-  ctx.fillStyle = isMine ? 'rgba(250,204,21,0.95)' : 'rgba(8,17,31,0.78)';
-  ctx.fill();
-  ctx.fillStyle = isMine ? '#1c1917' : '#e2e8f0';
-  ctx.fillText(text, 192, 50, 350);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
   const sp = new THREE.Sprite(mat);
   sp.scale.set(7.6, 1.9, 1);
   sp.renderOrder = 20;
+  const draw = (txt: string, mine: boolean) => {
+    ctx.clearRect(0, 0, 384, 96);
+    const fontSize = style.fontSize || 44;
+    ctx.font = `bold ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tw = Math.min(360, ctx.measureText(txt).width + 36);
+    const x0 = (384 - tw) / 2;
+    const r = 24;
+    ctx.beginPath();
+    ctx.moveTo(x0 + r, 12);
+    ctx.lineTo(x0 + tw - r, 12);
+    ctx.quadraticCurveTo(x0 + tw, 12, x0 + tw, 12 + r);
+    ctx.lineTo(x0 + tw, 84 - r);
+    ctx.quadraticCurveTo(x0 + tw, 84, x0 + tw - r, 84);
+    ctx.lineTo(x0 + r, 84);
+    ctx.quadraticCurveTo(x0, 84, x0, 84 - r);
+    ctx.lineTo(x0, 12 + r);
+    ctx.quadraticCurveTo(x0, 12, x0 + r, 12);
+    ctx.closePath();
+    ctx.fillStyle = mine ? 'rgba(250,204,21,0.95)' : (style.bg || 'rgba(8,17,31,0.82)');
+    ctx.fill();
+    if (style.border) {
+      ctx.strokeStyle = style.border;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+    ctx.fillStyle = mine ? '#1c1917' : (style.fg || '#e2e8f0');
+    ctx.fillText(txt, 192, 50, 350);
+    tex.needsUpdate = true;
+  };
+  (sp as any).setLabel = draw;
+  draw(text, isMine);
   return sp;
 }
 
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -224,54 +238,104 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
     wallGeo.computeVertexNormals();
     scene.add(new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide })));
 
-    // --- Pas de tir et fanions sur la boucle ---
-    const rangeSeg = lapSegs.find((s) => s.kind === 'range');
+    // --- Pas de tir : un poste distinct par tir de la course (2, 4 ou 8 en relais) ---
+    const isRelay = course.type === 'relay';
+    const rangeSegs = segs
+      .filter((s) => s.kind === 'range')
+      .slice()
+      .sort((a, b) => (a.lap ?? 0) - (b.lap ?? 0));
+    container.dataset.rangeStations = String(rangeSegs.length);
+    container.dataset.rangeStages = rangeSegs.map((r) => r.shoot || '').join(',');
+    container.dataset.relayExchange = isRelay ? '1' : '0';
+    const rangePrimary = rangeSegs[0] || lapSegs.find((s) => s.kind === 'range');
     let penaltyCurve: THREE.CatmullRomCurve3 | null = null;
     let penaltyY = 0;
     const penaltyLen = course.penalty?.mode === 'loop' ? (course.penalty.loop || 150) : 0;
-    if (rangeSeg) {
-      const rangeU0 = rangeSeg.start / lapLen;
-      const rangeU1 = (rangeSeg.start + rangeSeg.len) / lapLen;
+    const rangeStationMats: { index: number; padMat: THREE.MeshStandardMaterial; flagMat: THREE.MeshStandardMaterial; targetMat: THREE.MeshStandardMaterial; baseColor: THREE.Color }[] = [];
+    if (rangePrimary) {
+      const rangeU0 = rangePrimary.start / lapLen;
+      const rangeU1 = (rangePrimary.start + rangePrimary.len) / lapLen;
       const midU = (rangeU0 + rangeU1) / 2;
       const pm = pointAtU(midU);
       const tm = tangentAtU(midU);
       const nm = normalOf(tm);
-      // Bande rouge du pas de tir, perchée sur le ruban.
-      const pad = new THREE.Mesh(
-        new THREE.BoxGeometry(TRACK_HALF * 1.9, 0.12, Math.max(2, (rangeSeg.len / lapLen) * 170)),
-        new THREE.MeshStandardMaterial({ color: '#ef4444', transparent: true, opacity: 0.42, roughness: 0.6, emissive: '#7f1d1d', emissiveIntensity: 0.25 }),
-      );
-      pad.position.set(pm.x, elevLocal(rangeSeg.start + rangeSeg.len / 2) + 0.24, pm.z);
-      pad.rotation.y = Math.atan2(tm.x, tm.z);
-      scene.add(pad);
+      if (nm.dot(new THREE.Vector3(-pm.x, 0, -pm.z)) < 0) nm.multiplyScalar(-1);
+      const count = Math.max(1, rangeSegs.length);
+      const perRow = Math.min(4, count);
+      const colSpacing = 6.3;
+      const rowSpacing = 6.6;
+      const baseY = elevLocal(rangePrimary.start) + 0.16;
+      rangeSegs.forEach((rg, idx) => {
+        const row = Math.floor(idx / perRow);
+        const col = idx % perRow;
+        const rowCols = Math.min(perRow, count - row * perRow);
+        const offsetAlong = (col - (rowCols - 1) / 2) * colSpacing;
+        const inwardOff = 9.0 + row * rowSpacing;
+        const cx = pm.x + tm.x * offsetAlong + nm.x * inwardOff;
+        const cz = pm.z + tm.z * offsetAlong + nm.z * inwardOff;
+        const prone = rg.shoot === 'prone';
+        const baseColor = new THREE.Color(prone ? '#38bdf8' : '#f472b6');
+        const padMat = new THREE.MeshStandardMaterial({
+          color: baseColor.clone(), transparent: true, opacity: 0.78, roughness: 0.55,
+          emissive: baseColor.clone(), emissiveIntensity: 0.16,
+        });
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.14, 5.2), padMat);
+        pad.position.set(cx, baseY, cz);
+        pad.rotation.y = Math.atan2(tm.x, tm.z);
+        scene.add(pad);
 
-      const flagColor = rangeSeg.shoot === 'prone' ? '#38bdf8' : '#f472b6';
-      const pStart = pointAtU(rangeU0);
-      const nStart = normalOf(tangentAtU(rangeU0));
-      for (const side of [-1, 1]) {
-        const px = pStart.x + nStart.x * side * (TRACK_HALF + 0.9);
-        const pz = pStart.z + nStart.z * side * (TRACK_HALF + 0.9);
-        const baseY = elevLocal(rangeSeg.start) + 0.08;
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 4.2, 6), new THREE.MeshStandardMaterial({ color: '#e2e8f0' }));
-        post.position.set(px, baseY + 2.1, pz);
+        const targetMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: baseColor.clone(), emissiveIntensity: 0.3 });
+        const targetGeo = new THREE.BoxGeometry(0.55, 0.45, 0.16);
+        for (let k = 0; k < 5; k++) {
+          const tOff = (k - 2) * 1.15;
+          const target = new THREE.Mesh(targetGeo, targetMat);
+          target.position.set(
+            cx + tm.x * tOff + nm.x * 2.05,
+            baseY + 0.46,
+            cz + tm.z * tOff + nm.z * 2.05,
+          );
+          target.rotation.y = Math.atan2(tm.x, tm.z);
+          scene.add(target);
+        }
+
+        const flagMat = new THREE.MeshStandardMaterial({ color: baseColor.clone(), side: THREE.DoubleSide, emissive: baseColor.clone(), emissiveIntensity: 0.35 });
+        const fx = cx - tm.x * 2.95 + nm.x * 2.5;
+        const fz = cz - tm.z * 2.95 + nm.z * 2.5;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 6), new THREE.MeshStandardMaterial({ color: '#e2e8f0' }));
+        post.position.set(fx, baseY + 1.7, fz);
         scene.add(post);
-        const flag = new THREE.Mesh(
-          new THREE.PlaneGeometry(1.7, 1.05),
-          new THREE.MeshStandardMaterial({ color: flagColor, side: THREE.DoubleSide, emissive: flagColor, emissiveIntensity: 0.35 }),
-        );
-        flag.position.set(px + nStart.x * side * 0.85, baseY + 3.55, pz + nStart.z * side * 0.85);
+        const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.35, 0.85), flagMat);
+        flag.position.set(fx + tm.x * 0.7, baseY + 3.0, fz + tm.z * 0.7);
+        flag.rotation.y = Math.atan2(nm.x, nm.z);
         scene.add(flag);
-      }
+
+        const legNo = Math.floor(idx / 2) + 1;
+        const labelText = isRelay
+          ? `Tir ${idx + 1} · R${legNo} ${prone ? 'Couché' : 'Debout'}`
+          : `Tir ${idx + 1} · ${prone ? 'Couché' : 'Debout'}`;
+        const label = makeLabel(labelText, false, {
+          fontSize: 34,
+          bg: 'rgba(8,17,31,0.90)',
+          fg: '#e0f2fe',
+          border: prone ? '#38bdf8' : '#f472b6',
+        });
+        label.scale.set(6.8, 1.7, 1);
+        label.position.set(cx, baseY + 3.85 + row * 0.45, cz);
+        scene.add(label);
+        rangeStationMats.push({ index: idx, padMat, flagMat, targetMat, baseColor });
+      });
 
       // --- Boucle de pénalité (150 m) accolée au pas de tir, sauf en individuel ---
       if (penaltyLen > 0) {
+        const pStart = pointAtU(rangeU0);
+        const nStart = normalOf(tangentAtU(rangeU0));
         const inward = new THREE.Vector3(-pStart.x, 0, -pStart.z).normalize();
         const centre = new THREE.Vector3(
-          pStart.x + inward.x * 25 + nStart.x * 10,
+          pStart.x + inward.x * 30 + nStart.x * 12,
           0,
-          pStart.z + inward.z * 25 + nStart.z * 10,
+          pStart.z + inward.z * 30 + nStart.z * 12,
         );
-        penaltyY = elevLocal(rangeSeg.start) + 0.1;
+        penaltyY = elevLocal(rangePrimary.start) + 0.1;
         const pPts = [];
         for (let i = 0; i < 12; i++) {
           const a = (i / 12) * Math.PI * 2;
@@ -333,6 +397,45 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       scene.add(bar);
     };
     addGate(0, '#22d3ee');
+
+    // --- Relais : zone de passage matérialisée au niveau du portique + effet de passage ---
+    let handoffRing: THREE.Mesh | null = null;
+    let handoffLabel: any = null;
+    const handoffBase = new THREE.Vector3();
+    if (isRelay) {
+      const gp = pointAtU(0);
+      const gt = tangentAtU(0);
+      const gy = elevLocal(0) + 0.08;
+      const zone = new THREE.Mesh(
+        new THREE.BoxGeometry(2 * TRACK_HALF + 2.4, 0.08, 5.4),
+        new THREE.MeshStandardMaterial({ color: '#22d3ee', transparent: true, opacity: 0.42, emissive: '#22d3ee', emissiveIntensity: 0.55 }),
+      );
+      zone.position.set(gp.x, gy + 0.06, gp.z);
+      zone.rotation.y = Math.atan2(gt.x, gt.z);
+      scene.add(zone);
+      const exchangeLabel = makeLabel('🤝 Passage de relais', false, {
+        fontSize: 36, bg: 'rgba(8,47,73,0.92)', fg: '#a5f3fc', border: '#22d3ee',
+      });
+      exchangeLabel.scale.set(7.4, 1.85, 1);
+      exchangeLabel.position.set(gp.x, gy + 5.25, gp.z);
+      scene.add(exchangeLabel);
+      handoffBase.set(gp.x, gy, gp.z);
+      handoffRing = new THREE.Mesh(
+        new THREE.TorusGeometry(2.1, 0.22, 8, 32),
+        new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0 }),
+      );
+      handoffRing.rotation.x = -Math.PI / 2;
+      handoffRing.position.set(gp.x, gy + 0.35, gp.z);
+      handoffRing.visible = false;
+      scene.add(handoffRing);
+      handoffLabel = makeLabel('', false, {
+        fontSize: 38, bg: 'rgba(250,204,21,0.96)', fg: '#1c1917',
+      });
+      handoffLabel.scale.set(8.2, 2.05, 1);
+      handoffLabel.position.set(gp.x, gy + 1.8, gp.z);
+      handoffLabel.visible = false;
+      scene.add(handoffLabel);
+    }
 
     // --- Décor déterministe (montagnes, sapins autour de l'anneau) ---
     let seed = 987654321;
@@ -414,16 +517,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       const skis = new THREE.Mesh(skiGeo, skiMat);
       skis.position.y = 0.12;
       g.add(body, head, skis);
-      const label = makeLabel(`${e.bib} · ${shortName(e.name)}`, e.teamId === myTeamId);
+      const isMine = !!myTeamId && e.teamId === myTeamId;
+      const label: any = makeLabel(shortName(e.name), isMine);
       label.position.set(0, 3.35, 0);
       g.add(label);
       g.visible = false;
       const lane = ((hashStr(e.key) % 9) - 4) * 0.82;
       runnerRoot.add(g);
       runners.set(e.key, {
-        group: g, label, lane, teamId: e.teamId,
+        group: g, label, lane, teamId: e.teamId, name: e.name, isMine,
         displayDist: e.legStart || 0, target: undefined as number | undefined,
-        flags: 0, started: false, rank: 99, speed: 0, init: false,
+        flags: 0, started: false, rank: 99, labelRank: 0, speed: 0, init: false,
         rangeLeft: 0, rangeTotal: 0, tX: 0, tZ: -1, nX: 1, nZ: 0,
       });
     }
@@ -451,6 +555,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
     let camInit = false;
     let lastT = performance.now();
     let raf = 0;
+    let lastHandoffSeq = 0;
+    let handoffStart = 0;
+    const activeRangeColor = new THREE.Color('#facc15');
 
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
@@ -458,6 +565,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
       lastT = now;
       const snap = snapshotRef.current;
       const view = viewRef.current || {};
+      const activeStages = new Set<number>();
+      let labelRanksDirty = false;
       if (snap && snap.r) {
         const rows: any[] = Array.isArray(snap.r) ? snap.r : Object.values(snap.r);
         for (const row of rows) {
@@ -471,9 +580,72 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef }: any) {
           st.rank = row[8] || 99;
           st.started = !!row[11];
           st.rangeTotal = row[12] || 0;
+          if (st.rank !== st.labelRank) {
+            const txt = st.rank && st.rank < 99 ? `#${st.rank} · ${shortName(st.name)}` : shortName(st.name);
+            st.label.setLabel(txt, st.isMine);
+            st.labelRank = st.rank;
+            labelRanksDirty = true;
+          }
+          if (st.flags & 1) {
+            activeStages.add(Math.min(rangeSegs.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen))));
+          }
           if (!st.init) {
             st.displayDist = row[1];
             st.init = true;
+          }
+        }
+        if (Array.isArray(snap.ev)) {
+          for (const ev of snap.ev) {
+            if (ev && (ev.type === 'shoot' || ev.type === 'penalty')) {
+              const idx = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
+              if (idx != null) activeStages.add(Math.min(rangeSegs.length - 1, idx));
+            }
+          }
+        }
+      }
+      for (const stMat of rangeStationMats) {
+        const on = activeStages.has(stMat.index);
+        stMat.padMat.color.copy(on ? activeRangeColor : stMat.baseColor);
+        stMat.padMat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
+        stMat.padMat.emissiveIntensity = on ? 0.95 : 0.16;
+        stMat.flagMat.color.copy(on ? activeRangeColor : stMat.baseColor);
+        stMat.flagMat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
+        stMat.flagMat.emissiveIntensity = on ? 0.9 : 0.35;
+        stMat.targetMat.emissiveIntensity = on ? 0.9 : 0.3;
+      }
+      container.dataset.activeRange = [...activeStages].sort((a, b) => a - b).join(',');
+      if (labelRanksDirty) {
+        container.dataset.labelRanks = [...runners.entries()].map(([k, st]: any) => `${k}:${st.labelRank || 0}`).join(',');
+      }
+      // Effet visuel de passage de relais au portique d'échange
+      const ho = handoffRef?.current;
+      if (isRelay && ho && ho.seq !== lastHandoffSeq) {
+        lastHandoffSeq = ho.seq;
+        handoffStart = now;
+        const from = ho.fromName ? shortName(ho.fromName) : '';
+        const to = ho.toName ? shortName(ho.toName) : '';
+        if (handoffLabel) {
+          handoffLabel.setLabel(`🤝 ${from} → ${to}`, false);
+          handoffLabel.visible = true;
+        }
+        if (handoffRing) handoffRing.visible = true;
+      }
+      if (isRelay && handoffStart > 0) {
+        const p = (now - handoffStart) / 2200;
+        if (p >= 1) {
+          handoffStart = 0;
+          if (handoffLabel) handoffLabel.visible = false;
+          if (handoffRing) handoffRing.visible = false;
+        } else {
+          if (handoffRing) {
+            const sc = 1 + p * 2.2;
+            handoffRing.scale.set(sc, sc, sc);
+            (handoffRing.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+            handoffRing.position.y = handoffBase.y + 0.35 + p * 0.8;
+          }
+          if (handoffLabel) {
+            (handoffLabel.material as THREE.SpriteMaterial).opacity = 1 - Math.max(0, (p - 0.65) / 0.35);
+            handoffLabel.position.y = handoffBase.y + 1.8 + p * 1.4;
           }
         }
       }
@@ -724,10 +896,14 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [showBoard, setShowBoard] = useState(true);
   const [showFeed, setShowFeed] = useState(true);
   const [effortErr, setEffortErr] = useState('');
+  const [handoff, setHandoff] = useState<any>(null);
 
   const snapshotRef = useRef<any>(null);
   const viewRef = useRef<any>({ selectedKey: '', cameraMode: 'follow' });
   const socketRef = useRef<any>(null);
+  const handoffRef = useRef<any>({ seq: 0 });
+  const handoffSeq = useRef(0);
+  const handoffTimer = useRef<any>(null);
   const entrantsRef = useRef<Record<string, any>>({});
 
   useEffect(() => {
@@ -772,10 +948,19 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         const items = snap.ev.map((e: any, i: number) => ({
           id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
           ...e,
-          name: entrantsRef.current[e.k]?.name || '',
+          name: entrantsRef.current[e.k]?.name || e.fromName || '',
           bib: entrantsRef.current[e.k]?.bib,
         }));
         setFeed((prev) => [...items.reverse(), ...prev].slice(0, 40));
+        const ho = [...snap.ev].reverse().find((e: any) => e.type === 'handoff');
+        if (ho) {
+          const seq = ++handoffSeq.current;
+          const payloadHo = { ...ho, seq };
+          handoffRef.current = payloadHo;
+          setHandoff(payloadHo);
+          clearTimeout(handoffTimer.current);
+          handoffTimer.current = setTimeout(() => setHandoff(null), 4800);
+        }
       }
       if (snap.done) setFinished(true);
     };
@@ -796,6 +981,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     socket.on('race:effort:ack', onAck);
     return () => {
       cancelled = true;
+      clearTimeout(handoffTimer.current);
       socket.off('race:tick', onTick);
       socket.off('race:finished', onFinished);
       socket.off('race:error', onError);
@@ -1178,7 +1364,22 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             myTeamId={effectiveMyTeamId}
             snapshotRef={snapshotRef}
             viewRef={viewRef}
+            handoffRef={handoffRef}
           />
+
+          {isRelay && handoff && (
+            <div className="live-handoff-banner" role="status" aria-live="polite">
+              <span className="live-handoff-icon">🤝</span>
+              <div className="live-handoff-text">
+                <strong>Passage de relais · {handoff.teamName || handoff.meta?.teamName || ''}</strong>
+                <span>
+                  {shortName(handoff.fromName || '')} → {shortName(handoff.toName || '')}
+                  {' '}· relais {(handoff.leg ?? 0) + 1}/4 terminé
+                  {handoff.nextLeg != null ? `, ${shortName(handoff.toName || '')} s’élance pour le relais ${handoff.nextLeg + 1}/4` : ''}
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="live-left-stack">
             {/* HUD athlète sélectionné */}
@@ -1187,7 +1388,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 <div className="live-hud-name">
                   <span className="live-dot" style={{ background: colorForTeam(focusRow.meta.teamId, effectiveMyTeamId) }} />
                   <strong>{isRelay ? focusRow.meta.teamName : focusRow.meta.name}</strong>
-                  <span className="muted small">{isRelay ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4` : focusRow.meta.teamName}</span>
+                  <span className="muted small">
+                    {isRelay
+                      ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4${focusRow.legs?.find((l: any) => l.meta.leg === focusRow.meta.leg + 1) ? ` → ${shortName(focusRow.legs.find((l: any) => l.meta.leg === focusRow.meta.leg + 1).meta.name)}` : ' (dernier relais)'}`
+                      : focusRow.meta.teamName}
+                  </span>
                   <button
                     className="live-hud-btn"
                     onClick={() => setShowDetails((v) => !v)}
@@ -1359,6 +1564,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 return (
                   <button
                     key={r.teamId || r.key}
+                    data-key={r.meta?.key || r.key}
+                    data-rank={r.rank || 0}
                     className={`live-row ${selected ? 'selected' : ''} ${mine ? 'mine' : ''} ${inPen ? 'in-penalty' : ''}`}
                     onClick={() => selectRow(r)}
                   >
@@ -1367,7 +1574,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     <span className="live-name">
                       <strong>{isRelay ? r.meta.teamName : r.meta.name}</strong>
                       <small>
-                        {isRelay ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4` : r.meta.teamName}
+                        {isRelay
+                          ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4${r.legs?.find((l: any) => l.meta.leg === r.meta.leg + 1) ? ` · prochain : ${shortName(r.legs.find((l: any) => l.meta.leg === r.meta.leg + 1).meta.name)}` : ' · dernier relais'}`
+                          : r.meta.teamName}
                         {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
                       </small>
                     </span>
@@ -1450,7 +1659,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       <span className="feed-text">🏁 <strong>{shortName(e.name)}</strong> termine en {fmtTime(e.time)}</span>
                     )}
                     {e.type === 'handoff' && (
-                      <span className="feed-text">🤝 <strong>{shortName(e.name)}</strong> passe le relais</span>
+                      <span className="feed-text feed-handoff-text">
+                        🤝 <strong>{e.teamName || shortName(e.fromName || e.name || '')}</strong> — passage de relais :{' '}
+                        <strong>{shortName(e.fromName || e.name || '')}</strong> → <strong>{shortName(e.toName || '')}</strong>{' '}
+                        <span className="muted">(relais {(e.leg ?? 0) + 1}/4 terminé{e.nextLeg != null ? `, relais ${e.nextLeg + 1} lancé` : ''})</span>
+                      </span>
                     )}
                   </div>
                 ))}

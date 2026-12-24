@@ -216,15 +216,16 @@ const PHYSICAL_ATTRS = ['sprint', 'speed', 'power'];
 
 // Mise à jour hebdomadaire du moral : retour vers la base de personnalité, effet du temps de jeu
 // par rapport au statut dans l'équipe (meneur/cadre/rotation/espoir) et bonus d'équipe éventuel.
+// Les variations sont volontairement lentes (quelques dixièmes à quelques points par semaine).
 export function weeklyMoraleUpdate(a, opts = {}) {
   const { raced = false, status = null, teamMaxRaces = 0, offseason = false, teamBoost = 0 } = opts;
   if (a.morale == null) a.morale = a.teamConf ?? 50;
   const baseline = moraleBaseline(a);
-  const drift = (a.academy ? 0.05 : 0.11) * (hasTrait(a, 'stable') ? 0.75 : 1);
+  const drift = (a.academy ? 0.025 : 0.05) * (hasTrait(a, 'stable') ? 0.8 : 1);
   let m = a.morale + (baseline - a.morale) * drift + (teamBoost || 0);
   if (raced) {
-    m += hasTrait(a, 'positif') ? 1.5 : 0.5;
-    if (hasTrait(a, 'jovial')) m += 0.5;
+    m += hasTrait(a, 'positif') ? 0.8 : 0.3;
+    if (hasTrait(a, 'jovial')) m += 0.25;
   }
   if (!a.academy && !offseason && status && teamMaxRaces > 0) {
     const share = TEAM_STATUSES[status]?.share ?? 0.5;
@@ -232,20 +233,45 @@ export function weeklyMoraleUpdate(a, opts = {}) {
     const deficit = expected - (a.seasonRaces || 0);
     if (deficit > 0.75) {
       let sensitivity = 1;
-      if (hasTrait(a, 'gagneur')) sensitivity *= 1.45;
-      if (hasTrait(a, 'negatif')) sensitivity *= 1.5;
-      if (hasTrait(a, 'leader')) sensitivity *= 1.15;
-      if (hasTrait(a, 'professionnel')) sensitivity *= 0.65;
-      if (hasTrait(a, 'stable')) sensitivity *= 0.7;
-      if (hasTrait(a, 'morose')) sensitivity *= 0.55;
-      const drop = clamp(deficit * 1.7 * sensitivity, 0, 14);
+      if (hasTrait(a, 'gagneur')) sensitivity *= 1.35;
+      if (hasTrait(a, 'negatif')) sensitivity *= 1.35;
+      if (hasTrait(a, 'leader')) sensitivity *= 1.1;
+      if (hasTrait(a, 'professionnel')) sensitivity *= 0.7;
+      if (hasTrait(a, 'stable')) sensitivity *= 0.75;
+      if (hasTrait(a, 'morose')) sensitivity *= 0.6;
+      const drop = clamp(deficit * 0.8 * sensitivity, 0, 6);
       m -= drop;
     }
   }
-  if (!raced && !a.academy && !offseason && status === 'meneur') m -= hasTrait(a, 'gagneur') ? 2 : 0.8;
+  if (!raced && !a.academy && !offseason && status === 'meneur') m -= hasTrait(a, 'gagneur') ? 0.85 : 0.35;
   a.morale = clamp(round1(m), 5, 100);
   a.teamConf = a.morale;
   return a.morale;
+}
+
+// Retour d'une étape sans courir :
+// - amené mais laissé au repos (non aligné) : déception plus forte pour un cadre/meneur que pour un second rôle ;
+// - laissé à la maison : récupération légèrement meilleure, moral qui dépend du statut.
+const STAGE_BROUGHT_MORALE = { meneur: -1.3, cadre: -1.0, rotation: -0.55, espoir: -0.3 };
+const STAGE_HOME_MORALE = { meneur: -0.45, cadre: -0.15, rotation: 0.25, espoir: 0.5 };
+
+export function applyStageParticipation(a, { brought = false, status = null } = {}) {
+  if (!a || a.academy || a.retired) return a;
+  if (a.morale == null) a.morale = a.teamConf ?? 50;
+  const st = status || 'rotation';
+  const scale = traitMoodScale(a) * (hasTrait(a, 'stable') ? 0.85 : 1);
+  let mood;
+  if (brought) {
+    mood = (STAGE_BROUGHT_MORALE[st] ?? -0.5) * scale;
+  } else {
+    mood = (STAGE_HOME_MORALE[st] ?? 0) * scale;
+    const recoveryBonus = clamp(1.6 + (a.attrs?.recovery ?? 50) / 100, 1.8, 3.0);
+    const traitFactor = hasTrait(a, 'travailleur') ? 0.75 : 1;
+    a.fatigue = clamp(round1((a.fatigue ?? 0) - recoveryBonus * traitFactor), 0, 100);
+  }
+  a.morale = clamp(round1(a.morale + mood), 5, 100);
+  a.teamConf = a.morale;
+  return a;
 }
 
 // Développement hebdomadaire (après chaque semaine de course) et à l'intersaison.
@@ -353,19 +379,20 @@ export function applyRaceOutcome(a, { rank, fieldSize, expectedRank, points, fat
   a.confLong = clamp(round1(a.confLong + (a.confShort - a.confLong) * (raced ? 0.18 : 0.05)), 5, 100);
 
   if (raced) {
-    // Moral : dépend des résultats, de la personnalité et du fait de courir sur son site préféré
-    let moodDelta = clamp(surprise * 0.9, -8, 8) * sensitivity;
+    // Moral : dépend des résultats, de la personnalité et du fait de courir sur son site préféré.
+    // Variations bornées à quelques points pour éviter les montagnes russes d'un week-end à l'autre.
+    let moodDelta = clamp(surprise * 0.45, -4, 4) * sensitivity;
     if (isPreferredVenue(a, venue)) {
-      let bonus = 5 + (hasTrait(a, 'positif') ? 1 : 0) + (hasTrait(a, 'jovial') ? 1 : 0);
-      if (hasTrait(a, 'gagneur')) bonus += 1;
+      let bonus = 2.2 + (hasTrait(a, 'positif') ? 0.4 : 0) + (hasTrait(a, 'jovial') ? 0.4 : 0);
+      if (hasTrait(a, 'gagneur')) bonus += 0.5;
       if (hasTrait(a, 'negatif')) bonus *= 0.75;
       moodDelta += bonus;
     }
-    if (rank <= 3) moodDelta += hasTrait(a, 'gagneur') ? 4.5 : 1.5;
+    if (rank <= 3) moodDelta += hasTrait(a, 'gagneur') ? 2.2 : 0.8;
     if (fieldSize > 0 && rank > fieldSize * 0.7) {
-      moodDelta -= hasTrait(a, 'negatif') ? 4 : 1.5;
+      moodDelta -= hasTrait(a, 'negatif') ? 2 : 0.8;
     }
-    if (category && category < 3 && rank <= 3 && hasTrait(a, 'gagneur')) moodDelta += 1.5;
+    if (category && category < 3 && rank <= 3 && hasTrait(a, 'gagneur')) moodDelta += 0.7;
     a.morale = clamp(round1(a.morale + moodDelta), 5, 100);
 
     const recoveryAttr = a.attrs.recovery ?? 50;

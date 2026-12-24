@@ -123,6 +123,14 @@ CREATE TABLE IF NOT EXISTS stage_registrations (
   created_at INTEGER,
   PRIMARY KEY (game_id, season, event_index, team_id)
 );
+CREATE TABLE IF NOT EXISTS stage_processing (
+  game_id TEXT,
+  season INTEGER,
+  event_index INTEGER,
+  kind TEXT,
+  created_at INTEGER,
+  PRIMARY KEY (game_id, season, event_index, kind)
+);
 CREATE TABLE IF NOT EXISTS lineups (
   race_id TEXT,
   team_id TEXT,

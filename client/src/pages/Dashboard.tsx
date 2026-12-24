@@ -117,7 +117,11 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   )}
                   {isOwner && (
                     <button className="btn btn-primary btn-lg" onClick={() => advance('simulateEvent')} disabled={!!busy}>
-                      {busy === 'simulateEvent' ? 'Simulation en cours…' : '⏭️ Simuler l’étape'}
+                      {busy === 'simulateEvent'
+                        ? (currentEvent.done ? 'Passage à l’étape suivante…' : 'Simulation en cours…')
+                        : (currentEvent.done
+                          ? (currentEvent.index + 1 >= seasonLen ? '🏁 Clôturer la saison' : '⏭️ Passer à l’étape suivante')
+                          : '⏭️ Simuler l’étape')}
                     </button>
                   )}
                 </div>
@@ -197,7 +201,23 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                 })}
               </div>
               {currentEvent.done && (
-                <div className="alert alert-ok">✅ Toutes les courses de cette étape sont terminées. {isOwner ? 'Avancez l’étape pour passer à la suivante.' : 'En attente du créateur pour passer à l’étape suivante.'}</div>
+                <div className="alert alert-ok alert-advance">
+                  <span>
+                    ✅ Toutes les courses de cette étape sont terminées.{' '}
+                    {isOwner
+                      ? 'Passez à l’étape suivante quand vous êtes prêt : les autres ligues seront simulées automatiquement.'
+                      : 'En attente du créateur pour passer à l’étape suivante.'}
+                  </span>
+                  {isOwner && (
+                    <button className="btn btn-primary" onClick={() => advance('simulateEvent')} disabled={!!busy}>
+                      {busy === 'simulateEvent'
+                        ? 'Passage à l’étape suivante…'
+                        : (currentEvent.index + 1 >= seasonLen
+                          ? '🏁 Clôturer la saison'
+                          : `⏭️ Passer à l’étape ${currentEvent.index + 2}`)}
+                    </button>
+                  )}
+                </div>
               )}
             </>
           )}

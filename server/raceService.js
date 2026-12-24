@@ -11,7 +11,7 @@ import {
 } from './engine/world.js';
 import { RaceSim, racePoints, racePrize, formatTime } from './engine/race.js';
 import {
-  applyRaceOutcome, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate,
+  applyRaceOutcome, applyStageParticipation, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate,
 } from './engine/athletes.js';
 
 const TICK_MS = 200;
@@ -214,7 +214,8 @@ export function finalizeRace(raceId, sim) {
         teamAgg.set(t.teamId, { points, prize, rank: t.rank, wins: t.rank === 1 ? 1 : 0, podium: t.rank <= 3 ? 1 : 0 });
         finalResults.push({
           rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, misses: t.misses, points, prize,
-          members: t.members.map((m) => ({ ...m, points: Math.round(points * 0.5 * 10) / 10 })),
+          // En relais, seuls les points d'équipe existent : aucun point individuel n'est crédité aux relayeurs.
+          members: t.members.map((m) => ({ ...m, points: 0 })),
         });
       }
     } else {
@@ -304,7 +305,7 @@ export function finalizeRace(raceId, sim) {
           if (!a) continue;
           applyRaceOutcome(a, {
             rank: tm.rank, fieldSize, expectedRank: teamExpected.get(tm.teamId) || fieldSize,
-            points: Math.round(tm.points * 0.5 * 10) / 10, fatigueCost, raced: true, venue, category,
+            points: 0, fatigueCost, raced: true, venue, category,
           });
           a.teamId = tm.teamId;
           touched.set(a.id, { a, teamId: tm.teamId });
@@ -335,8 +336,8 @@ export function finalizeRace(raceId, sim) {
       for (const a of arr) {
         let mood = 0;
         let conf = 0;
-        if (hasLeader && !hasTrait(a, 'leader')) { mood += 1.2; conf += 1.5; }
-        if (hasJovial && !hasTrait(a, 'jovial')) { mood += 0.6; conf += 0.4; }
+        if (hasLeader && !hasTrait(a, 'leader')) { mood += 0.5; conf += 0.8; }
+        if (hasJovial && !hasTrait(a, 'jovial')) { mood += 0.25; conf += 0.2; }
         if (mood) {
           a.morale = clamp(round1((a.morale ?? a.teamConf ?? 50) + mood), 5, 100);
           a.teamConf = a.morale;
@@ -569,6 +570,65 @@ export function applyEffort({ raceId, userId, athleteId, effort, effortMin, effo
 }
 
 // ---------------------------------------------------------------------------
+// Retour d'étape par athlète : ceux qui sont venus sans courir et ceux restés à la maison.
+// ---------------------------------------------------------------------------
+export function applyStageParticipationEffects(gameId, season, eventIndex) {
+  // Effet appliqué une seule fois par étape (l'avancement peut être redemandé sans risque).
+  const marker = `participation:${season}:${eventIndex}`;
+  const already = get(
+    `SELECT 1 AS x FROM stage_processing WHERE game_id=? AND season=? AND event_index=? AND kind=?`,
+    gameId, season, eventIndex, marker,
+  );
+  if (already) return false;
+  const races = all(
+    `SELECT type, results FROM races WHERE game_id=? AND season=? AND event_index=? AND status='finished'`,
+    gameId, season, eventIndex,
+  );
+  const racedIds = new Set();
+  for (const rc of races) {
+    if (!rc.results) continue;
+    let rj;
+    try { rj = JSON.parse(rc.results); } catch { continue; }
+    if (rc.type === 'relay') {
+      for (const tm of rj.results || []) for (const m of tm.members || []) if (m.athleteId) racedIds.add(m.athleteId);
+    } else {
+      for (const r of rj.results || []) if (r.athleteId) racedIds.add(r.athleteId);
+    }
+  }
+  const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
+  tx(() => {
+    const again = get(
+      `SELECT 1 AS x FROM stage_processing WHERE game_id=? AND season=? AND event_index=? AND kind=?`,
+      gameId, season, eventIndex, marker,
+    );
+    if (again) return;
+    for (const team of teams) {
+      const roster = all(
+        `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`,
+        gameId, team.id,
+      ).map(athleteFromRow);
+      if (!roster.length) continue;
+      const statuses = teamStatuses(roster);
+      const reg = getStageRegistration(gameId, season, eventIndex, team.id);
+      const brought = new Set(Array.isArray(reg) ? reg : []);
+      for (const a of roster) {
+        if (racedIds.has(a.id)) continue;
+        applyStageParticipation(a, {
+          brought: brought.has(a.id),
+          status: statuses.get(a.id) || 'rotation',
+        });
+        saveAthleteState(a);
+      }
+    }
+    run(
+      `INSERT OR IGNORE INTO stage_processing (game_id, season, event_index, kind, created_at) VALUES (?,?,?,?,?)`,
+      gameId, season, eventIndex, marker, Date.now(),
+    );
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Simulation d'un week-end complet
 // ---------------------------------------------------------------------------
 export function simulateEvent(gameId) {
@@ -594,6 +654,9 @@ export function simulateEvent(gameId) {
     finalizeRace(race.id, sim);
     simulated++;
   }
+
+  // 1 bis) Effet d'étape pour les athlètes qui n'ont pas couru (amenés sur place ou laissés au repos).
+  applyStageParticipationEffects(gameId, season, eventIndex);
 
   // 2) Développement hebdomadaire uniquement à la dernière étape de la semaine (2 étapes par semaine).
   const nextEvent = calendar[eventIndex + 1];

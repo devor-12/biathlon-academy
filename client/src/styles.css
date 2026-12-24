@@ -210,6 +210,8 @@ input[type='checkbox'] {
 }
 .alert-error { background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }
 .alert-ok { background: rgba(52, 211, 153, 0.1); border-color: rgba(52, 211, 153, 0.32); color: #6ee7b7; }
+.alert-advance { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.alert-advance .btn { flex: 0 0 auto; }
 .alert-info { background: rgba(56, 189, 248, 0.09); border-color: rgba(56, 189, 248, 0.28); color: #bae6fd; }
 .alert-warn { background: rgba(251, 191, 36, 0.09); border-color: rgba(251, 191, 36, 0.3); color: #fde68a; }
 .alert.clickable:hover { filter: brightness(1.12); }
@@ -1406,6 +1408,33 @@ input[type='checkbox'] {
   pointer-events: none;
 }
 .live-left-stack > * { pointer-events: auto; }
+.live-handoff-banner {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100% - 32px));
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(8, 47, 73, 0.94);
+  border: 1px solid #22d3ee;
+  box-shadow: 0 10px 34px rgba(34, 211, 238, 0.28);
+  color: #e0f2fe;
+  pointer-events: none;
+  animation: handoff-pop 0.35s ease-out;
+}
+.live-handoff-icon { font-size: 26px; line-height: 1; }
+.live-handoff-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.live-handoff-text strong { font-size: 13px; color: #fde047; }
+.live-handoff-text span { font-size: 11.5px; color: #bae6fd; }
+@keyframes handoff-pop {
+  from { opacity: 0; transform: translate(-50%, -10px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
 .live-hud {
   position: static;
   max-width: none;
