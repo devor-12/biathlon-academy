@@ -115,7 +115,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
             <div>
               <strong>Nouvelle partie</strong>
               <p className="muted small">
-                180 clubs, plus de 1 200 athlètes, 3 pays (France, Allemagne, Norvège) et 10 week-ends de course par saison sont générés.
+                180 clubs, plus de 1 200 athlètes, 3 pays (France, Allemagne, Norvège) et 30 étapes sur 15 semaines par saison sont générés.
               </p>
             </div>
             <div className="create-row">
@@ -157,7 +157,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
                 </div>
                 <div className="game-card-body">
                   {g.phase === 'season' ? (
-                    <div className="small muted">Week-end {Math.min(g.currentEvent + 1, g.eventCount)} / {g.eventCount}</div>
+                    <div className="small muted">Étape {Math.min(g.currentEvent + 1, g.eventCount)} / {g.eventCount}</div>
                   ) : (
                     <div className="small muted">{PHASE_LABEL[g.phase]}</div>
                   )}

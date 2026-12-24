@@ -21,6 +21,7 @@ export default function Roster({ ctx }: { ctx: any }) {
       age: (a, b) => a.age - b.age,
       name: (a, b) => a.name.localeCompare(b.name),
       fatigue: (a, b) => a.fatigue - b.fatigue,
+      morale: (a, b) => (b.morale ?? 50) - (a.morale ?? 50),
     };
     return arr.sort(cmp[sort] || cmp.overall);
   }, [list, sort]);
@@ -49,6 +50,7 @@ export default function Roster({ ctx }: { ctx: any }) {
             <option value="points">Tri : points</option>
             <option value="age">Tri : âge</option>
             <option value="fatigue">Tri : fatigue (faible)</option>
+            <option value="morale">Tri : moral</option>
             <option value="name">Tri : nom</option>
           </select>
         </div>
@@ -69,6 +71,7 @@ export default function Roster({ ctx }: { ctx: any }) {
                   <span>{a.flag} <strong>{a.name}</strong></span>
                   <span className="muted small">{a.age} ans</span>
                   {a.foreign && <span className="tag tag-amber tiny">Étranger</span>}
+                  {a.statusInfo?.name && <span className={`tag tiny status-${a.statusInfo.key}`} title={a.statusInfo.desc}>{a.statusInfo.name}</span>}
                   {!showYouth && state.game.phase === 'offseason' && !a.retained && <span className="tag tag-red tiny">À conserver</span>}
                 </div>
                 <div className="roster-row-sub">
@@ -78,6 +81,7 @@ export default function Roster({ ctx }: { ctx: any }) {
                   <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={4} /></span>
                   <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={4} /></span>
                   <span className="mini-stat"><span>Confiance</span><Bar value={a.confShort} color={attrColor(a.confShort)} height={4} /></span>
+                  <span className="mini-stat"><span>Moral</span><Bar value={a.morale ?? a.teamConf ?? 50} color={attrColor(a.morale ?? a.teamConf ?? 50)} height={4} /></span>
                 </div>
               </div>
               <div className="roster-row-side">

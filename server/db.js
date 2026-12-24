@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS athletes (
   conf_long REAL,
   conf_short REAL,
   team_conf REAL,
+  morale REAL DEFAULT 50,
+  training TEXT,
   value INTEGER,
   salary INTEGER,
   season_points REAL DEFAULT 0,
@@ -103,11 +105,23 @@ CREATE TABLE IF NOT EXISTS races (
   type TEXT,
   country TEXT,
   division INTEGER,
+  category INTEGER,
+  race_date TEXT,
+  venue TEXT,
   weight REAL,
   course TEXT,
   status TEXT DEFAULT 'pending',
   results TEXT,
   created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS stage_registrations (
+  game_id TEXT,
+  season INTEGER,
+  event_index INTEGER,
+  team_id TEXT,
+  athlete_ids TEXT,
+  created_at INTEGER,
+  PRIMARY KEY (game_id, season, event_index, team_id)
 );
 CREATE TABLE IF NOT EXISTS lineups (
   race_id TEXT,
@@ -153,7 +167,21 @@ CREATE INDEX IF NOT EXISTS idx_athletes_game ON athletes(game_id, team_id);
 CREATE INDEX IF NOT EXISTS idx_races_game ON races(game_id, season, event_index, country, division);
 CREATE INDEX IF NOT EXISTS idx_sponsors_game ON sponsors(game_id, team_id, season);
 CREATE INDEX IF NOT EXISTS idx_offers_game ON offers(game_id, status);
+CREATE INDEX IF NOT EXISTS idx_stage_reg ON stage_registrations(game_id, season, event_index);
 `);
+
+// Migrations de schéma douces pour les bases déjà existantes.
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+ensureColumn('athletes', 'morale', 'REAL DEFAULT 50');
+ensureColumn('athletes', 'training', 'TEXT');
+ensureColumn('races', 'category', 'INTEGER');
+ensureColumn('races', 'race_date', 'TEXT');
+ensureColumn('races', 'venue', 'TEXT');
 
 export const get = (sql, ...params) => db.prepare(sql).get(...params);
 export const all = (sql, ...params) => db.prepare(sql).all(...params);

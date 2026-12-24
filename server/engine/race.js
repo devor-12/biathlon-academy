@@ -1,6 +1,6 @@
 import { RACE_TYPES } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
-import { effectiveAttrs } from './athletes.js';
+import { effectiveAttrs, isPreferredVenue } from './athletes.js';
 import { windInfo } from './course.js';
 
 const PENALTY = { individual: 60, default: 25 };
@@ -28,11 +28,12 @@ export function racePoints(rank, weight) {
   return Math.round(POINTS[rank - 1] * weight * 10) / 10;
 }
 
-export function racePrize(type, rank) {
+export function racePrize(type, rank, weight = 1) {
   const def = RACE_TYPES[type];
   if (!def || rank < 1 || rank > POINTS.length) return 0;
-  const share = (POINTS[rank - 1] / 90) * (0.75 + 0.25 * def.weight);
-  return Math.round((def.prizeBase * share) / 10) * 10;
+  const share = POINTS[rank - 1] / 90;
+  const catFactor = 0.55 + 0.15 * (Number(weight) || 1);
+  return Math.round((def.prizeBase * share * catFactor) / 10) * 10;
 }
 
 export class RaceSim {
@@ -60,19 +61,42 @@ export class RaceSim {
       this.teamRunners.get(r.teamId).push(r);
     }
     for (const arr of this.teamRunners.values()) arr.sort((a, b) => a.leg - b.leg);
+    // Mentalité de groupe : un leader et/ou un jovial aligné booste la confiance de ses coéquipiers.
+    for (const arr of this.teamRunners.values()) {
+      const hasLeader = arr.some((r) => r.character.includes('leader'));
+      const hasJovial = arr.some((r) => r.character.includes('jovial'));
+      if (!hasLeader && !hasJovial) continue;
+      for (const r of arr) {
+        let boost = 0;
+        if (hasLeader && !r.character.includes('leader')) boost += 3;
+        if (hasJovial && !r.character.includes('jovial')) boost += 1.5;
+        if (boost) {
+          r.confShort = clamp(r.confShort + boost, 0, 100);
+          if (hasLeader) r.mental = clamp(r.mental + 2, 0, 100);
+        }
+      }
+    }
     this.maxT = this.total / 1.6 + 4200;
   }
 
   makeRunner(e, i) {
-    const eff = effectiveAttrs({ attrs: e.attrs, hidden: e.hidden }, this.race.type, this.course.kind);
+    const venue = this.race.venue || this.venue || null;
+    const eff = effectiveAttrs({ attrs: e.attrs, hidden: e.hidden }, this.race.type, this.course.kind, venue);
     const pref = e.hidden && e.hidden.preferredType === this.race.type;
+    const prefVenue = isPreferredVenue({ hidden: e.hidden }, venue);
+    // Caractéristiques mentales dues aux traits de personnalité.
+    const character = e.character || [];
+    if (character.includes('stable')) eff.mental = Math.min(99, eff.mental + 3);
+    if (character.includes('negatif')) eff.mental = Math.max(1, eff.mental - 2);
+    if (character.includes('gagneur')) eff.sprint = Math.min(99, eff.sprint + 2);
+    if (character.includes('professionnel')) eff.endurance = Math.min(99, eff.endurance + 1);
     const leg = e.leg || 0;
     const legStart = leg * this.legLen;
     const legEnd = legStart + this.legLen;
-    const character = e.character || [];
     const startAt = e.startAt != null ? e.startAt : 0;
     let base =
-      0.7 + (e.attrs.endurance - 50) * 0.0015 + (pref ? 0.015 : 0) + (e.autoBias || 0) + (character.includes('professional') ? 0.03 : 0);
+      0.7 + (e.attrs.endurance - 50) * 0.0015 + (pref ? 0.015 : 0) + (prefVenue ? 0.01 : 0) + (e.autoBias || 0) +
+      (character.includes('professionnel') ? 0.025 : 0) + (character.includes('gagneur') ? 0.01 : 0);
     if (this.isRelay) base -= 0.02;
     base = clamp(base, 0.55, 0.92);
     const stops = this.stops.filter((s) => s.start >= legStart && s.start < legEnd);
@@ -116,8 +140,11 @@ export class RaceSim {
       mental: eff.mental,
       form: e.form ?? 50,
       fatigue: e.fatigue ?? 0,
-      confShort: clamp((e.confShort ?? 50) + (pref ? 5 : 0), 0, 100),
-      inconsistent: character.includes('inconsistent'),
+      confShort: clamp((e.confShort ?? 50) + (pref ? 5 : 0) + (prefVenue ? 3 : 0), 0, 100),
+      morale: e.morale ?? e.teamConf ?? 50,
+      inconsistent: character.includes('irregulier'),
+      gagneur: character.includes('gagneur'),
+      stable: character.includes('stable'),
       misses: 0,
       stage: null,
       inRange: false,
@@ -156,7 +183,7 @@ export class RaceSim {
     else if (frac < 0.4) e += 0.04;
     if (seg.grad > 3) e += (r.attrs.power - 55) * 0.002;
     if (r.misses >= 2 && r.mental < 55) e -= 0.05;
-    if (has(r, 'clutch') && frac < 0.1) e += 0.08;
+    if (has(r, 'gagneur') && frac < 0.1) e += 0.08;
     // En automatique, le skieur se cale dans l'aspiration quand il est juste derrière.
     if (r.draft > 0.05 && frac > 0.12) e -= 0.05 * r.draft;
     return clamp(e, 0.35, 1.0);
@@ -194,7 +221,7 @@ export class RaceSim {
     else if (grad < 0) v *= Math.min(1.45, 1 + -grad * 0.045);
     const remain = r.legEnd - r.dist;
     if (remain < 900) {
-      v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'clutch') ? 1.35 : 1);
+      v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'gagneur') ? 1.35 : 1);
     }
     const asp = a.aspiration / 100;
     if (this.wind.head > 0) {
@@ -210,6 +237,7 @@ export class RaceSim {
     v *= 1 - Math.min(0.12, r.fatigue / 800);
     v *= 1 + (r.confShort - 50) / 2500;
     v *= 1 + (r.form - 50) / 3000;
+    v *= 1 + ((r.morale ?? 50) - 50) / 6000;
     v *= 1 + r.noise * 0.6;
     return Math.max(1.0, v);
   }
@@ -310,8 +338,9 @@ export class RaceSim {
         }
         continue;
       }
+      const noiseFactor = r.stable ? 0.65 : 1;
       r.noise = clamp(
-        r.noise * 0.985 + (this.rng() - 0.5) * 0.006 + (r.inconsistent ? (this.rng() - 0.5) * 0.022 : 0),
+        (r.noise * 0.985 + (this.rng() - 0.5) * 0.006) * noiseFactor + (r.inconsistent ? (this.rng() - 0.5) * 0.022 : 0),
         -0.08,
         0.08,
       );
@@ -522,6 +551,7 @@ export class RaceSim {
         time: round1(r.finishTime ?? this.t),
         misses: r.misses,
         leg: 0,
+        startAt: round1(r.startAt || 0),
       })),
     };
   }

@@ -12,8 +12,10 @@ import * as RS from './raceService.js';
 import {
   COUNTRIES, COUNTRY_BY_CODE, COUNTRY_CODES, DIVISIONS, DIVISION_RULES, RACE_TYPES, RACE_TYPE_LABELS, POINTS_TABLE, PURE_ATTRS,
   ATTR_LABELS, ATTR_FORMULAS, TRAITS, FACILITIES, COURSE_KINDS, MAX_FOREIGN, RETENTION_RATE, SALARY_MONTHS_EVENTS,
+  CATEGORIES, TRAINING_INTENSITIES, TRAINING_FOCUSES, TEAM_STATUSES, DEFAULT_TRAINING, VENUE_INFO, VENUE_NAMES,
+  EVENT_COUNT, SEASON_WEEKS,
 } from './engine/data.js';
-import { fullName, ratingOf, computeSalary, computeValue, raceScore } from './engine/athletes.js';
+import { fullName, ratingOf, computeSalary, computeValue, raceScore, normalizeTraining, teamStatuses } from './engine/athletes.js';
 import { windInfo } from './engine/course.js';
 import { formatTime, racePoints, racePrize } from './engine/race.js';
 import { createRng, round1, clamp } from './engine/rng.js';
@@ -94,7 +96,8 @@ function broadcast(gameId, event, payload) {
 // ---------------------------------------------------------------------------
 function serializeAthlete(a, opts = {}) {
   const c = COUNTRY_BY_CODE[a.country];
-  const avgPot = PURE_ATTRS.reduce((s, k) => s + a.potentials[k], 0) / PURE_ATTRS.length;
+  const avgPot = PURE_ATTRS.reduce((s, k) => s + (a.potentials?.[k] ?? a.attrs?.[k] ?? 0), 0) / PURE_ATTRS.length;
+  const morale = round1(a.morale ?? a.teamConf ?? 50);
   return {
     id: a.id,
     firstName: a.firstName,
@@ -105,17 +108,21 @@ function serializeAthlete(a, opts = {}) {
     flag: c?.flag || '',
     countryName: c?.name || a.country,
     academy: !!a.academy,
-    attrs: Object.fromEntries(PURE_ATTRS.map((k) => [k, round1(a.attrs[k])])),
+    attrs: Object.fromEntries(PURE_ATTRS.map((k) => [k, round1(a.attrs?.[k] ?? 0)])),
     potentials: opts.own ? a.potentials : undefined,
     overall: ratingOf(a.attrs),
     potentialOverall: opts.own ? round1(avgPot) : undefined,
     character: a.character,
-    traitLabels: a.character.map((t) => ({ key: t, ...TRAITS[t] })),
+    traitLabels: a.character.map((t) => ({ key: t, ...(TRAITS[t] || { name: t, desc: '', icon: '' }) })),
     form: round1(a.form),
     fatigue: round1(a.fatigue),
     confShort: round1(a.confShort),
     confLong: round1(a.confLong),
-    teamConf: round1(a.teamConf),
+    teamConf: morale,
+    morale,
+    status: opts.status || undefined,
+    statusInfo: opts.status ? { key: opts.status, ...(TEAM_STATUSES[opts.status] || {}) } : undefined,
+    training: opts.own ? normalizeTraining(a.training, 1) : undefined,
     value: a.value,
     salary: a.salary,
     seasonPoints: round1(a.seasonPoints || 0),
@@ -127,6 +134,13 @@ function serializeAthlete(a, opts = {}) {
     hidden: opts.own ? a.hidden : undefined,
     retentionFee: opts.retentionFee,
   };
+}
+
+function dateLabel(iso) {
+  if (!iso) return '';
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
 function teamsInDivision(gameId, country, division) {
@@ -162,6 +176,10 @@ function raceMeta(race, myTeamId, game) {
   const lineup = myTeamId ? get(`SELECT * FROM lineups WHERE race_id=? AND team_id=?`, race.id, myTeamId) : null;
   const results = race.results ? JSON.parse(race.results) : null;
   const host = COUNTRY_BY_CODE[race.country];
+  const category = race.category || event?.category || 3;
+  const catDef = CATEGORIES[category] || CATEGORIES[3];
+  const venue = race.venue || event?.venue || event?.name || null;
+  const raceDate = race.race_date || event?.dates?.[race.race_index] || event?.date || null;
   return {
     id: race.id,
     season: race.season,
@@ -171,13 +189,21 @@ function raceMeta(race, myTeamId, game) {
     typeName: def.name,
     pack: !!def.pack,
     description: def.description,
-    weight: race.weight,
+    weight: race.weight ?? catDef.pointsMultiplier,
+    pointsMultiplier: catDef.pointsMultiplier,
+    category,
+    categoryName: catDef.name,
     distance: def.distance,
     country: race.country,
     division: race.division,
     status: race.status,
-    eventName: event?.name || `Étape ${race.event_index + 1}`,
+    eventName: venue || `Étape ${race.event_index + 1}`,
+    venue,
+    raceDate,
+    dateLabel: dateLabel(raceDate),
     eventKind: event?.kind,
+    eventCategory: event?.category || category,
+    eventPointsMultiplier: catDef.pointsMultiplier,
     hostCountry: event?.hostCountry,
     hostFlag: COUNTRY_BY_CODE[event?.hostCountry]?.flag || host?.flag || '',
     courseInfo: {
@@ -234,6 +260,7 @@ function leagueSummary(gameId, user) {
 function stateFor(game, user) {
   const member = membership(game.id, user.id);
   const calendar = W.worldOf(game).calendar;
+  if (game.phase === 'season') W.ensureStageRegistrations(game.id, game.season, game.current_event);
   let team = null;
   let roster = [];
   let league = null;
@@ -255,6 +282,7 @@ function stateFor(game, user) {
       const athRows = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0 ORDER BY academy ASC, value DESC`, game.id, t.id);
       const allAth = athRows.map(W.athleteFromRow);
       const seniors = allAth.filter((a) => !a.academy);
+      const statusMap = teamStatuses(allAth);
       const foreignCount = seniors.filter((a) => a.country !== t.country).length;
       const info = W.rosterInfo(game.id, t);
       team = {
@@ -271,7 +299,7 @@ function stateFor(game, user) {
         canClaimPhase: ['preseason', 'offseason'].includes(game.phase) || (game.phase === 'season' && game.season === 1 && game.current_event === 0),
       };
       roster = allAth.map((a) => ({
-        ...serializeAthlete(a, { own: true, teamCountry: t.country, retentionFee: Math.round(a.value * RETENTION_RATE) }),
+        ...serializeAthlete(a, { own: true, teamCountry: t.country, retentionFee: Math.round(a.value * RETENTION_RATE), status: statusMap.get(a.id) }),
         salary: a.salary,
       }));
       league = { country: t.country, division: t.division, standings: teamStandings(game.id, t.country, t.division) };
@@ -279,18 +307,61 @@ function stateFor(game, user) {
         `SELECT * FROM races WHERE game_id=? AND season=? AND country=? AND division=? ORDER BY event_index, race_index`,
         game.id, game.season, t.country, t.division,
       );
-      events = calendar.map((ev) => ({
-        index: ev.index,
-        name: ev.name,
-        hostCountry: ev.hostCountry,
-        hostName: COUNTRY_BY_CODE[ev.hostCountry]?.name,
-        hostFlag: COUNTRY_BY_CODE[ev.hostCountry]?.flag,
-        kind: ev.kind,
-        kindName: COURSE_KINDS[ev.kind]?.name,
-        isCurrent: game.phase === 'season' && ev.index === game.current_event,
-        done: myRaces.filter((r) => r.event_index === ev.index).every((r) => r.status === 'finished'),
-        races: myRaces.filter((r) => r.event_index === ev.index).map((r) => raceMeta(r, t.id, game)),
-      }));
+      const rosterIds = new Set(seniors.map((a) => a.id));
+      const startedEvents = new Set(all(
+        `SELECT DISTINCT event_index FROM races WHERE game_id=? AND season=? AND status != 'pending'`,
+        game.id, game.season,
+      ).map((r) => r.event_index));
+      events = calendar.map((ev) => {
+        const def = CATEGORIES[ev.category || 3] || CATEGORIES[3];
+        const rawReg = W.getStageRegistration(game.id, game.season, ev.index, t.id);
+        const regIds = Array.isArray(rawReg) ? rawReg.filter((id) => rosterIds.has(id)) : [];
+        const evRaces = myRaces.filter((r) => r.event_index === ev.index);
+        const evDates = ev.dates || [];
+        const date = ev.date || evDates[0] || null;
+        const endDate = ev.endDate || evDates[evDates.length - 1] || date;
+        let sprintAthleteIds = null;
+        const sprintRow = evRaces.find((r) => r.type === 'sprint' && r.status === 'finished' && r.season === game.season);
+        if (sprintRow?.results) {
+          try {
+            const sr = JSON.parse(sprintRow.results);
+            sprintAthleteIds = [...new Set((sr.results || []).map((r) => r.athleteId).filter(Boolean))];
+          } catch { sprintAthleteIds = null; }
+        }
+        return {
+          index: ev.index,
+          name: ev.name,
+          venue: ev.venue || ev.name,
+          hostCountry: ev.hostCountry,
+          hostName: COUNTRY_BY_CODE[ev.hostCountry]?.name,
+          hostFlag: COUNTRY_BY_CODE[ev.hostCountry]?.flag,
+          kind: ev.kind,
+          kindName: COURSE_KINDS[ev.kind]?.name,
+          category: ev.category || 3,
+          categoryName: def.name,
+          pointsMultiplier: def.pointsMultiplier,
+          categoryDesc: def.desc,
+          week: ev.week,
+          weekLabel: ev.week != null ? `Semaine ${ev.week + 1}` : null,
+          dates: evDates,
+          date,
+          endDate,
+          dateLabel: dateLabel(date),
+          endDateLabel: dateLabel(endDate),
+          isCurrent: game.phase === 'season' && ev.index === game.current_event,
+          done: evRaces.length > 0 && evRaces.every((r) => r.status === 'finished'),
+          sprintAthleteIds,
+          registration: {
+            registered: regIds.length > 0,
+            athleteIds: regIds,
+            minAthletes: 1,
+            maxAthletes: rules.max,
+            locked: W.stageRegistrationLocked(game, ev.index),
+            started: startedEvents.has(ev.index),
+          },
+          races: evRaces.map((r) => raceMeta(r, t.id, game)),
+        };
+      });
       const offerSeason = game.phase === 'offseason' ? game.season + 1 : game.season;
       sponsorOffers = all(`SELECT * FROM sponsors WHERE game_id=? AND team_id=? AND season=? ORDER BY signed DESC, fixed DESC`, game.id, t.id, offerSeason)
         .map((s) => ({
@@ -353,6 +424,12 @@ function stateFor(game, user) {
       maxForeign: MAX_FOREIGN,
       salaryMonthsEvents: SALARY_MONTHS_EVENTS,
       eventCount: calendar.length,
+      categories: CATEGORIES,
+      trainingIntensities: TRAINING_INTENSITIES,
+      trainingFocuses: TRAINING_FOCUSES,
+      teamStatuses: TEAM_STATUSES,
+      defaultTraining: DEFAULT_TRAINING,
+      venueNames: VENUE_NAMES,
     },
   };
 }
@@ -375,7 +452,15 @@ app.get('/api/meta', (req, res) => {
     retentionRate: RETENTION_RATE,
     pointsTable: POINTS_TABLE,
     salaryMonthsEvents: SALARY_MONTHS_EVENTS,
-    eventCount: 10,
+    eventCount: EVENT_COUNT,
+    seasonWeeks: SEASON_WEEKS,
+    categories: CATEGORIES,
+    trainingIntensities: TRAINING_INTENSITIES,
+    trainingFocuses: TRAINING_FOCUSES,
+    teamStatuses: TEAM_STATUSES,
+    defaultTraining: DEFAULT_TRAINING,
+    venueNames: VENUE_NAMES,
+    venueInfo: VENUE_INFO,
     phases: { preseason: 'Pré-saison', season: 'Saison', offseason: 'Intersaison' },
   });
 });
@@ -579,18 +664,34 @@ app.post('/api/games/:id/lineup', auth, wrap((req, res) => {
   const race = get(`SELECT * FROM races WHERE id=? AND game_id=?`, raceId, game.id);
   if (!race) throw new Error('Course introuvable.');
   if (race.season !== game.season || game.phase !== 'season') throw new Error('Cette course n’est pas dans la saison en cours.');
-  if (race.event_index !== game.current_event) throw new Error('Vous ne pouvez composer que pour le week-end à venir.');
+  if (race.event_index !== game.current_event) throw new Error('Vous ne pouvez composer que pour l’étape en cours.');
   if (race.country !== team.country || race.division !== team.division) throw new Error('Cette course n’appartient pas à votre ligue.');
   if (race.status !== 'pending') throw new Error('Cette course a déjà commencé ou est terminée.');
   if (!['balanced', 'aggressive', 'cautious'].includes(tactic)) throw new Error('Tactique invalide.');
   const def = RACE_TYPES[race.type];
-  const required = race.type === 'relay' ? 4 : DIVISION_RULES[team.division].starters;
+  const rules = DIVISION_RULES[team.division];
+  const maxStarters = race.type === 'relay' ? 4 : rules.starters;
   const ids = Array.isArray(athleteIds) ? athleteIds : [];
-  if (ids.length !== required) throw new Error(`Cette course nécessite exactement ${required} athlète(s) (${def.name}).`);
+  if (ids.length < 1 || ids.length > maxStarters) {
+    throw new Error(race.type === 'relay' ? 'Un relais nécessite exactement 4 athlètes.' : `Cette course nécessite entre 1 et ${maxStarters} athlète(s) (${def.name}).`);
+  }
+  if (race.type === 'relay' && ids.length !== 4) throw new Error('Un relais nécessite exactement 4 athlètes.');
   if (new Set(ids).size !== ids.length) throw new Error('Un athlète ne peut être aligné qu’une seule fois.');
+  if (race.type === 'mass') throw new Error('Le mass start est composé automatiquement des 30 meilleurs de l’étape.');
+  const regIds = W.getStageRegistration(game.id, game.season, race.event_index, team.id) || [];
   for (const id of ids) {
     const ok = get(`SELECT id FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
     if (!ok) throw new Error('Athlète invalide dans votre sélection.');
+    if (!regIds.includes(id)) throw new Error('Cet athlète n’est pas inscrit à cette étape. Inscrivez-le d’abord auprès de l’étape.');
+  }
+  if (race.type === 'pursuit') {
+    const sprint = get(
+      `SELECT results FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=? AND type='sprint' AND status='finished' ORDER BY race_index LIMIT 1`,
+      game.id, game.season, race.event_index, race.country, race.division,
+    );
+    if (!sprint || !sprint.results) throw new Error('La poursuite se court après le sprint de l’étape.');
+    const sprintIds = new Set((JSON.parse(sprint.results).results || []).map((r) => r.athleteId));
+    if (!ids.every((id) => sprintIds.has(id))) throw new Error('Seuls les athlètes ayant couru le sprint de l’étape peuvent disputer la poursuite.');
   }
   run(
     `INSERT INTO lineups (race_id, team_id, athlete_ids, tactic, updated_at) VALUES (?,?,?,?,?)
@@ -609,16 +710,93 @@ app.post('/api/games/:id/lineup/auto', auth, wrap((req, res) => {
   if (race.season !== game.season || race.event_index !== game.current_event || game.phase !== 'season') throw new Error('Course non modifiable.');
   if (race.country !== team.country || race.division !== team.division) throw new Error('Cette course n’appartient pas à votre ligue.');
   if (race.status !== 'pending') throw new Error('Cette course a déjà commencé ou est terminée.');
-  const athletes = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id).map(W.athleteFromRow);
+  if (race.type === 'mass') throw new Error('Le mass start est composé automatiquement des 30 meilleurs de l’étape.');
+  W.ensureStageRegistrations(game.id, game.season, race.event_index);
+  const regIds = W.getStageRegistration(game.id, game.season, race.event_index, team.id) || [];
+  if (!regIds.length) throw new Error('Inscrivez d’abord votre équipe et vos athlètes à l’étape.');
+  const allAth = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id).map(W.athleteFromRow);
+  const byId = new Map(allAth.map((a) => [a.id, a]));
+  let pool = regIds.map((id) => byId.get(id)).filter(Boolean);
   const required = race.type === 'relay' ? 4 : DIVISION_RULES[team.division].starters;
-  if (athletes.length < required) throw new Error(`Il vous faut au moins ${required} athlètes pour aligner une équipe.`);
-  const selected = W.autoSelectAthletes(athletes, race, required).map((a) => a.id);
+  if (race.type === 'pursuit') {
+    const sprint = get(
+      `SELECT results FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=? AND type='sprint' AND status='finished' ORDER BY race_index LIMIT 1`,
+      game.id, game.season, race.event_index, race.country, race.division,
+    );
+    const sprintIds = sprint?.results ? new Set((JSON.parse(sprint.results).results || []).map((r) => r.athleteId)) : new Set();
+    pool = pool.filter((a) => sprintIds.has(a.id));
+  }
+  if (pool.length < (race.type === 'relay' ? 4 : 1)) throw new Error('Aucun athlète éligible inscrit à l’étape.');
+  if (race.type === 'relay' && pool.length < 4) throw new Error('Il faut 4 relayeurs inscrits à l’étape pour aligner un relais.');
+  const course = JSON.parse(race.course);
+  const event = W.worldOf(game).calendar[race.event_index];
+  const selected = W.autoSelectAthletes(pool, race, Math.min(required, pool.length), course, { venue: race.venue || event?.venue }).map((a) => a.id);
   run(
     `INSERT INTO lineups (race_id, team_id, athlete_ids, tactic, updated_at) VALUES (?,?,?,?,?)
      ON CONFLICT(race_id, team_id) DO UPDATE SET athlete_ids=excluded.athlete_ids, tactic=excluded.tactic, updated_at=excluded.updated_at`,
     race.id, team.id, JSON.stringify(selected), tactic, now(),
   );
   res.json({ ok: true, lineup: { athleteIds: selected, tactic } });
+}));
+
+// Inscriptions d'une équipe à une étape (1 à max athlètes ; liste vide = désinscription).
+app.post('/api/games/:id/registration', auth, wrap((req, res) => {
+  const game = getGameOr404(req.params.id);
+  const { team } = requireTeam(game.id, req.user);
+  const eventIndex = Number(req.body?.eventIndex);
+  const calendar = W.worldOf(game).calendar || [];
+  const event = calendar[eventIndex];
+  if (!event) throw new Error('Étape introuvable.');
+  if (W.stageRegistrationLocked(game, eventIndex)) throw new Error('Les inscriptions à cette étape sont closes.');
+  const raw = req.body?.athleteIds;
+  if (!Array.isArray(raw)) throw new Error('Liste d’athlètes invalide.');
+  const ids = [...new Set(raw.filter((id) => typeof id === 'string'))];
+  const rules = DIVISION_RULES[team.division];
+  if (ids.length > rules.max) throw new Error(`Vous pouvez inscrire au maximum ${rules.max} athlètes à une étape.`);
+  for (const id of ids) {
+    const ok = get(`SELECT id FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
+    if (!ok) throw new Error('Athlète invalide dans votre liste d’inscription.');
+  }
+  W.setStageRegistration(game.id, game.season, eventIndex, team.id, ids);
+  if (ids.length) W.addNews(game.id, team.id, `📝 Inscription à l’étape ${event.name} : ${ids.length} athlète(s).`);
+  res.json({
+    ok: true,
+    registration: { eventIndex, registered: ids.length > 0, athleteIds: ids, minAthletes: 1, maxAthletes: rules.max },
+  });
+}));
+
+// Plan d'entraînement individuel d'un ou plusieurs athlètes (séparé des infrastructures du club).
+app.post('/api/games/:id/training', auth, wrap((req, res) => {
+  const game = getGameOr404(req.params.id);
+  const { team } = requireTeam(game.id, req.user);
+  const updates = Array.isArray(req.body?.athletes)
+    ? req.body.athletes
+    : [{ athleteId: req.body?.athleteId, intensity: req.body?.intensity, focus: req.body?.focus }];
+  if (!updates.length) throw new Error('Aucun athlète à entraîner.');
+  const seen = new Set();
+  const saved = [];
+  for (const u of updates) {
+    const athleteId = u?.athleteId;
+    if (!athleteId || seen.has(athleteId)) continue;
+    seen.add(athleteId);
+    const row = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND retired=0`, athleteId, game.id, team.id);
+    if (!row) throw new Error('Athlète introuvable dans votre effectif.');
+    const a = W.athleteFromRow(row);
+    if (u.intensity != null) {
+      const level = Number(u.intensity);
+      if (![0, 1, 2].includes(level)) throw new Error('Intensité d’entraînement invalide.');
+      a.training = { ...a.training, intensity: level };
+    }
+    if (u.focus != null) {
+      if (!TRAINING_FOCUSES[u.focus]) throw new Error('Axe d’entraînement invalide.');
+      a.training = { ...a.training, focus: u.focus };
+    }
+    saved.push({ athleteId, training: normalizeTraining(a.training, 1), a });
+  }
+  tx(() => {
+    for (const { a } of saved) W.saveAthleteState(a);
+  });
+  res.json({ ok: true, trained: saved.map((s) => ({ athleteId: s.athleteId, training: s.training })) });
 }));
 
 app.post('/api/games/:id/facilities/upgrade', auth, wrap((req, res) => {
@@ -680,15 +858,6 @@ app.post('/api/games/:id/academy/promote', auth, wrap((req, res) => {
   W.saveAthleteState(a);
   W.addNews(game.id, team.id, `🎓 ${a.firstName} ${a.lastName} intègre l’équipe première !`);
   res.json({ ok: true });
-}));
-
-app.post('/api/games/:id/intensity', auth, wrap((req, res) => {
-  const game = getGameOr404(req.params.id);
-  const { team } = requireTeam(game.id, req.user);
-  const level = Number(req.body?.level);
-  if (![0, 1, 2].includes(level)) throw new Error('Intensité invalide.');
-  run(`UPDATE teams SET intensity=? WHERE id=?`, level, team.id);
-  res.json({ ok: true, level });
 }));
 
 app.post('/api/games/:id/sponsor', auth, wrap((req, res) => {
@@ -978,6 +1147,8 @@ app.use((err, req, res, next) => {
 
 const migratedNames = W.migrateToMaleOnlyNames();
 if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
+const migratedLegacy = W.migrateLegacyData();
+if (migratedLegacy) console.log(`Migration des données (récupération, traits, sites, moral, entraînement) : ${migratedLegacy} athlète(s) mis à jour.`);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🎿 Biathlon Academy server prêt sur http://0.0.0.0:${PORT}`);

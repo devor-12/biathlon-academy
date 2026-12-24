@@ -53,7 +53,7 @@ export const INTENSITY_LABEL = ['Léger', 'Normal', 'Intense'];
 export const TACTIC_LABEL: Record<string, string> = { cautious: 'Prudent', balanced: 'Équilibré', aggressive: 'Offensif' };
 
 export const ATTR_KEYS = [
-  'sprint', 'endurance', 'speed', 'power', 'aspiration', 'mental',
+  'sprint', 'endurance', 'speed', 'power', 'aspiration', 'mental', 'recovery',
   'pronePrecision', 'standingPrecision', 'proneSpeed', 'standingSpeed',
 ];
 

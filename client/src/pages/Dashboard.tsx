@@ -25,7 +25,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
           <span className="stat-card-label">Budget du club</span>
           <strong className={`stat-card-value ${team.budget < 0 ? 'neg' : ''}`}>{euro(team.budget)}</strong>
           <span className="stat-card-sub">
-            Masse salariale : {euroShort(salaryMass)}/mois · versée après les week-ends {salaryEvents.map((i: number) => i + 1).join(', ')}
+            Masse salariale : {euroShort(salaryMass)}/mois · versée après les étapes {salaryEvents.map((i: number) => i + 1).join(', ')}
           </span>
           <div className="stat-card-foot">
             {team.sponsor ? <>🤝 {team.sponsor.name}</> : <span className="warn">Aucun sponsor signé</span>}
@@ -63,13 +63,13 @@ export default function Dashboard({ ctx }: { ctx: any }) {
           </strong>
           <span className="stat-card-sub">
             {game.phase === 'season' && currentEvent
-              ? `Week-end ${currentEvent.index + 1}/${seasonLen} · ${currentEvent.hostFlag} ${currentEvent.kindName} · ${currentEvent.races.map((r: any) => RACE_NAMES[r.type]).join(' + ')}`
+              ? `Étape ${currentEvent.index + 1}/${seasonLen} · ${currentEvent.hostFlag} ${currentEvent.name} · ${currentEvent.categoryName || ''} · ${currentEvent.races.map((r: any) => RACE_NAMES[r.type]).join(' + ')}`
               : game.phase === 'offseason'
                 ? 'Conservez vos athlètes, signez un sponsor et renforcez l’équipe.'
                 : 'Signez votre sponsor, ajustez l’effectif et lancez la saison.'}
           </span>
           <div className="stat-card-foot">
-            {game.phase === 'preseason' ? `${team.budget >= 0 ? 'Trésorerie positive' : 'Trésorerie négative'}` : `Dernier week-end joué : ${Math.min(currentEventNumber, seasonLen)}/${seasonLen}`}
+            {game.phase === 'preseason' ? `${team.budget >= 0 ? 'Trésorerie positive' : 'Trésorerie négative'}` : `Dernière étape jouée : ${Math.min(currentEventNumber, seasonLen)}/${seasonLen}`}
           </div>
         </div>
       </div>
@@ -101,23 +101,43 @@ export default function Dashboard({ ctx }: { ctx: any }) {
               <div className="panel-head">
                 <div>
                   <h3>
-                    <span className="panel-eyebrow">Week-end {currentEvent.index + 1}/{seasonLen}</span>
-                    {currentEvent.hostFlag} {currentEvent.name} — {currentEvent.kindName}
+                    <span className="panel-eyebrow">Étape {currentEvent.index + 1}/{seasonLen} · {currentEvent.categoryName || 'Étape'} · points ×{currentEvent.pointsMultiplier || 1}</span>
+                    {currentEvent.hostFlag} {currentEvent.name} — {currentEvent.kindName} {currentEvent.dateLabel ? `· ${currentEvent.dateLabel}` : ''}
                   </h3>
                   <p className="muted small">
-                    Composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent, aspiration et contrôle d’effort) ou simulez-la.
-                    Quand vous êtes prêt, avancez le week-end : les courses restantes sont simulées automatiquement.
+                    Inscrivez vos athlètes à l’étape, composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent, aspiration et contrôle d’effort) ou simulez-la.
+                    Quand vous êtes prêt, avancez l’étape : les courses restantes sont simulées automatiquement.
                   </p>
                 </div>
-                {isOwner && (
-                  <button className="btn btn-primary btn-lg" onClick={() => advance('simulateEvent')} disabled={!!busy}>
-                    {busy === 'simulateEvent' ? 'Simulation en cours…' : '⏭️ Simuler le week-end'}
-                  </button>
-                )}
+                <div className="row gap wrap">
+                  {currentEvent.registration && !currentEvent.registration.locked && (
+                    <button className="btn btn-secondary" onClick={() => ctx.openRegistration(currentEvent)}>
+                      📝 {currentEvent.registration.registered ? `Inscription (${currentEvent.registration.athleteIds.length})` : 'Inscrire l’équipe'}
+                    </button>
+                  )}
+                  {isOwner && (
+                    <button className="btn btn-primary btn-lg" onClick={() => advance('simulateEvent')} disabled={!!busy}>
+                      {busy === 'simulateEvent' ? 'Simulation en cours…' : '⏭️ Simuler l’étape'}
+                    </button>
+                  )}
+                </div>
               </div>
+              {currentEvent.registration && !currentEvent.registration.registered && (
+                <div className="alert alert-warn">
+                  ⚠️ Votre équipe n’est pas inscrite à cette étape : vos athlètes ne participeront à aucune course.
+                  {!currentEvent.registration.locked && <> <button className="btn btn-sm btn-secondary" onClick={() => ctx.openRegistration(currentEvent)}>📝 Inscrire mes athlètes</button></>}
+                </div>
+              )}
+              {currentEvent.registration?.registered && (
+                <div className="cal-reg-line muted small">
+                  👥 Athlètes inscrits à l’étape ({currentEvent.registration.athleteIds.length}/{currentEvent.registration.maxAthletes}) :{' '}
+                  {currentEvent.registration.athleteIds.map((id: string) => seniors.find((a: any) => a.id === id)?.name).filter(Boolean).join(', ') || '—'}
+                  {!currentEvent.registration.locked && <> · <button className="link-btn" onClick={() => ctx.openRegistration(currentEvent)}>modifier l’inscription</button></>}
+                </div>
+              )}
               {!isOwner && (
                 <div className="alert alert-info">
-                  ⏳ Le créateur de la partie lance l’avancement du week-end. Vous pouvez déjà courir vos courses en direct ou les simuler.
+                  ⏳ Le créateur de la partie lance l’avancement de l’étape. Vous pouvez déjà courir vos courses en direct ou les simuler.
                 </div>
               )}
               <div className="race-cards">
@@ -135,6 +155,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                         <StatusBadge status={race.status} />
                       </div>
                       <div className="race-card-info">
+                        {race.raceDate && <span>📅 {race.dateLabel}</span>}
                         <span>🏔️ {race.courseInfo.kindName}</span>
                         <span>💨 {race.courseInfo.wind.label} {race.courseInfo.wind.speed} m/s</span>
                         <span>🌡️ {race.courseInfo.temp} °C</span>
@@ -150,6 +171,10 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                             )}
                           </div>
                         ) : null
+                      ) : race.type === 'mass' ? (
+                        <div className="race-card-lineup ok">
+                          🔥 Mass Start : les 30 meilleurs skieurs de l’étape sont qualifiés automatiquement{currentEvent.registration && !currentEvent.registration.registered ? ' (votre équipe doit être inscrite à l’étape)' : ''}.
+                        </div>
                       ) : (
                         <div className={`race-card-lineup ${lineup.length ? 'ok' : 'warn'}`}>
                           {lineup.length ? (
@@ -172,7 +197,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                 })}
               </div>
               {currentEvent.done && (
-                <div className="alert alert-ok">✅ Toutes les courses de ce week-end sont terminées. {isOwner ? 'Avancez le week-end pour passer au suivant.' : 'En attente du créateur pour passer au week-end suivant.'}</div>
+                <div className="alert alert-ok">✅ Toutes les courses de cette étape sont terminées. {isOwner ? 'Avancez l’étape pour passer à la suivante.' : 'En attente du créateur pour passer à l’étape suivante.'}</div>
               )}
             </>
           )}
@@ -184,7 +209,8 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   <h3><span className="panel-eyebrow">Pré-saison · Saison 1</span>Préparez votre club avant le coup d’envoi</h3>
                   <p className="muted small">
                     Signez un sponsor, recrutez ou vendez des athlètes, construisez l’academy et améliorez vos infrastructures.
-                    Le premier week-end se déroulera à {events[0]?.hostFlag} {events[0]?.name} ({events[0]?.kindName}).
+                    La saison compte 30 étapes sur 15 semaines. La première se déroulera à {events[0]?.hostFlag} {events[0]?.name} ({events[0]?.kindName}, {events[0]?.categoryName || 'catégorie'}).
+                    Vous pourrez inscrire vos athlètes dès l’ouverture.
                   </p>
                 </div>
                 {isOwner && (
@@ -213,7 +239,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   <span>🧭</span>
                   <div>
                     <strong>Calendrier</strong>
-                    <div className="small muted">{seasonLen} week-ends, {seasonLen * 2} courses par ligue : {currentEvent?.races?.map((r: any) => RACE_NAMES[r.type]).join(' + ') || 'Sprint + Relais'} en ouverture, puis poursuites, individuels et mass starts.</div>
+                    <div className="small muted">{seasonLen} étapes sur 15 semaines en 3 catégories (×3, ×2, ×1 points) : 4 courses individuelles + relais en cat. 1, 3 courses + relais en cat. 2, 2 courses sans relais en cat. 3. Le Mass Start clôture les courses individuelles avec les 30 meilleurs de l’étape.</div>
                   </div>
                 </div>
               </div>
@@ -297,7 +323,9 @@ export default function Dashboard({ ctx }: { ctx: any }) {
             <h4>💡 Le saviez-vous ?</h4>
             <ul>
               <li>Chaque athlète a un <strong>âge d’or</strong> et un <strong>âge de déclin</strong> cachés : au-delà, il ne progresse plus et régresse.</li>
-              <li>Un coureur aligné sur sa <strong>course préférée</strong> gagne +2 dans toutes ses caractéristiques pures et +5 de confiance.</li>
+              <li>Un coureur aligné sur son <strong>format préféré</strong> gagne +2 dans toutes ses caractéristiques pures et +5 de confiance. Sur son <strong>site préféré</strong> (lieu de course), il gagne +2 dans la caractéristique du terrain, +3 de confiance et du moral après la course.</li>
+              <li>Le <strong>moral</strong> dépend de la personnalité, des résultats, des sites préférés et du temps de jeu par rapport au <strong>statut</strong> de l’athlète (meneur, cadre, rotation, espoir).</li>
+              <li>Chaque athlète a un <strong>plan d’entraînement individuel</strong> (onglet Entraînement) : intensité et axe de travail pilotent sa progression et sa récupération, en plus des infrastructures du club.</li>
               <li>Maximum <strong>2 coureurs étrangers</strong> par club, dans tous les pays.</li>
               <li>En course en direct, sélectionnez n’importe quel athlète pour voir sa fiche et le suivre en caméra rapprochée. Pour vos athlètes : un <strong>curseur d’effort</strong> en sprint/individuel, et deux curseurs <strong>min/max</strong> en poursuite, mass start et relais pour rester dans les skis du skieur devant.</li>
               <li>Rester dans l’aspiration d’un skieur devant (moins de 25 m) réduit la dépense d’énergie et protège du vent de face ; l’effet dépend de la caractéristique <strong>aspiration</strong>.</li>

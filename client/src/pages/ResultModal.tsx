@@ -11,7 +11,8 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
     <Modal title={`${RACE_ICONS[race.type]} ${race.typeName} – ${race.eventName}`} onClose={onClose} wide>
       <div className="result-info">
         <span className="muted small">
-          {race.courseInfo.kindName} · {race.courseInfo.wind.label} {race.courseInfo.wind.speed} m/s · {race.courseInfo.temp} °C · {race.courseInfo.snow} · points ×{race.weight}
+          {race.dateLabel ? `📅 ${race.dateLabel} · ` : ''}📍 {race.venue || race.eventName}
+          {race.categoryName ? ` · ${race.categoryName}` : ''} · {race.courseInfo.kindName} · {race.courseInfo.wind.label} {race.courseInfo.wind.speed} m/s · {race.courseInfo.temp} °C · {race.courseInfo.snow} · points ×{race.weight}
         </span>
       </div>
 

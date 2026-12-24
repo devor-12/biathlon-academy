@@ -31,19 +31,6 @@ export default function Facilities({ ctx }: { ctx: any }) {
     }
   }
 
-  async function setIntensity(level: number) {
-    setBusy('intensity');
-    try {
-      await api(`/games/${gameId}/intensity`, { method: 'POST', body: { level } });
-      notify(`Intensité d’entraînement réglée sur « ${['Légère', 'Normale', 'Intense'][level]} ».`);
-      await ctx.refresh();
-    } catch (e: any) {
-      notify(e.message, 'error');
-    } finally {
-      setBusy('');
-    }
-  }
-
   async function recruit() {
     if (team.budget < academy.recruitCost) {
       notify(`Budget insuffisant : il faut ${euro(academy.recruitCost)}.`, 'error');
@@ -75,39 +62,17 @@ export default function Facilities({ ctx }: { ctx: any }) {
     }
   }
 
-  const intensityDesc = [
-    'Entraînement léger : progression plus lente, fatigue réduite et forme qui monte.',
-    'Entraînement normal : équilibre entre progression et fatigue.',
-    'Entraînement intense : progression accélérée, mais fatigue nettement plus élevée.',
-  ];
-
   return (
     <div className="facilities-page">
       <div className="page-head">
         <div>
           <h2>Infrastructures & Academy</h2>
-          <p className="muted">Investissez votre budget pour développer vos athlètes sur la durée. Chaque niveau améliore l’effet de l’infrastructure.</p>
+          <p className="muted">Investissez votre budget pour développer votre club sur la durée. Les plans d’entraînement individuels se règlent dans l’onglet <strong>Entraînement</strong> ; ici, chaque niveau améliore l’effet de l’infrastructure sur la progression et la récupération.</p>
         </div>
         <div className="market-summary">
           <div><span>Budget disponible</span><strong className={team.budget < 0 ? 'neg' : ''}>{euro(team.budget)}</strong></div>
         </div>
       </div>
-
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h3>💪 Intensité d’entraînement de la semaine</h3>
-            <p className="muted small">Appliquée à tous vos athlètes à chaque fin de week-end. {intensityDesc[team.intensity] || intensityDesc[1]}</p>
-          </div>
-        </div>
-        <div className="seg">
-          {[0, 1, 2].map((lv) => (
-            <button key={lv} className={`seg-btn ${team.intensity === lv ? 'active' : ''}`} disabled={busy === 'intensity'} onClick={() => setIntensity(lv)}>
-              {['🌿 Léger', '⚖️ Normal', '🔥 Intense'][lv]}
-            </button>
-          ))}
-        </div>
-      </section>
 
       <div className="facility-grid">
         {Object.entries(meta.facilities).map(([key, def]: any) => {

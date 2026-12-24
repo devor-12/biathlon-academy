@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from './db.js';
 import {
   RACE_TYPES, DIVISION_RULES, SALARY_MONTHS_EVENTS, COUNTRY_BY_CODE, MAX_FOREIGN, RETENTION_RATE, FACILITIES,
-  PURE_ATTRS, TRAITS,
+  PURE_ATTRS, TRAITS, CATEGORIES,
 } from './engine/data.js';
-import { createRng, clamp, round1, hashStr } from './engine/rng.js';
+import { createRng, clamp, round1, round2, hashStr } from './engine/rng.js';
 import {
-  athleteFromRow, saveAthleteState, teamFromRow, addNews, getGame, worldOf, endSeason, autoSelectAthletes, humanTeamIds, autoSignBestSponsor,
+  athleteFromRow, saveAthleteState, teamFromRow, addNews, getGame, worldOf, endSeason, autoSelectAthletes,
+  humanTeamIds, autoSignBestSponsor, ensureStageRegistrations, getStageRegistration, aiTrainingPlan,
 } from './engine/world.js';
 import { RaceSim, racePoints, racePrize, formatTime } from './engine/race.js';
-import { applyRaceOutcome, raceScore, developWeekly, ratingOf, hasTrait, fullName } from './engine/athletes.js';
+import {
+  applyRaceOutcome, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate,
+} from './engine/athletes.js';
 
 const TICK_MS = 200;
 const SIM_DT = 5; // 25x temps réel
@@ -24,40 +27,158 @@ export function tacticBias(tactic) {
   return 0;
 }
 
+function parseLineupIds(lineup) {
+  if (!lineup) return [];
+  try {
+    const ids = JSON.parse(lineup.athlete_ids || '[]');
+    return Array.isArray(ids) ? ids : [];
+  } catch {
+    return [];
+  }
+}
+
+function stageTop30(gameId, season, eventIndex, country, division, beforeRaceIndex) {
+  const prior = all(
+    `SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?
+       AND status='finished' AND type!='relay' AND race_index < ? ORDER BY race_index`,
+    gameId, season, eventIndex, country, division, beforeRaceIndex,
+  );
+  const agg = new Map();
+  for (const pr of prior) {
+    if (!pr.results) continue;
+    let stored;
+    try { stored = JSON.parse(pr.results); } catch { continue; }
+    for (const r of stored.results || []) {
+      if (!r.athleteId) continue;
+      const cur = agg.get(r.athleteId) || { athleteId: r.athleteId, points: 0, bestRank: 999, races: 0 };
+      cur.points += r.points || 0;
+      cur.bestRank = Math.min(cur.bestRank, r.rank || 999);
+      cur.races += 1;
+      agg.set(r.athleteId, cur);
+    }
+  }
+  const ranked = [...agg.values()].sort((a, b) => b.points - a.points || a.bestRank - b.bestRank || b.races - a.races);
+  return new Set(ranked.slice(0, 30).map((r) => r.athleteId));
+}
+
+// Vérifie les prérequis sportifs d'une course (poursuite après sprint, mass start après les courses individuelles).
+export function assertRacePrerequisites(race) {
+  if (race.type === 'pursuit') {
+    const sprint = get(
+      `SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?
+         AND type='sprint' ORDER BY race_index LIMIT 1`,
+      race.game_id, race.season, race.event_index, race.country, race.division,
+    );
+    if (!sprint || sprint.status !== 'finished') {
+      throw new Error('La poursuite ne peut se courir qu’après le sprint de l’étape.');
+    }
+  }
+  if (race.type === 'mass') {
+    const prior = all(
+      `SELECT id, status FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?
+         AND type!='relay' AND race_index < ?`,
+      race.game_id, race.season, race.event_index, race.country, race.division, race.race_index,
+    );
+    if (!prior.length) throw new Error('Le mass start se dispute après les courses individuelles de l’étape.');
+    if (prior.some((r) => r.status !== 'finished')) {
+      throw new Error('Le mass start se dispute après toutes les courses individuelles précédentes de l’étape.');
+    }
+  }
+  return true;
+}
+
 export function buildEntrants(race, course) {
   const game = getGame(race.game_id);
+  const calendar = worldOf(game).calendar || [];
+  const event = calendar[race.event_index] || null;
+  const venue = race.venue || event?.venue || event?.name || null;
+  ensureStageRegistrations(race.game_id, race.season, race.event_index);
   const teams = all(`SELECT * FROM teams WHERE game_id=? AND country=? AND division=?`, race.game_id, race.country, race.division).map(teamFromRow);
   const rules = DIVISION_RULES[race.division];
-  const required = race.type === 'relay' ? 4 : rules.starters;
+  const maxForRace = race.type === 'relay' ? 4 : rules.starters;
   const lineupRows = all(`SELECT * FROM lineups WHERE race_id=?`, race.id);
   const lineupByTeam = new Map(lineupRows.map((l) => [l.team_id, l]));
+
+  // Poursuite : temps du sprint de la même étape et mêmes athlètes partants.
+  let sprintTimes = null;
+  if (race.type === 'pursuit') {
+    const sprint = get(
+      `SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?
+         AND type='sprint' AND status='finished' ORDER BY race_index LIMIT 1`,
+      race.game_id, race.season, race.event_index, race.country, race.division,
+    );
+    if (!sprint || !sprint.results) throw new Error('La poursuite ne peut se courir qu’après le sprint de l’étape.');
+    const stored = JSON.parse(sprint.results);
+    sprintTimes = new Map();
+    for (const r of stored.results || []) {
+      if (r.athleteId && Number.isFinite(Number(r.time))) sprintTimes.set(r.athleteId, Number(r.time));
+    }
+    if (!sprintTimes.size) throw new Error('Résultats du sprint indisponibles pour la poursuite.');
+  }
+  const sprintMin = sprintTimes ? Math.min(...sprintTimes.values()) : 0;
+
+  // Mass start : uniquement les 30 meilleurs skieurs du classement de l'étape (courses individuelles précédentes).
+  let massTop = null;
+  if (race.type === 'mass') {
+    massTop = stageTop30(race.game_id, race.season, race.event_index, race.country, race.division, race.race_index);
+  }
+
   const entrants = [];
   let bib = 1;
   for (const team of teams) {
+    const regIds = getStageRegistration(race.game_id, race.season, race.event_index, team.id);
+    if (!regIds || !regIds.length) continue;
     const athletes = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, race.game_id, team.id).map(athleteFromRow);
     if (!athletes.length) continue;
+    const byId = new Map(athletes.map((a) => [a.id, a]));
+    let pool = regIds.map((id) => byId.get(id)).filter(Boolean);
+    if (!pool.length) continue;
+
     const lineup = lineupByTeam.get(team.id);
+    const tactic = lineup?.tactic || 'balanced';
     let selected = [];
-    let tactic = 'balanced';
-    if (lineup) {
-      tactic = lineup.tactic || 'balanced';
-      const ids = JSON.parse(lineup.athlete_ids || '[]');
-      selected = ids.map((id) => athletes.find((a) => a.id === id)).filter(Boolean).slice(0, required);
+
+    if (race.type === 'pursuit') {
+      pool = pool.filter((a) => sprintTimes.has(a.id));
+      if (!pool.length) continue;
     }
-    if (selected.length < required) {
-      const extra = autoSelectAthletes(athletes, race, required, course).filter((a) => !selected.some((s) => s.id === a.id));
-      selected = [...selected, ...extra].slice(0, required);
+    if (race.type === 'mass') {
+      if (!massTop || !massTop.size) throw new Error('Classement de l’étape indisponible pour le mass start.');
+      pool = pool.filter((a) => massTop.has(a.id));
+      if (!pool.length) continue;
+      selected = pool.slice();
+    } else {
+      const lineupIds = parseLineupIds(lineup);
+      if (lineupIds.length) {
+        const poolIds = new Set(pool.map((a) => a.id));
+        selected = lineupIds.filter((id) => poolIds.has(id)).map((id) => pool.find((a) => a.id === id)).filter(Boolean).slice(0, maxForRace);
+      }
+      if (!selected.length) {
+        selected = autoSelectAthletes(pool, race, maxForRace, course, { venue });
+      }
+      if (race.type === 'relay' && selected.length < 4) {
+        const rest = pool.filter((a) => !selected.some((s) => s.id === a.id));
+        selected = [...selected, ...autoSelectAthletes(rest, race, 4 - selected.length, course, { venue })].slice(0, 4);
+      }
+      if (race.type === 'relay' && selected.length < 4) continue;
+      if (!selected.length) continue;
     }
+
+    let startAt = (a) => {
+      if (race.type !== 'pursuit' || !sprintTimes?.has(a.id)) return 0;
+      return Math.max(0, round1(sprintTimes.get(a.id) - sprintMin));
+    };
     const pushEntrant = (a, leg) => {
       entrants.push({
         key: `${a.id}:${leg}`, athleteId: a.id, teamId: team.id, teamName: team.name, bib: bib++, name: fullName(a), country: a.country,
         leg, age: a.age, attrs: a.attrs, potentials: a.potentials, hidden: a.hidden, character: a.character, form: a.form,
-        fatigue: a.fatigue, confShort: a.confShort, confLong: a.confLong, teamConf: a.teamConf, value: a.value, salary: a.salary,
+        fatigue: a.fatigue, confShort: a.confShort, confLong: a.confLong, teamConf: a.teamConf, morale: a.morale ?? a.teamConf,
+        value: a.value, salary: a.salary,
         seasonPoints: a.seasonPoints, careerPoints: a.careerPoints, seasonRaces: a.seasonRaces, careerRaces: a.careerRaces,
-        retained: a.retained, autoBias: tacticBias(tactic), startAt: 0,
+        retained: a.retained, autoBias: tacticBias(tactic), startAt: startAt(a),
       });
     };
-    if (race.type === 'relay') selected.forEach((a, leg) => pushEntrant(a, leg));
+    if (race.type === 'relay') selected.slice(0, 4).forEach((a, leg) => pushEntrant(a, leg));
     else selected.forEach((a) => pushEntrant(a, 0));
   }
   return entrants;
@@ -83,7 +204,7 @@ export function finalizeRace(raceId, sim) {
     if (res.type === 'relay') {
       for (const t of res.teams) {
         const points = racePoints(t.rank, weight);
-        const prize = racePrize('relay', t.rank);
+        const prize = racePrize('relay', t.rank, weight);
         teamAgg.set(t.teamId, { points, prize, rank: t.rank, wins: t.rank === 1 ? 1 : 0, podium: t.rank <= 3 ? 1 : 0 });
         finalResults.push({
           rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, misses: t.misses, points, prize,
@@ -93,7 +214,7 @@ export function finalizeRace(raceId, sim) {
     } else {
       for (const r of res.individuals) {
         const points = racePoints(r.rank, weight);
-        const prize = racePrize(race.type, r.rank);
+        const prize = racePrize(race.type, r.rank, weight);
         const agg = teamAgg.get(r.teamId) || { points: 0, prize: 0, rank: 999, wins: 0, podium: 0 };
         agg.points += points;
         agg.prize += prize;
@@ -148,16 +269,20 @@ export function finalizeRace(raceId, sim) {
     const teamExpected = new Map();
     let expectedIndividuals = new Map();
     const course = courseOf(race);
+    const calendar = worldOf(game).calendar || [];
+    const event = calendar[race.event_index] || null;
+    const venue = race.venue || event?.venue || event?.name || null;
+    const category = race.category || event?.category || 3;
     if (res.type === 'relay') {
       const strengths = [];
       for (const tm of finalResults) {
-        const scores = tm.members.map((m) => raceScore(participants.get(m.athleteId), 'relay', course.kind, { ignoreState: true }));
+        const scores = tm.members.map((m) => raceScore(participants.get(m.athleteId), 'relay', course.kind, { ignoreState: true, venue }));
         strengths.push({ teamId: tm.teamId, avg: scores.reduce((s, x) => s + x, 0) / Math.max(1, scores.length) });
       }
       strengths.sort((a, b) => b.avg - a.avg);
       strengths.forEach((s, i) => teamExpected.set(s.teamId, i + 1));
     } else {
-      const strengths = finalResults.map((r) => ({ id: r.athleteId, score: raceScore(participants.get(r.athleteId), race.type, course.kind, { ignoreState: true }) }));
+      const strengths = finalResults.map((r) => ({ id: r.athleteId, score: raceScore(participants.get(r.athleteId), race.type, course.kind, { ignoreState: true, venue }) }));
       strengths.sort((a, b) => b.score - a.score);
       strengths.forEach((s, i) => expectedIndividuals.set(s.id, i + 1));
     }
@@ -165,17 +290,18 @@ export function finalizeRace(raceId, sim) {
     const fatigueCost = FATIGUE_COST[race.type] || 10;
 
     // Développement des athlètes
+    const touched = new Map();
     if (res.type === 'relay') {
       for (const tm of finalResults) {
         for (const m of tm.members) {
           const a = participants.get(m.athleteId);
           if (!a) continue;
           applyRaceOutcome(a, {
-            rank: tm.rank, fieldSize, expectedRank: teamExpected.get(tm.teamId) || fieldSize, points: Math.round(tm.points * 0.5 * 10) / 10,
-            fatigueCost, raced: true,
+            rank: tm.rank, fieldSize, expectedRank: teamExpected.get(tm.teamId) || fieldSize,
+            points: Math.round(tm.points * 0.5 * 10) / 10, fatigueCost, raced: true, venue, category,
           });
           a.teamId = tm.teamId;
-          saveAthleteState(a);
+          touched.set(a.id, { a, teamId: tm.teamId });
         }
       }
     } else {
@@ -183,17 +309,40 @@ export function finalizeRace(raceId, sim) {
         const a = participants.get(r.athleteId);
         if (!a) continue;
         applyRaceOutcome(a, {
-          rank: r.rank, fieldSize, expectedRank: expectedIndividuals.get(r.athleteId) || fieldSize, points: r.points, fatigueCost, raced: true,
+          rank: r.rank, fieldSize, expectedRank: expectedIndividuals.get(r.athleteId) || fieldSize,
+          points: r.points, fatigueCost, raced: true, venue, category,
         });
         a.teamId = r.teamId;
-        saveAthleteState(a);
+        touched.set(a.id, { a, teamId: r.teamId });
       }
     }
+    // Mentalité de groupe après la course : leader / jovial influencent leurs coéquipiers présents.
+    const groups = new Map();
+    for (const { a, teamId } of touched.values()) {
+      if (!groups.has(teamId)) groups.set(teamId, []);
+      groups.get(teamId).push(a);
+    }
+    for (const arr of groups.values()) {
+      const hasLeader = arr.some((a) => hasTrait(a, 'leader'));
+      const hasJovial = arr.some((a) => hasTrait(a, 'jovial'));
+      if (!hasLeader && !hasJovial) continue;
+      for (const a of arr) {
+        let mood = 0;
+        let conf = 0;
+        if (hasLeader && !hasTrait(a, 'leader')) { mood += 1.2; conf += 1.5; }
+        if (hasJovial && !hasTrait(a, 'jovial')) { mood += 0.6; conf += 0.4; }
+        if (mood) {
+          a.morale = clamp(round1((a.morale ?? a.teamConf ?? 50) + mood), 5, 100);
+          a.teamConf = a.morale;
+        }
+        if (conf) a.confShort = clamp(round1(a.confShort + conf), 5, 100);
+      }
+    }
+    for (const { a } of touched.values()) saveAthleteState(a);
 
     // News pour les équipes humaines
     const humans = humanTeamIds(race.game_id);
-    const calendar = worldOf(game).calendar;
-    const eventName = calendar[race.event_index]?.name || `Étape ${race.event_index + 1}`;
+    const eventName = event?.name || `Étape ${race.event_index + 1}`;
     const raceName = RACE_TYPES[race.type].name;
     const myTeamRows = all(`SELECT team_id FROM members WHERE game_id=? AND team_id IS NOT NULL`, race.game_id).map((r) => r.team_id);
     for (const teamId of myTeamRows) {
@@ -232,7 +381,7 @@ export function finalizeRace(raceId, sim) {
     }
 
     const stored = {
-      type: race.type, eventIndex: race.event_index, raceIndex: race.race_index, results: finalResults, finishedAt: Date.now(),
+      type: race.type, eventIndex: race.event_index, raceIndex: race.race_index, category, venue, results: finalResults, finishedAt: Date.now(),
     };
     run(`UPDATE races SET status='finished', results=? WHERE id=?`, JSON.stringify(stored), raceId);
     return stored;
@@ -282,6 +431,7 @@ function metaOf(sim, viewerTeamId = null) {
       traitLabels: (r.character || []).map((t) => ({ key: t, ...(TRAITS[t] || {}) })),
       form: round1(r.form ?? 50), fatigue: round1(r.fatigue ?? 0),
       confShort: round1(r.confShort ?? 50), confLong: round1(r.confLong ?? 50), teamConf: round1(r.teamConf ?? 50),
+      morale: round1(r.morale ?? r.teamConf ?? 50),
       value: r.value, salary: r.salary,
       seasonPoints: round1(r.seasonPoints || 0), seasonRaces: r.seasonRaces || 0,
       careerRaces: r.careerRaces || 0, careerPoints: round1(r.careerPoints || 0),
@@ -300,9 +450,13 @@ function metaOf(sim, viewerTeamId = null) {
 
 function makeSim(race) {
   const course = courseOf(race);
-  const entrants = buildEntrants(race, course);
+  const game = getGame(race.game_id);
+  const event = (worldOf(game).calendar || [])[race.event_index] || null;
+  const venue = race.venue || event?.venue || event?.name || null;
+  const raceInfo = { ...race, venue };
+  const entrants = buildEntrants(raceInfo, course);
   const rng = createRng(hashStr(`${race.id}:${race.type}:${race.weight}`));
-  const sim = new RaceSim({ race, course, entrants, rng });
+  const sim = new RaceSim({ race: raceInfo, course, entrants, rng });
   return { sim, course, entrants };
 }
 
@@ -311,6 +465,7 @@ export function simulateRaceInstant(raceId) {
   if (!race) throw new Error('Course introuvable.');
   if (race.status === 'finished') return JSON.parse(race.results);
   if (live.has(raceId)) throw new Error('Cette course est en direct, impossible de la simuler.');
+  assertRacePrerequisites(race);
   const { sim } = makeSim(race);
   sim.runToEnd(SIM_DT, 4500);
   const result = finalizeRace(raceId, sim);
@@ -326,6 +481,7 @@ export function startRace({ raceId, mode }) {
   if (live.has(raceId)) {
     return { live: true, alreadyLive: true };
   }
+  assertRacePrerequisites(race);
   const { sim, entrants, course } = makeSim(race);
   if (mode !== 'live') {
     sim.runToEnd(SIM_DT, 4500);
@@ -416,10 +572,15 @@ export function simulateEvent(gameId) {
   const calendar = worldOf(game).calendar;
   const event = calendar[eventIndex];
   const season = game.season;
+  ensureStageRegistrations(gameId, season, eventIndex);
 
   let simulated = 0;
-  // 1) Simuler toutes les courses non terminées du week-end (toutes ligues)
-  const pending = all(`SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND status!='finished' ORDER BY country, division, race_index`, gameId, season, eventIndex);
+  // 1) Simuler toutes les courses non terminées de l'étape (toutes ligues), dans l'ordre du programme.
+  const pending = all(
+    `SELECT * FROM races WHERE game_id=? AND season=? AND event_index=? AND status!='finished'
+     ORDER BY race_index, country, division`,
+    gameId, season, eventIndex,
+  );
   for (const race of pending) {
     const { sim } = makeSim(race);
     sim.runToEnd(SIM_DT, 4500);
@@ -427,56 +588,90 @@ export function simulateEvent(gameId) {
     simulated++;
   }
 
-  // 2) Développement hebdomadaire + confiance
-  const rng = createRng(game.seed + season * 1009 + eventIndex * 37 + 5);
-  tx(() => {
-    const racedRows = all(
-      `SELECT DISTINCT a.id, a.team_id FROM athletes a WHERE a.game_id=? AND a.team_id IS NOT NULL`,
-      gameId,
-    );
-    // Athlètes ayant couru ce week-end : présents dans les résultats des courses de l'événement
-    const racedIds = new Set();
-    const races = all(`SELECT results, type FROM races WHERE game_id=? AND season=? AND event_index=? AND status='finished'`, gameId, season, eventIndex);
-    for (const rc of races) {
-      if (!rc.results) continue;
-      const rj = JSON.parse(rc.results);
-      if (rc.type === 'relay') {
-        for (const tm of rj.results) for (const m of tm.members) racedIds.add(m.athleteId);
-      } else {
-        for (const r of rj.results) racedIds.add(r.athleteId);
-      }
-    }
-    const teams = new Map(all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow).map((t) => [t.id, t]));
-    const athleteRows = all(`SELECT * FROM athletes WHERE game_id=? AND retired=0`, gameId);
-    for (const row of athleteRows) {
-      const a = athleteFromRow(row);
-      const team = a.teamId ? teams.get(a.teamId) : null;
-      const raced = racedIds.has(a.id);
-      if (team) {
-        if (!raced && !a.academy) {
-          const drop = hasTrait(a, 'ambitious') ? 4 : 1.5;
-          a.teamConf = clamp(round1(a.teamConf - drop), 5, 100);
+  // 2) Développement hebdomadaire uniquement à la dernière étape de la semaine (2 étapes par semaine).
+  const nextEvent = calendar[eventIndex + 1];
+  const isLastOfWeek = !nextEvent || nextEvent.week !== event?.week;
+  let weeklyDeveloped = false;
+  if (isLastOfWeek) {
+    const rng = createRng(game.seed + season * 1009 + eventIndex * 37 + 5);
+    tx(() => {
+      const weekEvents = calendar.filter((e) => e.week === event.week && e.index <= eventIndex).map((e) => e.index);
+      const placeholders = weekEvents.map(() => '?').join(',');
+      const racedIds = new Set();
+      const races = all(
+        `SELECT results, type FROM races WHERE game_id=? AND season=? AND event_index IN (${placeholders}) AND status='finished'`,
+        gameId, season, ...weekEvents,
+      );
+      for (const rc of races) {
+        if (!rc.results) continue;
+        let rj;
+        try { rj = JSON.parse(rc.results); } catch { continue; }
+        if (rc.type === 'relay') {
+          for (const tm of rj.results || []) for (const m of tm.members || []) if (m.athleteId) racedIds.add(m.athleteId);
+        } else {
+          for (const r of rj.results || []) if (r.athleteId) racedIds.add(r.athleteId);
         }
-        developWeekly(a, { rng, intensity: team.intensity, infra: team.infra, raced });
-      } else {
-        developWeekly(a, { rng, intensity: 0, infra: {}, raced: false });
       }
-      saveAthleteState(a);
-    }
-  });
+      const teams = new Map(all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow).map((t) => [t.id, t]));
+      const humans = humanTeamIds(gameId);
+      const allAth = all(`SELECT * FROM athletes WHERE game_id=? AND retired=0`, gameId).map(athleteFromRow);
+      const byTeam = new Map();
+      for (const a of allAth) {
+        if (!a.teamId) continue;
+        if (!byTeam.has(a.teamId)) byTeam.set(a.teamId, []);
+        byTeam.get(a.teamId).push(a);
+      }
+      const statusMaps = new Map();
+      for (const [tid, arr] of byTeam) statusMaps.set(tid, teamStatuses(arr));
+      const teamRacesSoFar = calendar
+        .filter((e) => e.index <= eventIndex)
+        .reduce((sum, e) => sum + (e.program?.length || 1), 0);
 
-  // 3) Salaires mensuels
+      for (const a of allAth) {
+        const team = a.teamId ? teams.get(a.teamId) : null;
+        const raced = racedIds.has(a.id);
+        if (team) {
+          if (!humans.has(team.id) && !a.academy) {
+            a.training = aiTrainingPlan(a, rng);
+          }
+          if (!a.academy) {
+            weeklyMoraleUpdate(a, {
+              raced,
+              status: statusMaps.get(team.id)?.get(a.id) || null,
+              teamMaxRaces: teamRacesSoFar,
+              offseason: false,
+            });
+          } else {
+            weeklyMoraleUpdate(a, { raced: false, status: null, teamMaxRaces: 0, offseason: false });
+          }
+          developWeekly(a, { rng, plan: a.training, infra: team.infra, raced });
+        } else {
+          weeklyMoraleUpdate(a, { raced: false, status: null, teamMaxRaces: 0, offseason: false });
+          developWeekly(a, { rng, plan: a.training, infra: {}, raced: false });
+        }
+        saveAthleteState(a);
+      }
+    });
+    weeklyDeveloped = true;
+  }
+
+  // 3) Salaires mensuels (après les étapes 10, 20 et 30)
   if (SALARY_MONTHS_EVENTS.includes(eventIndex)) {
     paySalaries(gameId, `Mois ${SALARY_MONTHS_EVENTS.indexOf(eventIndex) + 1}`);
   }
 
   // 4) Avancer / clôturer la saison
-  if (eventIndex + 1 >= calendar.length) {
+  const seasonEnded = eventIndex + 1 >= calendar.length;
+  if (seasonEnded) {
     endSeason(gameId);
   } else {
     run(`UPDATE games SET current_event=? WHERE id=?`, eventIndex + 1, gameId);
+    ensureStageRegistrations(gameId, season, eventIndex + 1);
   }
-  return { eventIndex, eventName: event?.name, simulated, seasonEnded: eventIndex + 1 >= calendar.length };
+  return {
+    eventIndex, eventName: event?.name, simulated, seasonEnded, weeklyDeveloped,
+    week: event?.week != null ? event.week + 1 : null,
+  };
 }
 
 export function paySalaries(gameId, label = 'Mensuel') {

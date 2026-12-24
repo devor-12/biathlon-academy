@@ -39,7 +39,7 @@ export default function History({ ctx }: { ctx: any }) {
           <div className="panel-head">
             <div>
               <h3><span className="panel-eyebrow">Saison {h.season}</span>Champions nationaux</h3>
-              <p className="muted small">Dernier week-end : {h.lastEvent}</p>
+              <p className="muted small">Dernière étape : {h.lastEvent}</p>
             </div>
           </div>
           <div className="champions-grid">

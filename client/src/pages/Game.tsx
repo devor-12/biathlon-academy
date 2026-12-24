@@ -9,6 +9,8 @@ import CalendarTab from './Calendar';
 import Standings from './Standings';
 import Market from './Market';
 import Facilities from './Facilities';
+import Training from './Training';
+import RegistrationModal from './RegistrationModal';
 import Contracts from './Contracts';
 import History from './History';
 import LiveRace from './LiveRace';
@@ -24,6 +26,7 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
   const [liveRaceId, setLiveRaceId] = useState<string | null>(null);
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
   const [lineupRace, setLineupRace] = useState<any>(null);
+  const [registrationEvent, setRegistrationEvent] = useState<any>(null);
   const [resultRace, setResultRace] = useState<any>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'error'; id: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -129,8 +132,8 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
         const sum = res.summary;
         notify(
           sum.seasonEnded
-            ? `Week-end ${sum.eventIndex + 1} (${sum.eventName}) simulé : ${sum.simulated} courses. La saison est terminée, place à l’intersaison !`
-            : `Week-end ${sum.eventIndex + 1} (${sum.eventName}) simulé : ${sum.simulated} courses.`,
+            ? `Étape ${sum.eventIndex + 1} (${sum.eventName}) simulée : ${sum.simulated} courses. La saison est terminée, place à l’intersaison !`
+            : `Étape ${sum.eventIndex + 1} (${sum.eventName}) simulée : ${sum.simulated} courses.`,
         );
       }
     } catch (e: any) {
@@ -142,7 +145,8 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
 
   const ctx: any = {
     gameId, user, meta, state, refresh: () => refresh(true), notify, openLive, simulateRace, advance, busy,
-    openLineup: setLineupRace, openResult: setResultRace, setTab, liveRaceId, openLiveBanner: () => liveBanner && setLiveRaceId(liveBanner),
+    openLineup: setLineupRace, openRegistration: setRegistrationEvent, openResult: setResultRace, setTab, liveRaceId,
+    openLiveBanner: () => liveBanner && setLiveRaceId(liveBanner),
   };
 
   if (!state) {
@@ -169,6 +173,7 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
     ? [
         { key: 'dashboard', label: '🏠 Accueil' },
         { key: 'roster', label: '👥 Effectif' },
+        { key: 'training', label: '🏋️ Entraînement' },
         { key: 'calendar', label: '📅 Calendrier' },
         { key: 'standings', label: '🏆 Classements' },
         { key: 'market', label: '🔁 Transferts', badge: pendingIncoming || undefined },
@@ -237,8 +242,8 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
               {currentEvent && game.phase === 'season' && (
                 <div className="event-pill">
                   <span className="event-pill-dot" />
-                  Week-end {currentEvent.index + 1}/{events.length} · {currentEvent.hostFlag} {currentEvent.name}
-                  <span className="muted"> · {currentEvent.kindName}</span>
+                  Étape {currentEvent.index + 1}/{events.length} · {currentEvent.hostFlag} {currentEvent.name} · {currentEvent.categoryName}
+                  <span className="muted"> · {currentEvent.dateLabel}</span>
                 </div>
               )}
               {game.phase === 'preseason' && <div className="event-pill">Pré-saison — préparez votre effectif, vos sponsors et vos infrastructures</div>}
@@ -263,6 +268,7 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
           <main className="tab-content">
             {tab === 'dashboard' && <Dashboard ctx={ctx} />}
             {tab === 'roster' && <Roster ctx={ctx} />}
+            {tab === 'training' && <Training ctx={ctx} />}
             {tab === 'calendar' && <CalendarTab ctx={ctx} />}
             {tab === 'standings' && <Standings ctx={ctx} />}
             {tab === 'market' && <Market ctx={ctx} />}
@@ -284,6 +290,16 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
             notify(msg || 'Alignement enregistré.');
             await refresh(true);
           }}
+        />
+      )}
+      {registrationEvent && (
+        <RegistrationModal
+          event={registrationEvent}
+          state={state}
+          gameId={gameId}
+          notify={notify}
+          onClose={() => setRegistrationEvent(null)}
+          onSaved={() => refresh(true)}
         />
       )}
       {resultRace && <ResultModal race={resultRace} myTeamId={state.team?.id} onClose={() => setResultRace(null)} />}

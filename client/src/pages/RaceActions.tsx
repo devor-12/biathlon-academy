@@ -15,9 +15,16 @@ export default function RaceActions({ race, ctx, size = 'sm' }: { race: any; ctx
   }
   return (
     <div className="row gap-sm wrap">
-      <button className={`btn btn-${size} btn-secondary`} onClick={() => ctx.openLineup(race)}>
-        📝 Composer
-      </button>
+      {race.type !== 'mass' && (
+        <button className={`btn btn-${size} btn-secondary`} onClick={() => ctx.openLineup(race)}>
+          📝 Composer
+        </button>
+      )}
+      {race.type === 'mass' && (
+        <button className={`btn btn-${size} btn-secondary`} onClick={() => ctx.openLineup(race)} title="Le mass start rassemble automatiquement les 30 meilleurs de l’étape">
+          ℹ️ Mass Start auto
+        </button>
+      )}
       <button className={`btn btn-${size} btn-live`} onClick={() => ctx.openLive(race.id)}>
         ▶ Courir en direct
       </button>

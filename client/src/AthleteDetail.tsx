@@ -1,10 +1,14 @@
 import { Bar, OverallBadge, StatBar, useMeta } from './ui';
-import { ATTR_KEYS, attrColor, euro, traitSummary } from './util';
+import { ATTR_KEYS, INTENSITY_LABEL, attrColor, euro, traitSummary } from './util';
 
 export default function AthleteDetail({ a, showHidden = true }: { a: any; showHidden?: boolean }) {
   const meta = useMeta();
   if (!a) return null;
   const raceNames = Object.fromEntries(meta.raceTypes.map((r: any) => [r.key, r.name]));
+  const statusInfo = a.statusInfo || (a.status ? { key: a.status, ...(meta.teamStatuses?.[a.status] || {}) } : null);
+  const plan = a.training || null;
+  const morale = a.morale ?? a.teamConf ?? 50;
+  const preferredVenue = a.hidden?.preferredCourse || a.hidden?.preferredVenue;
   return (
     <div className="athlete-detail">
       <div className="ad-head">
@@ -15,6 +19,7 @@ export default function AthleteDetail({ a, showHidden = true }: { a: any; showHi
               {a.flag} {a.name}
               {a.academy && <span className="tag tag-blue">Academy</span>}
               {a.foreign && <span className="tag tag-amber">Étranger</span>}
+              {statusInfo?.name && <span className={`tag status-tag status-${statusInfo.key}`} title={statusInfo.desc}>👥 {statusInfo.name}</span>}
             </div>
             <div className="muted small">
               {a.age} ans · {a.countryName} · Valeur {euro(a.value)} · Salaire {euro(a.salary)}/mois
@@ -27,6 +32,7 @@ export default function AthleteDetail({ a, showHidden = true }: { a: any; showHi
       <div className="ad-quick">
         <div><span>Note</span><strong>{a.overall}</strong></div>
         {a.potentialOverall !== undefined && <div><span>Potentiel max</span><strong>{a.potentialOverall}</strong></div>}
+        <div><span>Moral</span><strong>{Math.round(morale)}</strong></div>
         <div><span>Points saison</span><strong>{a.seasonPoints}</strong></div>
         <div><span>Courses saison</span><strong>{a.seasonRaces}</strong></div>
         <div><span>Courses carrière</span><strong>{a.careerRaces}</strong></div>
@@ -60,11 +66,21 @@ export default function AthleteDetail({ a, showHidden = true }: { a: any; showHi
 
         <div>
           <h4 className="section-title">État & moral</h4>
-          <StatBar label="Forme physique" value={a.form} color={attrColor(a.form)} note={(a.form >= 65 ? 'En grande forme' : a.form <= 35 ? 'En méforme' : 'Forme correcte') + ' — monte avec les courses et l’entraînement.'} />
-          <StatBar label="Fatigue" value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} note="Monte avec l’intensité des courses et entraînements, redescend chaque semaine." />
+          <StatBar label="Forme physique" value={a.form} color={attrColor(a.form)} note={(a.form >= 65 ? 'En grande forme' : a.form <= 35 ? 'En méforme' : 'Forme correcte') + ' — monte avec les bonnes courses et l’entraînement.'} />
+          <StatBar label="Fatigue" value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} note="Monte avec l’intensité des courses et entraînements, redescend chaque semaine selon la Récupération, le plan et l’infrastructure." />
           <StatBar label="Confiance courte" value={a.confShort} color={attrColor(a.confShort)} note="Évolue fortement d’une course à l’autre selon les résultats." />
           <StatBar label="Confiance longue" value={a.confLong} color={attrColor(a.confLong)} note="Liée aux performances de la saison." />
-          <StatBar label="Confiance envers l’équipe" value={a.teamConf} color={attrColor(a.teamConf)} note="Évolue selon le nombre de courses où vous l’alignez." />
+          <StatBar label="Moral" value={morale} color={attrColor(morale)} note="Dépend de la personnalité, des résultats, du site préféré et du temps de jeu par rapport à son statut dans l’équipe." />
+          {plan && (
+            <div className="ad-plan">
+              <span className="muted small">Plan d’entraînement actuel</span>
+              <strong>
+                {meta.trainingIntensities?.find((x: any) => x.key === plan.intensity)?.name || INTENSITY_LABEL[plan.intensity] || plan.intensity}
+                {' · '}
+                {meta.trainingFocuses?.[plan.focus]?.icon} {meta.trainingFocuses?.[plan.focus]?.name || plan.focus}
+              </strong>
+            </div>
+          )}
 
           {showHidden && a.hidden && (
             <>
@@ -72,12 +88,12 @@ export default function AthleteDetail({ a, showHidden = true }: { a: any; showHi
               <div className="hidden-grid">
                 <div><span>Âge d’or</span><strong>{a.hidden.goldenAge} ans</strong></div>
                 <div><span>Âge de déclin</span><strong>{a.hidden.declineAge} ans</strong></div>
-                <div><span>Course préférée</span><strong>{raceNames[a.hidden.preferredType] || a.hidden.preferredType}</strong></div>
-                <div><span>Parcours préféré</span><strong>{meta.courseKinds[a.hidden.preferredCourse]?.name || a.hidden.preferredCourse}</strong></div>
+                <div><span>Format préféré</span><strong>{raceNames[a.hidden.preferredType] || a.hidden.preferredType}</strong></div>
+                <div><span>Site préféré</span><strong>📍 {preferredVenue || '—'}</strong></div>
               </div>
               <p className="muted tiny">
-                Sur sa course préférée : +2 dans toutes les caractéristiques pures et +5 de confiance. Sur son parcours préféré : +2 dans la caractéristique associée.
-                À l’âge d’or, la progression ralentit fortement ; après l’âge de déclin, les caractéristiques baissent.
+                Sur son format préféré : +2 dans toutes les caractéristiques pures et +5 de confiance. Sur son site préféré : +2 dans la caractéristique liée au profil du parcours,
+                +3 de confiance et un bonus de moral après la course. À l’âge d’or, la progression ralentit fortement ; après l’âge de déclin, les caractéristiques baissent.
               </p>
             </>
           )}

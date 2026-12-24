@@ -7,6 +7,7 @@ export const PURE_ATTRS = [
   'power',
   'aspiration',
   'mental',
+  'recovery',
   'pronePrecision',
   'standingPrecision',
   'proneSpeed',
@@ -20,6 +21,7 @@ export const ATTR_LABELS = {
   power: 'Puissance',
   aspiration: 'Aspiration',
   mental: 'Mental',
+  recovery: 'Récupération',
   pronePrecision: 'Précision tir couché',
   standingPrecision: 'Précision tir debout',
   proneSpeed: 'Vitesse tir couché',
@@ -33,6 +35,7 @@ export const ATTR_FORMULAS = {
   power: 'Relances et montées',
   aspiration: 'Rester dans les skis d’un skieur devant pour moins dépenser d’énergie',
   mental: 'Stabilité face aux coups durs (tir, résultats)',
+  recovery: 'Capacité à récupérer de la fatigue entre les courses et à l’entraînement',
   pronePrecision: 'Réussite au tir couché',
   standingPrecision: 'Réussite au tir debout',
   proneSpeed: 'Rapidité d’exécution au tir couché',
@@ -41,16 +44,17 @@ export const ATTR_FORMULAS = {
 
 // Poids des caractéristiques dans la note globale et la valeur marchande
 export const ATTR_WEIGHTS = {
-  sprint: 0.1,
-  endurance: 0.13,
-  speed: 0.13,
-  power: 0.1,
-  aspiration: 0.06,
-  mental: 0.08,
-  pronePrecision: 0.11,
-  standingPrecision: 0.12,
-  proneSpeed: 0.08,
-  standingSpeed: 0.09,
+  sprint: 0.09,
+  endurance: 0.12,
+  speed: 0.12,
+  power: 0.09,
+  aspiration: 0.05,
+  mental: 0.07,
+  recovery: 0.1,
+  pronePrecision: 0.1,
+  standingPrecision: 0.11,
+  proneSpeed: 0.07,
+  standingSpeed: 0.08,
 };
 
 export const RACE_TYPE_LABELS = {
@@ -70,7 +74,6 @@ export const RACE_TYPES = {
     distance: 10000,
     laps: 2,
     stages: ['prone', 'standing'],
-    weight: 1.0,
     prizeBase: 7000,
     description: '10 km – 2 tirs (couché, debout) – 25 s de pénalité par cible manquée.',
   },
@@ -81,9 +84,8 @@ export const RACE_TYPES = {
     distance: 12500,
     laps: 4,
     stages: ['prone', 'prone', 'standing', 'standing'],
-    weight: 1.1,
     prizeBase: 8000,
-    description: '12,5 km – 4 tirs (C, C, D, D) – 25 s de pénalité par cible manquée.',
+    description: '12,5 km – 4 tirs (C, C, D, D) – départ en poursuite selon les temps du sprint de l’étape.',
   },
   individual: {
     key: 'individual',
@@ -92,7 +94,6 @@ export const RACE_TYPES = {
     distance: 20000,
     laps: 4,
     stages: ['prone', 'standing', 'prone', 'standing'],
-    weight: 1.2,
     prizeBase: 9000,
     description: '20 km – 4 tirs (C, D, C, D) – 60 s de pénalité par cible manquée.',
   },
@@ -103,9 +104,8 @@ export const RACE_TYPES = {
     distance: 15000,
     laps: 4,
     stages: ['prone', 'prone', 'standing', 'standing'],
-    weight: 1.5,
     prizeBase: 12000,
-    description: '15 km – 4 tirs (C, C, D, D) – 25 s de pénalité par cible manquée.',
+    description: '15 km – 4 tirs (C, C, D, D) – réservé aux 30 meilleurs coureurs de l’étape.',
   },
   relay: {
     key: 'relay',
@@ -116,7 +116,6 @@ export const RACE_TYPES = {
     legDistance: 7500,
     lapsPerLeg: 2,
     stages: ['prone', 'standing'],
-    weight: 1.4,
     prizeBase: 18000,
     description: '4 × 7,5 km – 2 tirs par relayeur – 25 s de pénalité par cible manquée.',
   },
@@ -140,60 +139,159 @@ export const DIVISION_RULES = {
 
 export const DIVISIONS = [1, 2, 3];
 export const TEAMS_PER_DIVISION = 20;
-export const EVENT_COUNT = 10;
+export const EVENT_COUNT = 30;
+export const SEASON_WEEKS = 15;
 export const MAX_FOREIGN = 2;
-export const SALARY_MONTHS_EVENTS = [3, 7, 9]; // événements (0-index) après lesquels les salaires sont versés
+export const SALARY_MONTHS_EVENTS = [9, 19, 29]; // étapes (0-index) après lesquelles les salaires sont versés
 export const RETENTION_RATE = 0.06; // prime de conservation = 6 % de la valeur
 
-// Programme de chaque week-end : 2 courses -> 20 courses par saison
-export const EVENT_PROGRAM = [
-  ['sprint', 'relay'],
-  ['individual', 'sprint'],
-  ['pursuit', 'mass'],
-  ['sprint', 'relay'],
-  ['individual', 'pursuit'],
-  ['mass', 'sprint'],
-  ['individual', 'relay'],
-  ['sprint', 'pursuit'],
-  ['mass', 'individual'],
-  ['pursuit', 'relay'],
+// Catégories d'étape : importance du site, nombre de courses et multiplicateur de points.
+export const CATEGORIES = {
+  1: {
+    key: 1,
+    name: 'Catégorie 1',
+    shortName: 'Cat. 1',
+    pointsMultiplier: 3,
+    individualRaces: 4,
+    relayOptional: true,
+    desc: 'Étape majeure (site le plus prestigieux) : 4 courses individuelles + éventuellement 1 relais, points ×3.',
+  },
+  2: {
+    key: 2,
+    name: 'Catégorie 2',
+    shortName: 'Cat. 2',
+    pointsMultiplier: 2,
+    individualRaces: 3,
+    relayOptional: true,
+    desc: 'Étape intermédiaire : 3 courses individuelles + éventuellement 1 relais, points ×2.',
+  },
+  3: {
+    key: 3,
+    name: 'Catégorie 3',
+    shortName: 'Cat. 3',
+    pointsMultiplier: 1,
+    individualRaces: 2,
+    relayOptional: false,
+    desc: 'Étape secondaire : 2 courses individuelles, sans relais, points ×1.',
+  },
+};
+
+// Plans d'entraînement individuels des athlètes (hors infrastructures du club).
+export const TRAINING_INTENSITIES = [
+  { key: 0, name: 'Léger', desc: 'Progresser plus lentement, limiter la fatigue.' },
+  { key: 1, name: 'Normal', desc: 'Équilibre entre progression et fatigue.' },
+  { key: 2, name: 'Intense', desc: 'Progresser plus vite, accumuler plus de fatigue.' },
 ];
 
-export const TRAITS = {
-  ambitious: {
-    name: 'Ambitieux',
-    desc: 'Veut courir plus que son niveau réel : sa confiance envers l’équipe chute vite s’il n’est pas aligné.',
-    icon: '🔥',
+export const TRAINING_FOCUSES = {
+  equilibre: {
+    key: 'equilibre',
+    name: 'Équilibré',
+    icon: '⚖️',
+    desc: 'Développement homogène de toutes les caractéristiques.',
+    attrs: PURE_ATTRS,
+    progression: 1,
+    recoveryBonus: 0,
   },
-  professional: {
-    name: 'Professionnel',
-    desc: 'Donne toujours tout, même dans les courses moins importantes. Progresse plus vite.',
+  vitesse: {
+    key: 'vitesse',
+    name: 'Vitesse & puissance',
+    icon: '⚡',
+    desc: 'Favorise sprint, vitesse et puissance ; développe moins les autres axes.',
+    attrs: ['sprint', 'speed', 'power'],
+    progression: 1,
+    recoveryBonus: 0,
+  },
+  endurance: {
+    key: 'endurance',
+    name: 'Endurance & aspiration',
+    icon: '🫁',
+    desc: 'Favorise endurance et aspiration, utiles sur les longues distances et en peloton.',
+    attrs: ['endurance', 'aspiration'],
+    progression: 1,
+    recoveryBonus: 0,
+  },
+  tir: {
+    key: 'tir',
+    name: 'Tir',
     icon: '🎯',
+    desc: 'Favorise précision et vitesse de tir (couché et debout).',
+    attrs: ['pronePrecision', 'standingPrecision', 'proneSpeed', 'standingSpeed'],
+    progression: 1,
+    recoveryBonus: 0,
+  },
+  recuperation: {
+    key: 'recuperation',
+    name: 'Récupération & repos',
+    icon: '🛌',
+    desc: 'Séance allégée : développement réduit, mais récupération de fatigue nettement renforcée et axe Récupération développé.',
+    attrs: ['recovery'],
+    progression: 0.35,
+    recoveryBonus: 9,
+  },
+};
+
+export const DEFAULT_TRAINING = { intensity: 1, focus: 'equilibre' };
+
+// Statuts d'un athlète dans son équipe : volume de courses attendu et sensibilité au temps de jeu.
+export const TEAM_STATUSES = {
+  meneur: { key: 'meneur', name: 'Meneur', share: 1.0, desc: 'Attendu sur presque toutes les courses de l’équipe.' },
+  cadre: { key: 'cadre', name: 'Cadre', share: 0.75, desc: 'Attendu sur une grande partie des courses.' },
+  rotation: { key: 'rotation', name: 'Rotation', share: 0.5, desc: 'Attendu sur environ la moitié des courses.' },
+  espoir: { key: 'espoir', name: 'Espoir', share: 0.25, desc: 'Jeune ou remplaçant : peu de courses attendues, il doit saisir sa chance.' },
+};
+
+// Traits de personnalité / mentalité (ils influencent le moral, l'évolution et la course).
+export const TRAITS = {
+  professionnel: {
+    name: 'Professionnel',
+    desc: 'Travailleur et régulier : progresse plus vite et garde la tête froide même dans les courses sans enjeu.',
+    icon: '🎯',
+  },
+  jovial: {
+    name: 'Jovial',
+    desc: 'Bonne humeur contagieuse : améliore le moral de ses coéquipiers présents et récupère mieux de la fatigue.',
+    icon: '😄',
+  },
+  positif: {
+    name: 'Positif',
+    desc: 'Voit le bon côté des choses : son moral remonte naturellement plus vite et résiste aux mauvais résultats.',
+    icon: '🌞',
+  },
+  negatif: {
+    name: 'Négatif',
+    desc: 'Doute vite : son moral chute davantage quand il est laissé au repos ou lorsqu’il rate sa course.',
+    icon: '🌧️',
+  },
+  morose: {
+    name: 'Morose',
+    desc: 'Moral de base bas et enthousiasme qui revient lentement, mais comportement très constant.',
+    icon: '😔',
+  },
+  gagneur: {
+    name: 'Gagneur',
+    desc: 'Vit pour la victoire : son moral explose sur les podiums, il supporte mal de ne pas courir et se dépasse dans le sprint final.',
+    icon: '🔥',
   },
   leader: {
     name: 'Leader',
-    desc: 'Tire l’équipe vers le haut : +2 en confiance courte pour tous ses coéquipiers alignés.',
+    desc: 'Tire l’équipe vers le haut : booste le moral et la confiance de ses coéquipiers alignés à ses côtés.',
     icon: '👑',
   },
-  fragile: {
-    name: 'Fragile mentalement',
-    desc: 'Les mauvais résultats et les ratés au tir affectent fortement sa confiance courte.',
-    icon: '💔',
+  travailleur: {
+    name: 'Travailleur',
+    desc: 'Enchaîne les séances : progresse plus vite à l’entraînement mais accumule plus de fatigue.',
+    icon: '🛠️',
   },
-  clutch: {
-    name: 'Tueur de fin de course',
-    desc: 'Donne un supplément d’âme dans la dernière ligne droite.',
-    icon: '⚡',
-  },
-  inconsistent: {
+  irregulier: {
     name: 'Irrégulier',
     desc: 'Capable du meilleur comme du pire : sa performance varie beaucoup d’une course à l’autre.',
     icon: '🎲',
   },
-  workaholic: {
-    name: 'Travailleur',
-    desc: 'Progresse plus vite à l’entraînement mais accumule plus de fatigue.',
-    icon: '🛠️',
+  stable: {
+    name: 'Stable',
+    desc: 'Sang-froid à toute épreuve : peu sensible à la pression et aux variations de moral.',
+    icon: '🧊',
   },
 };
 
@@ -221,7 +319,7 @@ export const FACILITIES = {
   },
   recovery: {
     name: 'Centre de récupération',
-    desc: 'Réduit la fatigue chaque semaine (+4 points par niveau) et améliore la forme.',
+    desc: 'Réduit la fatigue chaque semaine (+4 points par niveau) et renforce l’effet de la caractéristique Récupération.',
     baseCost: 75000,
     max: 5,
     icon: '🛌',
@@ -354,6 +452,36 @@ const COUNTRIES_RAW = [
 export const COUNTRIES = COUNTRIES_RAW;
 export const COUNTRY_BY_CODE = Object.fromEntries(COUNTRIES_RAW.map((c) => [c.code, c]));
 export const COUNTRY_CODES = COUNTRIES_RAW.map((c) => c.code);
+
+// Liste de tous les sites de course (les « parcours préférés » référencent désormais ces lieux).
+export const VENUE_NAMES = COUNTRIES_RAW.flatMap((c) => c.eventNames);
+
+// Hiérarchie des sites : catégorie 1 = sites les plus prestigieux, catégorie 2 = intermédiaires,
+// catégorie 3 = sites secondaires. Chaque saison comporte 10 étapes de chaque catégorie.
+export const VENUE_TIERS = {
+  1: [
+    'Annecy', 'Chamonix', 'Le Grand-Bornand', 'Val Thorens', 'Oberhof',
+    'Ruhpolding', 'Oberstdorf', 'Holmenkollen', 'Lillehammer', 'Beitostølen',
+  ],
+  2: [
+    'La Clusaz', 'Les Saisies', 'Méribel', 'Font-Romeu', 'Garmisch',
+    'Winterberg', 'Altenberg', 'Trondheim', 'Sjusjøen', 'Trysil',
+  ],
+  3: [
+    'La Féclaz', 'Les Rousses', 'Schonach', 'Klingenthal', 'Titisee',
+    'Willingen', 'Meråker', 'Geilo', 'Hovden', 'Røros',
+  ],
+};
+
+export const VENUE_INFO = {};
+for (const c of COUNTRIES_RAW) {
+  for (const name of c.eventNames) {
+    let category = 3;
+    if (VENUE_TIERS[1].includes(name)) category = 1;
+    else if (VENUE_TIERS[2].includes(name)) category = 2;
+    VENUE_INFO[name] = { name, country: c.code, countryName: c.name, flag: c.flag, category };
+  }
+}
 
 // Le monde de Biathlon Academy est actuellement 100 % masculin.
 // Cette liste sert à migrer les parties existantes qui auraient été générées avant ce choix.

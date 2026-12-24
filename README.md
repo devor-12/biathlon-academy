@@ -25,11 +25,11 @@ Le jeu est entièrement en français, servi par un serveur Node.js unique (REST 
 
 - **Monde généré 100 % masculin** : 3 pays (🇫🇷 France, 🇩🇪 Allemagne, 🇳🇴 Norvège) × 3 divisions × 20 clubs = **180 clubs** et environ **1 265 athlètes** (les parties existantes migrent automatiquement les prénoms féminins vers des prénoms masculins du même pays).
 - **Multijoueur** : connexion avec un mot de passe maître + nom de manager, création d'une partie, partage d'un code à 6 caractères, choix d'un club libre. Tous les clubs non pris sont dirigés par l'IA.
-- **Saison complète** : 10 week-ends de course, 2 courses par week-end et par ligue (20 courses par ligue, **180 courses par saison**), classements, montées/descentes, palmarès.
-- **5 formats de course** : sprint, poursuite, individuel, mass start et relais (4 relayeurs).
+- **Saison complète** : **30 étapes réparties sur 15 semaines**, en 3 catégories (10 étapes de chaque catégorie, points ×1 / ×2 / ×3), avec inscriptions d'équipe et d'athlètes par étape, classements, montées/descentes et palmarès.
+- **5 formats de course** : sprint, poursuite, individuel, mass start et relais (4 relayeurs). Chaque étape se termine par un mass start (30 meilleurs de l'étape) ; la poursuite suit un sprint de la même étape avec départs décalés selon les temps du sprint ; le relais est optionnel selon la catégorie.
 - **Course 3D en direct** : scène Three.js avec ruban de piste et relief, pas de tir, sapins, montagnes, skieurs animés, caméras poursuite, rapprochée ou vue globale, fiche de caractéristiques de l'athlète sélectionné (les vôtres ou n'importe quel concurrent), conditions météo (vent, température, neige), aspiration et **contrôle d'effort** (un curseur, ou deux curseurs min/max en course de peloton).
-- **Simulation instantanée** ou **avancement automatique** du week-end pour les courses non jouées.
-- **Gestion complète du club** : effectif détaillé, attributs cachés des jeunes, confiance, forme, fatigue, moral d'équipe, entraînement hebdomadaire, intensité d'entraînement, infrastructures (5 bâtiments × 5 niveaux), academy de jeunes (détection, recrutement, promotion), sponsors avec partie fixe + primes, transferts (agents libres, clubs IA et clubs humains), salaires mensuels, primes de course, conservation de fin de saison.
+- **Simulation instantanée** ou **avancement automatique** de l'étape pour les courses non jouées.
+- **Gestion complète du club** : effectif détaillé, attributs cachés des jeunes, confiance, forme, fatigue, **moral individuel lié au statut (meneur, cadre, rotation, espoir), au temps de jeu et aux sites préférés**, **plans d'entraînement individuels** (intensité et axe : équilibré, vitesse, endurance, tir, récupération) séparés des infrastructures (5 bâtiments × 5 niveaux), academy de jeunes (détection, recrutement, promotion), sponsors avec partie fixe + primes, transferts (agents libres, clubs IA et clubs humains), salaires mensuels, primes de course, conservation de fin de saison.
 - **Interface responsive** en thème « nuit alpine ».
 
 ---
@@ -52,18 +52,19 @@ Chaque pays possède 3 divisions de 20 clubs :
 
 ### Athlètes
 
-Chaque athlète possède 10 caractéristiques : **sprint, endurance, vitesse, puissance, aspiration, mental, précision couché, précision debout, vitesse de tir couché, vitesse de tir debout**, ainsi que :
+Chaque athlète possède 11 caractéristiques : **sprint, endurance, vitesse, puissance, aspiration, mental, récupération, précision couché, précision debout, vitesse de tir couché, vitesse de tir debout**, ainsi que :
 
 - des **potentiels** par caractéristique (visibles pour vos athlètes, partiellement estimés pour les autres) ;
 - un **âge d'or** et un **âge de déclin** cachés : la progression ralentit puis s'inverse avec l'âge ;
-- une **course préférée** (+2 dans toutes les caractéristiques pures et +5 de confiance sur ce format) ;
-- un **parcours préféré** (montagne, plaine, altitude…) qui influence la performance ;
-- des **traits de caractère** (leader, travailleur, fragile mentalement, ambitieux, irrégulier, etc.) ;
-- des états fluctuants : **forme**, **fatigue**, **confiance courte** (course à course), **confiance longue** (saison), **confiance en l'équipe** (dépend du temps de jeu et de la sélection).
+- une **course préférée** (format de course : +2 dans toutes les caractéristiques pures et +5 de confiance sur ce format) ;
+- un **site préféré** (lieu de course, par exemple Annecy) qui apporte un bonus de performance et de confiance sur cette étape ;
+- des **traits de personnalité / mentalité** (professionnel, jovial, positif, négatif, morose, gagneur, leader, travailleur, irrégulier, stable) qui influencent le moral, le développement ou le comportement en course et en groupe ;
+- un **statut d'équipe** (meneur, cadre, rotation, espoir) qui détermine le nombre de courses attendu et son impact sur le moral ;
+- des états fluctuants : **forme**, **fatigue**, **moral** (personnalité, résultats, sites préférés et temps de jeu par rapport au statut), **confiance courte** (course à course), **confiance longue** (saison), **confiance en l'équipe**.
 
 Tous les athlètes générés (clubs, agents libres et prospects de l'academy) sont des hommes.
 
-Les athlètes progressent chaque semaine selon l'intensité d'entraînement, les infrastructures et le fait d'avoir couru ou non. Ils gagnent aussi en confiance en participant aux courses.
+Les athlètes progressent chaque semaine selon leur **plan d'entraînement individuel** (intensité et axe de travail), les infrastructures du club et le fait d'avoir couru ou non. La caractéristique **récupération** et le repos réduisent la fatigue accumulée ; le moral évolue selon les résultats, les sites préférés et le volume de courses par rapport au statut de l'athlète.
 
 ### Sponsors
 
@@ -74,7 +75,7 @@ Les athlètes progressent chaque semaine selon l'intensité d'entraînement, les
 ### Transferts et marché
 
 - Les transferts ont lieu uniquement en **pré-saison** et à l'**intersaison**.
-- Chaque athlète a une **valeur d'achat** et un **salaire mensuel** (versés après les week-ends 4, 8 et 10).
+- Chaque athlète a une **valeur d'achat** et un **salaire mensuel** (versés après les étapes 10, 20 et 30).
 - Un club ne peut pas vendre en dessous de la valeur de l'athlète. Les clubs IA demandent une prime de 20 % pour leurs deux joueurs les plus précieux et refusent de vendre s'ils passeraient sous l'effectif minimum de leur division.
 - Les offres aux clubs humains sont mises en attente ; le vendeur les accepte ou les refuse depuis l'onglet Transferts.
 - Les frais de signature et les salaires sont débités du budget ; les primes de course, les revenus de transferts et les sponsors l'alimentent.
@@ -95,12 +96,14 @@ Cinq infrastructures, jusqu'au niveau 5, avec un coût croissant (`coût de base
 - **Centre de récupération** : réduit la fatigue hebdomadaire et améliore la forme.
 - **Academy** (niveau 1 à 5) : détecte et forme des jeunes (16-18 ans), capacité `2 + 2 × niveau`. Les jeunes progressent chaque semaine ; à 20 ans ils peuvent être promus en équipe première s'il reste une place, sinon ils quittent le club à 21 ans. Recruter un jeune coûte 30 000 €.
 
-L'**intensité d'entraînement** (léger, normal, intense) s'applique à tous vos athlètes chaque fin de week-end : plus d'intensité = plus de progression mais plus de fatigue.
+Les **plans d'entraînement individuels** se gèrent dans l'onglet **Entraînement**, séparé des infrastructures : chaque athlète choisit son intensité (léger, normal, intense) et son axe de travail (équilibré, vitesse & puissance, endurance & aspiration, tir, récupération). La progression hebdomadaire combine ce plan, les infrastructures et la participation aux courses ; la fatigue se gère par le repos (plan récupération, intensité légère) et la caractéristique récupération.
 
 ### Calendrier et points
 
-- 10 week-ends, chacun avec 2 courses par ligue. Le programme alterne sprint, poursuite, individuel, mass start et relais, avec des poids de course différents (×1 à ×1,5) qui augmentent les points et les primes.
-- Les primes de course dépendent du format, du classement et de l'importance de la course.
+- **30 étapes sur 15 semaines** (2 étapes par semaine, sans jamais chevaucher deux semaines), réparties en 3 catégories : 10 étapes de catégorie 1 (4 courses individuelles + relais optionnel, points ×3, sites les plus prestigieux), 10 de catégorie 2 (3 courses individuelles + relais optionnel, points ×2) et 10 de catégorie 3 (2 courses individuelles sans relais, points ×1).
+- Chaque étape se déroule sur une date précise et un site ; les équipes s'inscrivent ou non à une étape avec **1 à leur nombre maximal de titulaires** (D1 5, D2 4, D3 3), modifiable jusqu'au premier départ de l'étape. Seuls les athlètes inscrits peuvent courir.
+- Le programme inclut sprint, poursuite (uniquement après un sprint de la même étape, temps du sprint et écarts de départ), individuel, mass start (dernière course individuelle de l'étape, rassemblant les 30 meilleurs de l'étape) et relais (4 relayeurs, catégories 1 et 2 uniquement).
+- Les primes et les points dépendent du format, du classement et de la catégorie de l'étape.
 
 ---
 
@@ -109,7 +112,7 @@ L'**intensité d'entraînement** (léger, normal, intense) s'applique à tous vo
 Depuis le tableau de bord ou le calendrier, lancez **▶ Courir en direct** sur une course de votre ligue (vous devez être le créateur de la partie ou appartenir à la ligue concernée).
 
 - **Vue 3D Three.js** : ruban de piste coloré par type de terrain (montée, plat, descente, pas de tir), relief calculé à partir des pentes du parcours, portiques départ/arrivée, fanions du pas de tir, sapins et montagnes.
-- **Sélection et fiche athlète** : l'onglet `Mes athlètes` affiche tous vos engagés sans troncature ; l'onglet `Tous` permet de sélectionner n'importe quel concurrent (même adverse). Le panneau `📊 Caractéristiques` montre ses attributs, son état, ses traits et ses statistiques (les potentiels et le profil caché restent réservés à vos propres athlètes). La sélection pilote la caméra, le HUD et, pour vos athlètes, les contrôles d'effort.
+- **Sélection et fiche athlète** : l'onglet `Mes athlètes` affiche tous vos engagés sans troncature ; l'onglet `Tous` permet de sélectionner n'importe quel concurrent (même adverse). Le panneau `📊 Caractéristiques` montre ses attributs, son état, ses traits et ses statistiques (les potentiels et le profil caché, dont le site préféré, restent réservés à vos propres athlètes). La sélection pilote la caméra, le HUD et, pour vos athlètes, les contrôles d'effort.
 - **Caméras** : `🎥 Poursuite` suit le coureur sélectionné, `🔍 Rapprochée` offre un gros plan dynamique sur lui, `🗺️ Vue globale` montre l'ensemble du parcours.
 - **HUD** : classement, distance, pente et type de terrain, énergie, vitesse, effort courant, fautes, alerte de tir (couché/debout avec temps restant) et **état d'aspiration** (skieur suivi et pourcentage d'énergie économisé).
 - **Météo** : température, qualité de la neige, vent (direction et vitesse). Le vent et la pente influencent la vitesse et le tir.
@@ -182,9 +185,9 @@ Le moteur et l'API disposent de tests de bout en bout :
 npm test
 ```
 
-Ce test vérifie la génération du monde, les règles d'effectif et d'étrangers, les sponsors, une saison complète (10 week-ends, 180 courses), l'intersaison, la validation des effectifs, la saison 2, les salaires, les primes, les montées/descentes et les résultats de course.
+Ce test vérifie la génération du monde, les règles d'effectif et d'étrangers, les sponsors, une saison complète (30 étapes sur 15 semaines, 3 catégories, ~900 courses), les inscriptions, les plans d'entraînement individuels, le moral et la récupération, les sites préférés, la poursuite et le mass start, l'intersaison, la validation des effectifs, la saison 2, les salaires, les primes, les montées/descentes et les résultats de course.
 
-Le dépôt a également été validé par un test d'API HTTP + Socket.IO couvrant l'authentification, la création/rejoint de partie, le choix d'équipe, l'academy, les infrastructures, le marché (agents libres, clubs IA, offres entre humains), les alignements automatiques, une course en direct avec curseur d'effort, une course instantanée, l'avancement des week-ends et l'intersaison ; ainsi que par un test navigateur (Playwright) parcourant toute l'interface, y compris la course 3D en direct, la sélection d'athlètes, la fiche de caractéristiques, la caméra rapprochée et les curseurs d'effort.
+Le dépôt est également validé par un test d'API HTTP + Socket.IO couvrant l'authentification, la création/rejoint de partie, le choix d'équipe, l'academy, les infrastructures, les inscriptions et l'entraînement individuel, le marché (agents libres, clubs IA, offres entre humains), les alignements automatiques, une course en direct avec curseur d'effort, une course instantanée, l'avancement des étapes et l'intersaison ; ainsi que par un test navigateur (Playwright) parcourant toute l'interface, y compris l'onglet Entraînement, l'inscription aux étapes, la course 3D en direct, la sélection d'athlètes, la fiche de caractéristiques, la caméra rapprochée et les curseurs d'effort.
 
 ---
 
@@ -281,13 +284,14 @@ Toutes les routes `/api/*` (sauf `/api/meta` et `/api/auth/login`) attendent l'e
 
 | Méthode | Route | Rôle |
 | --- | --- | --- |
-| `POST` | `/api/games/:id/advance` | `{ action: 'startSeason' \| 'simulateEvent' }` (créateur) : démarre la saison ou simule le week-end en cours. |
-| `POST` | `/api/games/:id/lineup` | `{ raceId, athleteIds, tactic }` : enregistre un alignement. |
+| `POST` | `/api/games/:id/advance` | `{ action: 'startSeason' \| 'simulateEvent' }` (créateur) : démarre la saison ou simule l'étape en cours. |
+| `POST` | `/api/games/:id/lineup` | `{ raceId, athleteIds, tactic }` : enregistre un alignement parmi les athlètes inscrits à l'étape (mass start automatique, poursuite après sprint). |
 | `POST` | `/api/games/:id/lineup/auto` | `{ raceId, tactic }` : sélection automatique des titulaires. |
 | `POST` | `/api/games/:id/facilities/upgrade` | `{ key }` : améliore une infrastructure. |
 | `POST` | `/api/games/:id/academy/recruit` | Recrute un jeune à l'academy (30 000 €). |
 | `POST` | `/api/games/:id/academy/promote` | `{ athleteId }` : promeut un jeune en équipe professionnelle. |
-| `POST` | `/api/games/:id/intensity` | `{ level: 0 \| 1 \| 2 }` : intensité d'entraînement. |
+| `POST` | `/api/games/:id/training` | `{ athleteId, intensity, focus }` ou `{ athletes: [...] }` : plan d'entraînement individuel (intensité 0/1/2, axe `equilibre`/`vitesse`/`endurance`/`tir`/`recuperation`). |
+| `POST` | `/api/games/:id/registration` | `{ eventIndex, athleteIds }` : inscrit l'équipe (0 à max titulaires) à une étape, jusqu'à son premier départ. |
 | `POST` | `/api/games/:id/sponsor` | `{ offerId? }` : signe un sponsor. |
 | `POST` | `/api/games/:id/retain` | `{ athleteId }` : conserve un athlète à l'intersaison (6 % de sa valeur). |
 | `POST` | `/api/games/:id/release` | `{ athleteId }` : libère un athlète à l'intersaison. |
@@ -329,7 +333,7 @@ Les ticks de course arrivent toutes les 200 ms (5 s de course simulée par tick)
 biathlon-academy/
 ├── server/
 │   ├── index.js              # API REST, auth, Socket.IO, fichiers statiques
-│   ├── raceService.js        # Courses en direct (boucle 200 ms), instantanées, week-ends, salaires
+│   ├── raceService.js        # Courses en direct (boucle 200 ms), instantanées, inscriptions, étapes, salaires
 │   ├── db.js                 # Schéma SQLite (better-sqlite3, WAL)
 │   ├── engine/
 │   │   ├── data.js           # Constantes : pays, divisions, attributs, traits, infrastructures, barèmes
@@ -343,8 +347,9 @@ biathlon-academy/
 ├── client/
 │   └── src/
 │       ├── App.tsx, main.tsx, api.ts, socket.ts, util.ts, styles.css, ui.tsx, AthleteDetail.tsx
-│       └── pages/            # Login, Lobby, Game, TeamSelect, Dashboard, Roster, Calendar, Standings,
-│                             # Market, Facilities, Contracts, History, LiveRace, RaceActions, LineupModal, ResultModal
+│       └── pages/            # Login, Lobby, Game, TeamSelect, Dashboard, Roster, Training, Calendar,
+│                             # RegistrationModal, Standings, Market, Facilities, Contracts, History,
+│                             # LiveRace, RaceActions, LineupModal, ResultModal
 ├── Dockerfile
 ├── docker-compose.yml
 ├── Caddyfile
