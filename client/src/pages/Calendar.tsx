@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RACE_ICONS, RACE_NAMES, TACTIC_LABEL } from '../util';
 import { StatusBadge } from '../ui';
 import RaceActions from './RaceActions';
@@ -8,6 +9,49 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
   const seniors = roster.filter((a: any) => !a.academy);
   const currentIndex = game.phase === 'season' ? game.currentEvent : -1;
   const categories = meta.categories || state.meta?.categories || {};
+
+  // Prochaine course : première course non terminée à partir de l'étape en cours
+  // (puis en reprenant depuis le début si la saison en cours est terminée).
+  const nextRace = useMemo(() => {
+    const start = currentIndex >= 0 ? currentIndex : 0;
+    const ordered = [...events.slice(start), ...events.slice(0, start)];
+    for (const ev of ordered) {
+      for (const race of ev.races || []) {
+        if (race.status !== 'finished') {
+          return { eventIndex: ev.index, raceId: race.id, key: `${ev.index}:${race.id}` };
+        }
+      }
+    }
+    return null;
+  }, [events, currentIndex]);
+
+  const nextRaceRef = useRef<HTMLDivElement | null>(null);
+  const focusTimer = useRef<any>(null);
+  const [focusFlash, setFocusFlash] = useState(false);
+
+  const focusNextRace = useCallback((smooth = true) => {
+    const el = nextRaceRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+    el.focus({ preventScroll: true });
+    setFocusFlash(true);
+    clearTimeout(focusTimer.current);
+    focusTimer.current = setTimeout(() => setFocusFlash(false), 1500);
+  }, []);
+
+  // Comportement par défaut : à l'arrivée sur le calendrier, se placer sur la prochaine course.
+  useEffect(() => {
+    if (!nextRace) return;
+    const id = window.setTimeout(() => {
+      const el = nextRaceRef.current;
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'auto', block: 'center' });
+      el.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [nextRace?.key]);
+
+  useEffect(() => () => clearTimeout(focusTimer.current), []);
 
   let lastWeek: any = null;
   return (
@@ -20,17 +64,29 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
             Les points dépendent de la catégorie de l’étape : ×3 (cat. 1), ×2 (cat. 2), ×1 (cat. 3).
           </p>
         </div>
-        <div className="legend-row">
-          {Object.values(categories).map((c: any) => (
-            <span key={c.key} className={`legend-chip cat-chip cat-${c.key}`} title={c.desc}>
-              {c.shortName || c.name} <small className="muted">×{c.pointsMultiplier}</small>
-            </span>
-          ))}
-          {meta.raceTypes.map((rt: any) => (
-            <span key={rt.key} className="legend-chip" title={rt.description}>
-              {RACE_ICONS[rt.key]} {rt.name}
-            </span>
-          ))}
+        <div className="calendar-head-tools">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm calendar-focus-btn"
+            onClick={() => focusNextRace(true)}
+            disabled={!nextRace}
+            title={nextRace ? `Mettre le focus sur la prochaine course (étape ${nextRace.eventIndex + 1})` : 'Aucune course à venir'}
+            data-testid="calendar-focus-next"
+          >
+            🎯 Prochaine course
+          </button>
+          <div className="legend-row">
+            {Object.values(categories).map((c: any) => (
+              <span key={c.key} className={`legend-chip cat-chip cat-${c.key}`} title={c.desc}>
+                {c.shortName || c.name} <small className="muted">×{c.pointsMultiplier}</small>
+              </span>
+            ))}
+            {meta.raceTypes.map((rt: any) => (
+              <span key={rt.key} className="legend-chip" title={rt.description}>
+                {RACE_ICONS[rt.key]} {rt.name}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -100,8 +156,15 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
                       const lineup = race.lineup?.athleteIds || [];
                       const names = lineup.map((id: string) => seniors.find((a: any) => a.id === id)?.name).filter(Boolean);
                       const playable = isCurrent && game.phase === 'season';
+                      const isNextRace = nextRace?.raceId === race.id && nextRace?.eventIndex === ev.index;
                       return (
-                        <div key={race.id} className={`cal-race status-${race.status}`}>
+                        <div
+                          key={race.id}
+                          ref={isNextRace ? nextRaceRef : undefined}
+                          tabIndex={isNextRace ? -1 : undefined}
+                          data-next-race={isNextRace ? '1' : undefined}
+                          className={`cal-race status-${race.status} ${isNextRace ? 'next-race' : ''} ${isNextRace && focusFlash ? 'next-race-flash' : ''}`}
+                        >
                           <div className="cal-race-main">
                             <span className="race-icon">{RACE_ICONS[race.type]}</span>
                             <div>
@@ -114,6 +177,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
                                 <span>💨 {race.courseInfo.wind.label} {race.courseInfo.wind.speed} m/s</span>
                                 <span>🌡️ {race.courseInfo.temp} °C</span>
                                 <span>⚖️ points ×{race.weight}</span>
+                                {isNextRace && <span className="next-race-badge">🎯 Prochaine course</span>}
                               </div>
                             </div>
                           </div>

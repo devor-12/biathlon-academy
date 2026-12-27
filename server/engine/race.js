@@ -757,11 +757,12 @@ export class RaceSim {
       const teams = [];
       for (const [teamId, arr] of this.teamRunners.entries()) {
         const last = arr[arr.length - 1];
+        // Avancement réel de l'équipe : seule la jambe en cours (ou terminée) compte.
+        // Les relayeurs pas encore partis ne doivent pas être comptés avec leur distance de départ.
         const progress = Math.max(...arr.map((x) => {
-          const base = x.leg * this.legLen;
-          if (x.finished || x.legDone) return base + this.legLen;
-          if (!x.started) return base;
-          return base + clamp(x.dist - x.legStart, 0, this.legLen);
+          if (x.finished || x.legDone) return x.legStart + this.legLen;
+          if (!x.started) return 0;
+          return x.legStart + clamp(x.dist - x.legStart, 0, this.legLen);
         }));
         teams.push({
           teamId, arr, finished: !!last.finished, finishTime: last.finishTime ?? Infinity, progress, order: arr[0].index,

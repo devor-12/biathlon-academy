@@ -17,7 +17,7 @@ import {
 
 const TICK_MS = 200;
 const SIM_DT = 5; // 25x temps réel
-const FATIGUE_COST = { sprint: 9, pursuit: 11, individual: 17, mass: 13, relay: 8 };
+const FATIGUE_COST = { sprint: 6, pursuit: 7.5, individual: 11, mass: 8.5, relay: 5 };
 
 // Coût de fatigue d'une course. En relais, la fatigue est adaptée à la longueur
 // totale du relais et à la part courue par chaque relayeur (4 × 7,5 km = 30 km).
@@ -360,8 +360,8 @@ export function finalizeRace(raceId, sim) {
       for (const a of arr) {
         let mood = 0;
         let conf = 0;
-        if (hasLeader && !hasTrait(a, 'leader')) { mood += 0.5; conf += 0.8; }
-        if (hasJovial && !hasTrait(a, 'jovial')) { mood += 0.25; conf += 0.2; }
+        if (hasLeader && !hasTrait(a, 'leader')) { mood += 0.5; conf += 0.45; }
+        if (hasJovial && !hasTrait(a, 'jovial')) { mood += 0.25; conf += 0.1; }
         if (mood) {
           a.morale = clamp(round1((a.morale ?? a.teamConf ?? 50) + mood), 5, 100);
           a.teamConf = a.morale;

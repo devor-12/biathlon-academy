@@ -319,15 +319,16 @@ export function developWeekly(a, opts) {
   }
 
   // Récupération / fatigue (caractéristique Récupération + infrastructure + plan individuel)
+  // Récupération volontairement mesurée pour que la fatigue évolue progressivement.
   const recoveryAttr = a.attrs.recovery ?? 50;
-  let recovery = 9 + 4 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.16;
-  if (plan.intensity === 2) recovery -= 3;
-  else if (plan.intensity === 0) recovery += 2;
-  recovery += focus.recoveryBonus || 0;
-  if (hasTrait(a, 'travailleur')) recovery -= 2;
-  if (hasTrait(a, 'jovial')) recovery += 2;
-  if (hasTrait(a, 'stable')) recovery += 1;
-  if (!raced) recovery += 1;
+  let recovery = 6 + 2.5 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.11;
+  if (plan.intensity === 2) recovery -= 2;
+  else if (plan.intensity === 0) recovery += 1.5;
+  recovery += (focus.recoveryBonus || 0) * 0.65;
+  if (hasTrait(a, 'travailleur')) recovery -= 1.5;
+  if (hasTrait(a, 'jovial')) recovery += 1.5;
+  if (hasTrait(a, 'stable')) recovery += 0.75;
+  if (!raced) recovery += 0.75;
   a.fatigue = clamp(round1(a.fatigue - recovery), 0, 100);
 
   if (a.morale == null) a.morale = a.teamConf ?? 50;
@@ -336,10 +337,10 @@ export function developWeekly(a, opts) {
     round1(a.form + (50 + (a.confShort - 50) * 0.25 + (a.morale - 55) * 0.1 - a.form) * 0.14 + rng.gauss() * 3),
     5, 100,
   );
-  // Confiance longue : suit la confiance courte
-  a.confLong = clamp(round1(a.confLong + (a.confShort - a.confLong) * 0.08), 5, 100);
-  // La confiance courte revient vers la confiance longue
-  a.confShort = clamp(round1(a.confShort + (a.confLong - a.confShort) * 0.12), 5, 100);
+  // Confiance longue : suit la confiance courte, lentement
+  a.confLong = clamp(round1(a.confLong + (a.confShort - a.confLong) * 0.05), 5, 100);
+  // La confiance courte revient vers la confiance longue, lentement
+  a.confShort = clamp(round1(a.confShort + (a.confLong - a.confShort) * 0.08), 5, 100);
   a.teamConf = a.morale;
 
   a.value = computeValue(a);
@@ -372,11 +373,12 @@ export function applyRaceOutcome(a, { rank, fieldSize, expectedRank, points, fat
   const surprise = expectedRank - rank; // positif = meilleure perf que prévu
   const sensitivity = traitMoodScale(a);
   const stability = (1.25 - mental / 200) * (hasTrait(a, 'stable') ? 0.85 : 1); // mental élevé = variations plus faibles
-  let delta = clamp(surprise * 2.2 * sensitivity * stability, -22, 22);
+  // Impact modéré des résultats sur la confiance : quelques points au maximum par course.
+  let delta = clamp(surprise * 1.05 * sensitivity * stability, -9, 9);
   if (a.academy) delta = 0;
   if (!raced) delta = 0;
-  a.confShort = clamp(round1(a.confShort + delta + (raced ? 1 : 0)), 5, 100);
-  a.confLong = clamp(round1(a.confLong + (a.confShort - a.confLong) * (raced ? 0.18 : 0.05)), 5, 100);
+  a.confShort = clamp(round1(a.confShort + delta + (raced ? 0.3 : 0)), 5, 100);
+  a.confLong = clamp(round1(a.confLong + (a.confShort - a.confLong) * (raced ? 0.10 : 0.04)), 5, 100);
 
   if (raced) {
     // Moral : dépend des résultats, de la personnalité et du fait de courir sur son site préféré.
@@ -398,7 +400,7 @@ export function applyRaceOutcome(a, { rank, fieldSize, expectedRank, points, fat
     const recoveryAttr = a.attrs.recovery ?? 50;
     const fatigueMult = clamp(1.12 - recoveryAttr / 250, 0.72, 1.15);
     a.fatigue = clamp(
-      round1(a.fatigue + fatigueCost * fatigueMult + (hasTrait(a, 'travailleur') ? 2 : 0)),
+      round1(a.fatigue + fatigueCost * fatigueMult + (hasTrait(a, 'travailleur') ? 1 : 0)),
       0, 100,
     );
     let formDelta = rank <= 3 ? 4 : rank <= 10 ? 1.5 : (fieldSize > 0 && rank > fieldSize * 0.7 ? -2 : 0);

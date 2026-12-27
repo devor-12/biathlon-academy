@@ -1157,6 +1157,16 @@ input[type='checkbox'] {
   flex-wrap: wrap;
 }
 .cal-race.status-live { border-color: rgba(248, 113, 113, 0.5); }
+.calendar-head-tools { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.calendar-focus-btn { white-space: nowrap; }
+.cal-race.next-race { border-color: rgba(250, 204, 21, 0.65); background: rgba(250, 204, 21, 0.06); box-shadow: inset 3px 0 0 rgba(250, 204, 21, 0.75); }
+.cal-race.next-race:focus { outline: none; }
+.cal-race.next-race.next-race-flash { animation: next-race-pulse 1.4s ease-out; }
+@keyframes next-race-pulse {
+  0% { box-shadow: inset 3px 0 0 rgba(250, 204, 21, 0.75), 0 0 0 0 rgba(250, 204, 21, 0.55); }
+  100% { box-shadow: inset 3px 0 0 rgba(250, 204, 21, 0.75), 0 0 0 12px rgba(250, 204, 21, 0); }
+}
+.next-race-badge { color: #fde68a; font-weight: 700; }
 .cal-race-main { display: flex; gap: 10px; align-items: flex-start; flex: 1; min-width: 240px; }
 .cal-race-main strong { font-size: 13.5px; }
 .cal-race-meta { display: flex; gap: 9px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 4px; }
@@ -2072,6 +2082,7 @@ input[type='range'].effort-slider {
   .gh-game { display: none; }
   .sponsor-terms { grid-template-columns: 1fr 1fr; }
   .cal-event { grid-template-columns: 60px minmax(0, 1fr); }
+  .calendar-head-tools { align-items: flex-start; width: 100%; }
   .contract-actions { min-width: 0; }
   .dash-grid { grid-template-columns: 1fr 1fr; }
   .stat-card-value { font-size: 21px; }

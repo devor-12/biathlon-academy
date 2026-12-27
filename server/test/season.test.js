@@ -12,7 +12,7 @@ const {
   FACILITIES, facilityUpgradeCost, FACILITY_COST_MULTIPLIER,
 } = await import('../engine/data.js');
 const { formatTime, formatGap, RaceSim } = await import('../engine/race.js');
-const { teamStatuses, applyRaceOutcome, weeklyMoraleUpdate, applyStageParticipation } = await import('../engine/athletes.js');
+const { teamStatuses, applyRaceOutcome, weeklyMoraleUpdate, applyStageParticipation, developWeekly } = await import('../engine/athletes.js');
 
 function log(...a) {
   console.log(...a);
@@ -584,6 +584,7 @@ if (pendingRace) {
 
 // Moral : variations ralenties, participation aux étapes et classement cohérent
 {
+  const { createRng: makeWeeklyRng } = await import('../engine/rng.js');
   const baseAttrs = {
     sprint: 55, endurance: 55, speed: 55, power: 55, aspiration: 55, mental: 55, recovery: 50,
     pronePrecision: 55, standingPrecision: 55, proneSpeed: 55, standingSpeed: 55,
@@ -598,6 +599,20 @@ if (pendingRace) {
   const racedA = mkMoral({ morale: 50 });
   applyRaceOutcome(racedA, { rank: 1, fieldSize: 20, expectedRank: 20, points: 100, fatigueCost: 10, raced: true, venue: 'Annecy', category: 3 });
   assert(racedA.morale - 50 <= 5 && racedA.morale - 50 >= 4, `victoire inattendue : moral modéré (+${(racedA.morale - 50).toFixed(1)} pts)`);
+  // Confiance et fatigue : impact modéré des résultats et évolution progressive
+  const moderate = mkMoral({ morale: 50, fatigue: 0, confShort: 50, confLong: 50 });
+  applyRaceOutcome(moderate, { rank: 1, fieldSize: 20, expectedRank: 20, points: 100, fatigueCost: 6, raced: true, venue: 'Annecy', category: 3 });
+  assert(moderate.confShort - 50 > 0 && moderate.confShort - 50 <= 10, `confiance courte : gain plafonné après une victoire inattendue (+${(moderate.confShort - 50).toFixed(1)} pts)`);
+  assert(moderate.confLong - 50 < 2, `confiance longue : ne suit la confiance courte que lentement (+${(moderate.confLong - 50).toFixed(1)} pts)`);
+  assert(moderate.fatigue > 0 && moderate.fatigue <= 6, `fatigue : coût de course modéré (+${moderate.fatigue.toFixed(1)} pts)`);
+  const badRace = mkMoral({ morale: 50, fatigue: 0, confShort: 50, confLong: 50 });
+  applyRaceOutcome(badRace, { rank: 20, fieldSize: 20, expectedRank: 1, points: 0, fatigueCost: 6, raced: true, venue: 'Annecy', category: 3 });
+  assert(50 - badRace.confShort <= 10, `confiance courte : perte plafonnée après une contre-performance (-${(50 - badRace.confShort).toFixed(1)} pts)`);
+  const weeklyFatigue = mkMoral({ fatigue: 60 });
+  developWeekly(weeklyFatigue, {
+    rng: makeWeeklyRng(77), plan: { intensity: 1, focus: 'equilibre' }, infra: { training: 2, shooting: 1, gym: 1, recovery: 1 }, raced: true,
+  });
+  assert(60 - weeklyFatigue.fatigue <= 7 && 60 - weeklyFatigue.fatigue >= 4, `récupération hebdomadaire mesurée (-${(60 - weeklyFatigue.fatigue).toFixed(1)} pts)`);
   const weeklyA = mkMoral({ morale: 20, fatigue: 0 });
   weeklyMoraleUpdate(weeklyA, { raced: false, status: null, teamMaxRaces: 0 });
   assert(weeklyA.morale - 20 <= 2.1, `retour vers la base hebdomadaire ralenti (+${(weeklyA.morale - 20).toFixed(1)} pts)`);
@@ -657,11 +672,31 @@ if (pendingRace) {
     teamRanks.get('A0:0') === teamRanks.get('A1:1') && teamRanks.get('A0:0') === teamRanks.get('A2:2') && teamRanks.get('A0:0') === teamRanks.get('A3:3'),
     'relais : tous les relayeurs d’une équipe partagent le rang affiché',
   );
+  // Le classement live en relais doit suivre l’avancement réel (pas l’ordre de création des équipes).
+  const relayLiveSim = new RaceSim({ race: { id: 'unit-relay-live-rank', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(30) });
+  for (let i = 0; i < 12; i++) relayLiveSim.step(5);
+  const rA0 = relayLiveSim.runners.find((r) => r.key === 'A0:0');
+  const rB0 = relayLiveSim.runners.find((r) => r.key === 'B0:0');
+  rA0.dist = 500;
+  rB0.dist = 900;
+  const liveRelayRanks = relayLiveSim.computeRanks();
+  assert(
+    liveRelayRanks.get('B0:0') === 1 && liveRelayRanks.get('A0:0') === 2 && liveRelayRanks.get('B3:3') === 1,
+    'relais : le rang live suit l’avancement réel de l’équipe (les relayeurs pas encore partis ne comptent pas)',
+  );
+  // Passage de relais : l’équipe qui a terminé sa jambe et dont le relayeur suivant est parti reste classée sur son avancement.
+  rA0.legDone = true;
+  const rA1 = relayLiveSim.runners.find((r) => r.key === 'A1:1');
+  rA1.started = true;
+  rA1.dist = rA1.legStart + 250;
+  const postHandoffRanks = relayLiveSim.computeRanks();
+  assert(postHandoffRanks.get('A1:1') === 1 && postHandoffRanks.get('B0:0') === 2, 'relais : classement cohérent après passage de relais');
+  for (const r of relayLiveSim.runners) { r.dist = r.legStart; r.started = r.leg === 0; r.legDone = false; }
   const relaySim = new RaceSim({ race: { id: 'unit-relay', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(31) });
   assert(Math.abs(relaySim.raceLengthFactor - 3) < 1e-9 && Math.abs(relaySim.relayEffortBonus - 0.08) < 1e-9 && Math.abs(relaySim.relayEnergyFactor - 1.3) < 1e-9,
     'relais : effort et dépense d’énergie adaptés à la longueur totale (30 km)');
-  assert(Math.abs(RS.fatigueCostFor({ type: 'relay' }, relayCourse) - 12) < 0.05 && RS.fatigueCostFor({ type: 'sprint' }, sprCourse) === 9,
-    'relais : fatigue de course portée à 12 (contre 8 de base), courses courtes inchangées');
+  assert(Math.abs(RS.fatigueCostFor({ type: 'relay' }, relayCourse) - 7.5) < 0.05 && RS.fatigueCostFor({ type: 'sprint' }, sprCourse) === 6,
+    'relais : fatigue de course adaptée (7,5) et coûts de course modérés');
   {
     const relayDrainA = new RaceSim({ race: { id: 'unit-relay-drain-a', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(37) });
     const relayDrainB = new RaceSim({ race: { id: 'unit-relay-drain-b', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(37) });
