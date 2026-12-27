@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS athletes (
   season_races INTEGER DEFAULT 0,
   academy INTEGER DEFAULT 0,
   retained INTEGER DEFAULT 0,
-  retired INTEGER DEFAULT 0
+  retired INTEGER DEFAULT 0,
+  transfer_listed INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS standings (
   game_id TEXT,
@@ -171,11 +172,32 @@ CREATE TABLE IF NOT EXISTS news (
   message TEXT,
   created_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS training_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id TEXT NOT NULL,
+  athlete_id TEXT NOT NULL,
+  season INTEGER,
+  event_index INTEGER,
+  week INTEGER,
+  label TEXT,
+  reason TEXT,
+  overall REAL,
+  attrs TEXT,
+  form REAL,
+  fatigue REAL,
+  morale REAL,
+  value INTEGER,
+  salary INTEGER,
+  season_points REAL,
+  created_at INTEGER
+);
 CREATE INDEX IF NOT EXISTS idx_athletes_game ON athletes(game_id, team_id);
 CREATE INDEX IF NOT EXISTS idx_races_game ON races(game_id, season, event_index, country, division);
 CREATE INDEX IF NOT EXISTS idx_sponsors_game ON sponsors(game_id, team_id, season);
 CREATE INDEX IF NOT EXISTS idx_offers_game ON offers(game_id, status);
 CREATE INDEX IF NOT EXISTS idx_stage_reg ON stage_registrations(game_id, season, event_index);
+CREATE INDEX IF NOT EXISTS idx_training_history_athlete ON training_history(game_id, athlete_id, id);
+CREATE INDEX IF NOT EXISTS idx_training_history_game ON training_history(game_id);
 `);
 
 // Migrations de schéma douces pour les bases déjà existantes.
@@ -190,6 +212,7 @@ ensureColumn('athletes', 'training', 'TEXT');
 ensureColumn('races', 'category', 'INTEGER');
 ensureColumn('races', 'race_date', 'TEXT');
 ensureColumn('races', 'venue', 'TEXT');
+ensureColumn('athletes', 'transfer_listed', 'INTEGER DEFAULT 0');
 
 export const get = (sql, ...params) => db.prepare(sql).get(...params);
 export const all = (sql, ...params) => db.prepare(sql).all(...params);

@@ -15,9 +15,25 @@ const PACK_TARGET_GAP = 5;
 export function formatTime(sec) {
   if (sec == null || !isFinite(sec)) return '—';
   const s = Math.max(0, Math.round(sec));
-  const m = Math.floor(s / 60);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
-  return `${m}:${String(r).padStart(2, '0')}`;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+// Écart lisible à la seconde près (ou en minutes/secondes au-delà d'une minute).
+// Un écart positif inférieur à la demi-seconde reste affiché +1 s plutôt que 0.
+export function formatGap(sec) {
+  if (sec == null || !isFinite(sec)) return '—';
+  const raw = Math.max(0, Number(sec));
+  if (raw <= 0) return '—';
+  const s = Math.max(1, Math.round(raw));
+  if (s < 60) return `+${s} s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `+${m}:${String(r).padStart(2, '0')}`;
 }
 
 const POINTS = [90, 75, 60, 50, 45, 40, 36, 32, 29, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
@@ -53,6 +69,12 @@ export class RaceSim {
     this.legCount = this.isRelay ? this.def.legs : 1;
     this.legLen = this.isRelay ? this.def.legDistance : course.total;
     this.total = course.total;
+    // Adaptation des courses de relais à la longueur totale du relais : la course
+    // de 4 × 7,5 km est plus longue qu'un sprint, chaque relayeur skie sa jambe
+    // avec un effort de base et une dépense d'énergie ajustés à cette distance.
+    this.raceLengthFactor = this.isRelay ? clamp(this.total / 10000, 1, 4) : 1;
+    this.relayEffortBonus = this.isRelay ? clamp(0.04 * (this.raceLengthFactor - 1), 0, 0.08) : 0;
+    this.relayEnergyFactor = this.isRelay ? 0.85 + 0.15 * this.raceLengthFactor : 1;
     this.wind = windInfo(course.wind);
     this.t = 0;
     this.done = false;
@@ -140,6 +162,7 @@ export class RaceSim {
       manualEffort: 0.7,
       manualMin: 0.6,
       manualMax: 0.9,
+      shootSpeed: null,
       autoBase: base,
       noise: 0,
       attrs: eff,
@@ -172,6 +195,9 @@ export class RaceSim {
       ahead: null,
       aheadGap: null,
       prevSpeed: 0,
+      avgSpeed: 0,
+      skied: 0,
+      skiTime: 0,
       segIdx: 0,
     };
   }
@@ -184,6 +210,40 @@ export class RaceSim {
 
   displayTime(r) {
     return round1(this.elapsedOf(r));
+  }
+
+  // Temps affiché en direct : temps intermédiaire écoulé depuis le départ pour
+  // les départs échelonnés, temps de course depuis le coup de pistolet sinon.
+  liveTime(r) {
+    if (r.finished) return this.displayTime(r);
+    if (!r.started) return 0;
+    if (this.intervalStart) return round1(Math.max(0, this.t - (r.startAt || 0)));
+    return round1(this.t);
+  }
+
+  // Estimation du temps restant avant l'arrivée (tirs, boucles et distance restante).
+  remainingTime(r) {
+    if (r.finished || r.legDone) return 0;
+    const rem = Math.max(0, r.legEnd - r.dist);
+    const estSpeed = Math.max(3.2, r.avgSpeed || r.speed || 4.8);
+    let extra = 0;
+    if (r.inRange) {
+      extra += Math.max(0, r.rangeLeft);
+      if (this.penaltyMode === 'loop' && r.pendingPenalty) {
+        extra += (r.pendingPenalty * this.penaltyLoop) / Math.max(3.4, this.penaltySpeed(r));
+      }
+      extra += rem / estSpeed;
+    } else if (r.inPenalty) {
+      extra += Math.max(0, r.penaltyLeft) / Math.max(3.4, this.penaltySpeed(r));
+      extra += rem / Math.max(3.2, r.speed || 4.8);
+    } else {
+      extra += rem / estSpeed;
+    }
+    if (this.isRelay && r.leg < this.legCount - 1) {
+      const legsLeft = this.legCount - 1 - r.leg;
+      extra += legsLeft * (this.legLen / 4.8);
+    }
+    return extra;
   }
 
   penaltySpeed(r) {
@@ -205,7 +265,7 @@ export class RaceSim {
 
   autoEffort(r, seg) {
     const frac = clamp((r.legEnd - r.dist) / this.legLen, 0, 1);
-    let e = r.autoBase + r.noise;
+    let e = r.autoBase + r.noise + this.relayEffortBonus;
     if (r.energy < 28 && frac > 0.15) e -= 0.14;
     else if (r.energy < 48 && frac > 0.4) e -= 0.07;
     if (frac < 0.1) e += 0.28;
@@ -272,11 +332,35 @@ export class RaceSim {
     return Math.max(1.0, v);
   }
 
-  enterRange(r, stop) {
+  // Rapidité de tir réglée par le manager (0 = très lent et précis, 100 = très rapide
+  // et imprécis, null = automatique/neutre). La précision du tir en dépend directement.
+  shootRapidity(r) {
+    return r.shootSpeed == null ? 50 : clamp(r.shootSpeed, 0, 100);
+  }
+
+  setShootSpeed(athleteId, speed) {
+    const rs = this.runners.filter((r) => r.athleteId === athleteId);
+    if (!rs.length) return false;
+    if (speed === null || speed === undefined || speed === 'auto') {
+      for (const r of rs) r.shootSpeed = null;
+      return true;
+    }
+    const value = Number(speed);
+    if (!Number.isFinite(value)) return false;
+    const v = clamp(value, 0, 100);
+    for (const r of rs) r.shootSpeed = v;
+    return true;
+  }
+
+  // Entrée d'un coureur/tour au pas de tir à l'instant exact (utile aux temps intermédiaires).
+  enterRange(r, stop, atT = null) {
     const isProne = stop.shoot === 'prone';
     const rangeStageIndex = stop.lap != null ? stop.lap : r.leg * this.lapsPerLeg;
+    const runT = atT != null ? atT : this.t;
     const prec = isProne ? r.attrs.pronePrecision : r.attrs.standingPrecision;
     const spd = isProne ? r.attrs.proneSpeed : r.attrs.standingSpeed;
+    const rapidity = this.shootRapidity(r);
+    const rapidityDelta = (rapidity - 50) / 50; // -1 (lent) .. +1 (rapide)
     const w = this.wind;
     const windPenalty =
       w.cross * (isProne ? 0.014 : 0.024) * clamp(1.25 - prec / 180, 0.35, 1.2) + Math.max(0, w.head) * (isProne ? 0.004 : 0.007);
@@ -284,7 +368,9 @@ export class RaceSim {
     const confBonus = (r.confShort - 50) / 450;
     const mentalBonus = (r.mental - 50) / 650;
     const base = isProne ? 0.94 : 0.87;
-    const p = clamp(base + (prec - 50) / 210 + confBonus + mentalBonus - windPenalty - fatPenalty, 0.12, 0.985);
+    // Tirer plus vite dégrade la précision, tirer plus lentement l'améliore.
+    const speedAccuracyDelta = -rapidityDelta * 0.085;
+    const p = clamp(base + (prec - 50) / 210 + confBonus + mentalBonus - windPenalty - fatPenalty + speedAccuracyDelta, 0.05, 0.985);
     const shots = [];
     let misses = 0;
     for (let s = 0; s < 5; s++) {
@@ -292,8 +378,8 @@ export class RaceSim {
       shots.push(hit ? 1 : 0);
       if (!hit) misses++;
     }
-    let shootTime = (isProne ? 20 : 24) - (spd - 50) * 0.07 + r.fatigue * 0.035 + (this.rng() - 0.5) * 3;
-    shootTime = clamp(shootTime, 11, 42);
+    let shootTime = (isProne ? 20 : 24) - (spd - 50) * 0.07 + r.fatigue * 0.035 + (this.rng() - 0.5) * 3 - rapidityDelta * 9;
+    shootTime = clamp(shootTime, 6, 60);
     const loopPenalty = this.penaltyMode === 'loop';
     const penValue = loopPenalty ? this.penaltyLoop : this.penaltySeconds;
     r.rangeTotal = round1(loopPenalty ? shootTime : shootTime + misses * this.penaltySeconds);
@@ -305,34 +391,38 @@ export class RaceSim {
     r.pendingPenalty = loopPenalty ? misses : 0;
     r.speed = 0;
     // Temps intermédiaire à l'entrée du pas de tir (fin de la boucle).
-    const elapsed = round1(this.intervalStart ? Math.max(0, this.t - (r.startAt || 0)) : this.t);
+    const elapsed = round1(this.intervalStart ? Math.max(0, runT - (r.startAt || 0)) : runT);
     const prev = r.splits.length ? r.splits[r.splits.length - 1].elapsed : 0;
     const splitLap = (stop.lap % this.lapsPerLeg) + 1;
-    const split = { lap: splitLap, laps: this.lapsPerLeg, stage: stop.shoot, elapsed, lapTime: round1(elapsed - prev) };
+    const split = { lap: splitLap, laps: this.lapsPerLeg, leg: r.leg, stage: stop.shoot, elapsed, lapTime: round1(elapsed - prev) };
     r.splits.push(split);
-    this.pendingEvents.push({ k: r.key, type: 'split', ...split, t: round1(this.t) });
+    // Classe immédiatement les temps intermédiaires déjà connus sur ce tour.
+    this.rankSplits();
+    this.pendingEvents.push({ k: r.key, type: 'split', ...split, t: round1(runT) });
     return {
       k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses,
-      pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, t: round1(this.t),
+      pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, t: round1(runT),
       lap: rangeStageIndex, lapIndex: rangeStageIndex, leg: r.leg,
     };
   }
 
-  finishLeg(r, events) {
+  finishLeg(r, events, atT = null) {
+    const at = atT != null ? atT : this.t;
     r.speed = 0;
     if (this.isRelay && r.leg < this.legCount - 1) {
       r.legDone = true;
-      r.legFinishTime = round1(this.t);
+      r.legFinishTime = round1(at);
       const next = this.teamRunners.get(r.teamId).find((x) => x.leg === r.leg + 1);
       if (next) {
-        next.startAt = this.t;
+        next.startAt = at;
         next.dist = next.legStart;
         next.started = true;
+        next._relayReadyAt = at;
       }
       events.push({
         k: r.key,
         type: 'handoff',
-        t: round1(this.t),
+        t: round1(at),
         fromKey: r.key,
         toKey: next?.key || null,
         fromName: r.name,
@@ -341,26 +431,41 @@ export class RaceSim {
         teamName: r.teamName,
         leg: r.leg,
         nextLeg: next ? next.leg : null,
-        legTime: round1(this.t),
+        legTime: round1(at),
       });
     } else {
       r.finished = true;
-      r.finishTime = round1(this.t);
+      r.finishTime = round1(at);
       r.dist = r.legEnd;
-      events.push({ k: r.key, type: 'finish', t: round1(this.t), time: this.displayTime(r) });
+      events.push({ k: r.key, type: 'finish', t: round1(at), time: this.displayTime(r) });
     }
+  }
+
+  updateNoise(r) {
+    const noiseFactor = r.stable ? 0.65 : 1;
+    r.noise = clamp(
+      (r.noise * 0.985 + (this.rng() - 0.5) * 0.006) * noiseFactor + (r.inconsistent ? (this.rng() - 0.5) * 0.022 : 0),
+      -0.08,
+      0.08,
+    );
   }
 
   step(dt) {
     if (this.done) return;
-    this.t = round2(this.t + dt);
+    const oldT = this.t;
+    const newT = round2(oldT + dt);
     const events = this.pendingEvents;
+    const moveFrom = new Map();
+    const noiseDone = new Set();
 
+    // Départ des coureurs dont l'heure de départ tombe dans ce pas de temps.
     for (const r of this.runners) {
-      if (!r.started && !r.finished && !r.legDone && this.t >= r.startAt) {
+      if (!r.started && !r.finished && !r.legDone && r.startAt <= newT) {
         r.started = true;
         r.dist = r.legStart;
-        events.push({ k: r.key, type: 'start', t: round1(this.t), startAt: round1(r.startAt || 0) });
+        const st = Math.max(oldT, r.startAt || 0);
+        moveFrom.set(r, st);
+        events.push({ k: r.key, type: 'start', t: round1(st), startAt: round1(r.startAt || 0) });
       }
     }
 
@@ -387,89 +492,138 @@ export class RaceSim {
     }
 
     for (const r of this.runners) r.prevSpeed = r.speed;
+
     for (const r of this.runners) {
       if (r.finished || r.legDone || !r.started) continue;
-      if (r.inRange) {
-        r.energy = clamp(r.energy + dt * 0.035, 0, 100);
-        r.rangeLeft = Math.max(0, r.rangeLeft - dt);
-        if (r.rangeLeft <= 0) {
-          r.inRange = false;
-          r.stage = null;
-          const misses = r.pendingPenalty || 0;
-          r.pendingPenalty = 0;
-          if (misses > 0 && this.penaltyMode === 'loop') {
-            // Une boucle de pénalité de 150 m par cible manquée (parcours réel, pas de temps ajouté).
-            r.inPenalty = true;
-            r.penaltyTotal = misses * this.penaltyLoop;
-            r.penaltyLeft = r.penaltyTotal;
-            r.rangeLeft = r.penaltyTotal;
-            r.rangeTotal = r.penaltyTotal;
-            r.speed = 0;
-            events.push({
-              k: r.key, type: 'penalty', misses, loops: misses, distance: r.penaltyTotal,
-              loop: this.penaltyLoop, t: round1(this.t), leg: r.leg,
-            });
+      let curT = moveFrom.get(r) ?? oldT;
+      if (r._relayReadyAt != null) {
+        curT = Math.max(curT, r._relayReadyAt);
+        r._relayReadyAt = null;
+      }
+      let guard = 0;
+      while (curT < newT - 1e-9 && !r.finished && !r.legDone && guard++ < 60) {
+        let avail = newT - curT;
+        if (r.inRange) {
+          const stepTime = Math.min(avail, Math.max(0, r.rangeLeft));
+          r.energy = clamp(r.energy + stepTime * 0.035, 0, 100);
+          r.rangeLeft = Math.max(0, r.rangeLeft - stepTime);
+          curT += stepTime;
+          if (r.rangeLeft <= 1e-9) {
+            r.inRange = false;
+            r.stage = null;
+            const misses = r.pendingPenalty || 0;
+            r.pendingPenalty = 0;
+            if (misses > 0 && this.penaltyMode === 'loop') {
+              r.inPenalty = true;
+              r.penaltyTotal = misses * this.penaltyLoop;
+              r.penaltyLeft = r.penaltyTotal;
+              r.rangeLeft = r.penaltyTotal;
+              r.rangeTotal = r.penaltyTotal;
+              r.speed = 0;
+              events.push({
+                k: r.key, type: 'penalty', misses, loops: misses, distance: r.penaltyTotal,
+                loop: this.penaltyLoop, t: round1(curT), leg: r.leg,
+              });
+            }
           }
+          if (stepTime <= 1e-12 && r.inRange) break;
+          continue;
         }
-        continue;
-      }
-      if (r.inPenalty) {
-        const vPen = this.penaltySpeed(r);
-        const aPen = r.attrs;
-        r.speed = vPen;
-        r.effort = 1;
-        let drainPen = (0.012 + 0.022 * Math.pow((aPen.speed || 50) / 100, 1.2)) * (1.35 - (aPen.endurance || 50) / 160);
-        drainPen *= 1 + r.fatigue / 400;
-        r.energy = clamp(r.energy - drainPen * dt, 0, 100);
-        r.penaltyLeft -= vPen * dt;
-        r.rangeLeft = Math.max(0, r.penaltyLeft);
-        if (r.penaltyLeft <= 0) {
-          r.inPenalty = false;
-          r.penaltyLeft = 0;
-          r.rangeLeft = 0;
-          r.rangeTotal = 0;
-          r.speed = 0;
-          events.push({ k: r.key, type: 'penaltyEnd', t: round1(this.t), leg: r.leg });
+        if (r.inPenalty) {
+          const vPen = this.penaltySpeed(r);
+          const aPen = r.attrs;
+          r.speed = vPen;
+          r.effort = 1;
+          let drainPen = (0.012 + 0.022 * Math.pow((aPen.speed || 50) / 100, 1.2)) * (1.35 - (aPen.endurance || 50) / 160);
+          drainPen *= 1 + r.fatigue / 400;
+          const moveTime = vPen > 0 ? Math.min(avail, Math.max(0, r.penaltyLeft) / vPen) : avail;
+          r.energy = clamp(r.energy - drainPen * moveTime, 0, 100);
+          r.penaltyLeft = Math.max(0, r.penaltyLeft - vPen * moveTime);
+          r.rangeLeft = Math.max(0, r.penaltyLeft);
+          curT += moveTime;
+          if (r.penaltyLeft <= 1e-9) {
+            r.inPenalty = false;
+            r.penaltyLeft = 0;
+            r.rangeLeft = 0;
+            r.rangeTotal = 0;
+            r.speed = 0;
+            events.push({ k: r.key, type: 'penaltyEnd', t: round1(curT), leg: r.leg });
+          }
+          if (moveTime <= 1e-12 && r.inPenalty) break;
+          continue;
         }
-        continue;
-      }
-      const noiseFactor = r.stable ? 0.65 : 1;
-      r.noise = clamp(
-        (r.noise * 0.985 + (this.rng() - 0.5) * 0.006) * noiseFactor + (r.inconsistent ? (this.rng() - 0.5) * 0.022 : 0),
-        -0.08,
-        0.08,
-      );
-      const seg = this.segmentFor(r);
-      r.effort = r.manual
-        ? (this.pack ? this.manualPackEffort(r, seg) : clamp(r.manualEffort, 0.3, 1.0))
-        : this.autoEffort(r, seg);
-      const v = this.computeSpeed(r, seg);
-      r.speed = v;
 
-      // Dépense d'énergie (l'aspiration réduit la dépense derrière un skieur)
-      const a = r.attrs;
-      const i = r.effort;
-      let drain = (0.006 + 0.04 * Math.pow(i, 1.9)) * (1.35 - a.endurance / 160) * (1 + Math.max(seg.grad, 0) * 0.06);
-      if (i > 0.9) drain *= 1 + (i - 0.9) * 3;
-      const draftSave = r.draft * (0.08 + 0.24 * (a.aspiration / 100));
-      drain *= 1 - draftSave;
-      drain *= 1 + r.fatigue / 400;
-      r.energy = clamp(r.energy - drain * dt, 0, 100);
+        if (!noiseDone.has(r.key)) {
+          noiseDone.add(r.key);
+          this.updateNoise(r);
+        }
+        const seg = this.segmentFor(r);
+        r.effort = r.manual
+          ? (this.pack ? this.manualPackEffort(r, seg) : clamp(r.manualEffort, 0.3, 1.0))
+          : this.autoEffort(r, seg);
+        const v = this.computeSpeed(r, seg);
+        r.speed = v;
 
-      let nd = r.dist + v * dt;
-      const stop = r.stops[r.nextStopIdx];
-      if (stop && nd >= stop.start) {
-        r.dist = stop.start;
-        r.nextStopIdx++;
-        events.push(this.enterRange(r, stop));
-      } else if (nd >= r.legEnd) {
-        r.dist = r.legEnd;
-        this.finishLeg(r, events);
-      } else {
-        r.dist = nd;
+        // Dépense d'énergie (l'aspiration réduit la dépense derrière un skieur)
+        const a = r.attrs;
+        const i = r.effort;
+        let drain = (0.006 + 0.04 * Math.pow(i, 1.9)) * (1.35 - a.endurance / 160) * (1 + Math.max(seg.grad, 0) * 0.06);
+        if (i > 0.9) drain *= 1 + (i - 0.9) * 3;
+        const draftSave = r.draft * (0.08 + 0.24 * (a.aspiration / 100));
+        drain *= 1 - draftSave;
+        drain *= 1 + r.fatigue / 400;
+        drain *= this.relayEnergyFactor;
+
+        const stop = r.stops[r.nextStopIdx];
+        const toStop = stop ? stop.start - r.dist : Infinity;
+        if (stop && toStop <= 1e-9) {
+          r.dist = stop.start;
+          r.nextStopIdx++;
+          events.push(this.enterRange(r, stop, curT));
+          continue;
+        }
+        const toEnd = r.legEnd - r.dist;
+        if (toEnd <= 1e-9) {
+          r.dist = r.legEnd;
+          this.finishLeg(r, events, curT);
+          break;
+        }
+        if (v <= 1e-9) {
+          curT = newT;
+          break;
+        }
+        const stopFirst = stop && toStop <= toEnd;
+        const target = stopFirst ? toStop : toEnd;
+        const timeToTarget = Math.max(0, target) / v;
+        if (timeToTarget <= avail + 1e-9) {
+          const dtMove = Math.min(avail, Math.max(0, timeToTarget));
+          r.energy = clamp(r.energy - drain * dtMove, 0, 100);
+          r.skied += v * dtMove;
+          r.skiTime += dtMove;
+          r.avgSpeed = r.skiTime > 0 ? r.skied / r.skiTime : v;
+          curT += dtMove;
+          if (stopFirst) {
+            r.dist = stop.start;
+            r.nextStopIdx++;
+            events.push(this.enterRange(r, stop, curT));
+          } else {
+            r.dist = r.legEnd;
+            this.finishLeg(r, events, curT);
+            break;
+          }
+          continue;
+        }
+        const move = v * avail;
+        r.energy = clamp(r.energy - drain * avail, 0, 100);
+        r.dist += move;
+        r.skied += move;
+        r.skiTime += avail;
+        r.avgSpeed = r.skied / r.skiTime;
+        curT = newT;
       }
     }
 
+    this.t = newT;
     // Sécurité : si la course s'éternise, on termine de force
     const allDone = this.runners.filter((r) => r.leg === this.legCount - 1).every((r) => r.finished);
     if (allDone) {
@@ -545,47 +699,152 @@ export class RaceSim {
     return true;
   }
 
+  // Classe les temps intermédiaires par tour (et par jambe en relais) au sein
+  // des athlètes déjà passés au point de chronométrage.
+  rankSplits() {
+    const groups = new Map();
+    for (const r of this.runners) {
+      for (const sp of r.splits) {
+        const key = `${sp.leg || 0}:${sp.lap}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push({ r, sp });
+      }
+    }
+    for (const arr of groups.values()) {
+      arr.sort((a, b) => a.sp.elapsed - b.sp.elapsed || a.r.index - b.r.index);
+      const best = arr[0]?.sp.elapsed ?? 0;
+      arr.forEach((x, i) => {
+        x.sp.rank = i + 1;
+        x.sp.gap = round1(Math.max(0, x.sp.elapsed - best));
+      });
+    }
+    // Les événements de passage déjà en file (pas encore envoyés au client)
+    // partagent la même référence de split : on reporte le rang/écart courant.
+    for (const ev of this.pendingEvents) {
+      if (ev.type !== 'split') continue;
+      const r = this.runners.find((x) => x.key === ev.k);
+      const sp = r?.splits.find((x) => (x.leg || 0) === (ev.leg || 0) && x.lap === ev.lap && x.stage === ev.stage && x.elapsed === ev.elapsed);
+      if (sp) {
+        ev.rank = sp.rank;
+        ev.gap = sp.gap;
+      }
+    }
+    return groups;
+  }
+
   computeRanks() {
     const rankByKey = new Map();
     if (this.isRelay) {
       const teams = [];
       for (const [teamId, arr] of this.teamRunners.entries()) {
         const last = arr[arr.length - 1];
-        if (last.finished) {
-          teams.push({ teamId, time: last.finishTime, done: true, last });
-        } else {
-          // Estimation du temps d'arrivée de l'équipe : temps déjà écoulé + tronçons restants
-          // des relayeurs en cours/à venir (en tenant compte d'un tir ou d'une boucle de pénalité en cours).
-          let projected = this.t;
+        const progress = Math.max(...arr.map((x) => {
+          const base = x.leg * this.legLen;
+          if (x.finished || x.legDone) return base + this.legLen;
+          if (!x.started) return base;
+          return base + clamp(x.dist - x.legStart, 0, this.legLen);
+        }));
+        teams.push({
+          teamId, arr, finished: !!last.finished, finishTime: last.finishTime ?? Infinity, progress, order: arr[0].index,
+        });
+      }
+      // Classement réel : les équipes arrivées par temps, puis les équipes en
+      // course par avancement effectif sur le parcours (et non une projection).
+      teams.sort((a, b) => {
+        if (a.finished && b.finished) return a.finishTime - b.finishTime || a.order - b.order;
+        if (a.finished) return -1;
+        if (b.finished) return 1;
+        return b.progress - a.progress || a.order - b.order;
+      });
+      teams.forEach((tm, idx) => {
+        for (const x of tm.arr) rankByKey.set(x.key, idx + 1);
+      });
+      return rankByKey;
+    }
+
+    const arr = [...this.runners];
+    arr.sort((a, b) => {
+      if (this.intervalStart) {
+        // Sprint / individuel : la vraie place est celle du temps total de course.
+        // Un arrivé garde son temps réel, un coureur en piste est classé sur son
+        // temps projeté et un coureur pas encore parti sur son temps prévu.
+        const pa = this.projection(a);
+        const pb = this.projection(b);
+        if (Math.abs(pa - pb) > 1e-9) return pa - pb;
+        if (a.finished && !b.finished) return -1;
+        if (!a.finished && b.finished) return 1;
+        return (a.startAt ?? 0) - (b.startAt ?? 0) || a.index - b.index;
+      }
+      // Départs groupés : les arrivés par temps de course, puis la place réelle
+      // sur le parcours (avancement effectif).
+      if (a.finished && b.finished) {
+        return this.displayTime(a) - this.displayTime(b) || (a.finishTime ?? 0) - (b.finishTime ?? 0) || a.index - b.index;
+      }
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      if (a.started && !b.started) return -1;
+      if (!a.started && b.started) return 1;
+      if (!a.started && !b.started) return (a.startAt ?? Infinity) - (b.startAt ?? Infinity) || a.index - b.index;
+      return b.dist - a.dist || a.index - b.index;
+    });
+    arr.forEach((r, idx) => rankByKey.set(r.key, idx + 1));
+    return rankByKey;
+  }
+
+  // Écarts au leader en secondes (précision 0,1 s) pour l'affichage live.
+  computeGaps(rankByKey = this.computeRanks()) {
+    const gaps = {};
+    if (this.isRelay) {
+      let leaderTeam = null;
+      let leaderProjection = Infinity;
+      const projByTeam = new Map();
+      for (const [teamId, arr] of this.teamRunners.entries()) {
+        const last = arr[arr.length - 1];
+        let projected;
+        if (last.finished) projected = last.finishTime;
+        else {
+          projected = this.t;
           for (const x of arr) {
             if (x.finished || x.legDone) continue;
             if (x.inRange) {
               projected += Math.max(0, x.rangeLeft);
-              const remAfterRange = Math.max(0, x.legEnd - x.dist);
-              projected += remAfterRange / Math.max(3.4, x.speed || 4.8);
+              projected += Math.max(0, x.legEnd - x.dist) / Math.max(3.4, x.speed || 4.8);
             } else if (x.inPenalty) {
               if (x.penaltyLeft > 0) projected += x.penaltyLeft / Math.max(3.4, this.penaltySpeed(x));
-              const remAfterPenalty = Math.max(0, x.legEnd - x.dist);
-              projected += remAfterPenalty / 4.8;
+              projected += Math.max(0, x.legEnd - x.dist) / 4.8;
             } else {
               const from = x.started ? x.dist : x.legStart;
-              const rem = Math.max(0, x.legEnd - from);
-              const spd = Math.max(3.2, x.speed || 4.8);
-              projected += rem / spd;
+              projected += Math.max(0, x.legEnd - from) / Math.max(3.2, x.speed || 4.8);
             }
           }
-          teams.push({ teamId, time: projected, done: false, last });
+        }
+        projByTeam.set(teamId, projected);
+        if (rankByKey.get(arr[0].key) === 1) {
+          leaderTeam = teamId;
+          leaderProjection = projected;
         }
       }
-      teams.sort((a, b) => a.time - b.time || a.teamId.localeCompare(b.teamId));
-      teams.forEach((tm, idx) => {
-        for (const x of this.teamRunners.get(tm.teamId)) rankByKey.set(x.key, idx + 1);
-      });
-    } else {
-      const arr = [...this.runners].sort((a, b) => this.projection(a) - this.projection(b));
-      arr.forEach((r, idx) => rankByKey.set(r.key, idx + 1));
+      for (const [teamId, arr] of this.teamRunners.entries()) {
+        const gap = teamId === leaderTeam ? 0 : round1(Math.max(0, projByTeam.get(teamId) - leaderProjection));
+        for (const x of arr) gaps[x.key] = gap;
+      }
+      return gaps;
     }
-    return rankByKey;
+    const leader = this.runners.find((r) => rankByKey.get(r.key) === 1);
+    if (!leader) return gaps;
+    const leaderProj = this.projection(leader);
+    for (const r of this.runners) {
+      if (!r.started && !r.finished) {
+        gaps[r.key] = null;
+        continue;
+      }
+      if (r.key === leader.key) {
+        gaps[r.key] = 0;
+        continue;
+      }
+      gaps[r.key] = round1(Math.max(0, this.projection(r) - leaderProj));
+    }
+    return gaps;
   }
 
   projection(r) {
@@ -596,19 +855,26 @@ export class RaceSim {
       // depuis son propre départ + le temps restant estimé.
       if (!r.started) return this.total / 4.8;
       const rem = Math.max(0, r.legEnd - r.dist);
-      let extra = rem / Math.max(3.2, r.speed || 4.8);
+      let extra = rem / Math.max(3.2, r.avgSpeed || r.speed || 4.8);
       if (r.inPenalty && r.penaltyLeft > 0) extra += r.penaltyLeft / Math.max(3.4, this.penaltySpeed(r));
-      if (r.inRange) extra += r.rangeLeft;
+      if (r.inRange) extra += Math.max(0, r.rangeLeft);
+      if (r.inRange && this.penaltyMode === 'loop' && r.pendingPenalty) {
+        extra += (r.pendingPenalty * this.penaltyLoop) / Math.max(3.4, this.penaltySpeed(r));
+      }
       return Math.max(0, this.t - (r.startAt || 0)) + extra;
     }
     if (!r.started) return Math.max(0, r.startAt || 0) + this.total / 4.8;
     const rem = Math.max(0, r.legEnd - r.dist);
-    let extra = r.inRange ? r.rangeLeft : 0;
+    let extra = r.inRange ? Math.max(0, r.rangeLeft) : 0;
     if (r.inPenalty && r.penaltyLeft > 0) extra += r.penaltyLeft / Math.max(3.4, this.penaltySpeed(r));
-    return this.t + extra + rem / Math.max(3.2, r.speed || 4.8);
+    if (r.inRange && this.penaltyMode === 'loop' && r.pendingPenalty) {
+      extra += (r.pendingPenalty * this.penaltyLoop) / Math.max(3.4, this.penaltySpeed(r));
+    }
+    return this.t + extra + rem / Math.max(3.2, r.avgSpeed || r.speed || 4.8);
   }
 
   snapshot() {
+    this.rankSplits();
     const rankByKey = this.computeRanks();
     const snap = {
       t: round1(this.t),
@@ -633,11 +899,14 @@ export class RaceSim {
       done: this.done,
     };
     snap.splits = Object.fromEntries(this.runners.map((r) => [r.key, r.splits]));
+    snap.shootSpeed = Object.fromEntries(this.runners.map((r) => [r.key, r.shootSpeed]));
+    snap.gaps = this.computeGaps(rankByKey);
     this.pendingEvents = [];
     return snap;
   }
 
   results() {
+    this.rankSplits();
     if (this.isRelay) {
       const teams = [];
       for (const [teamId, arr] of this.teamRunners.entries()) {
@@ -659,26 +928,38 @@ export class RaceSim {
         });
       }
       teams.sort((a, b) => a.time - b.time);
-      teams.forEach((t, i) => (t.rank = i + 1));
+      const winnerTime = teams[0]?.time ?? 0;
+      teams.forEach((t, i) => {
+        t.rank = i + 1;
+        t.gap = round1(Math.max(0, t.time - winnerTime));
+        t.gapLabel = formatGap(t.gap);
+      });
       return { type: 'relay', teams };
     }
     const timeOf = (r) => (r.finished ? this.displayTime(r) : this.displayTime({ ...r, finishTime: r.finishTime ?? this.t }));
     const arr = [...this.runners].sort((a, b) => timeOf(a) - timeOf(b) || (a.finishTime ?? 1e9) - (b.finishTime ?? 1e9));
+    const winnerTime = arr.length ? timeOf(arr[0]) : 0;
     return {
       type: this.race.type,
-      individuals: arr.map((r, i) => ({
-        rank: i + 1,
-        athleteId: r.athleteId,
-        name: r.name,
-        teamId: r.teamId,
-        teamName: r.teamName,
-        country: r.country,
-        time: timeOf(r),
-        misses: r.misses,
-        leg: 0,
-        startAt: round1(r.startAt || 0),
-        splits: r.splits || [],
-      })),
+      individuals: arr.map((r, i) => {
+        const time = timeOf(r);
+        const gap = round1(Math.max(0, time - winnerTime));
+        return {
+          rank: i + 1,
+          athleteId: r.athleteId,
+          name: r.name,
+          teamId: r.teamId,
+          teamName: r.teamName,
+          country: r.country,
+          time,
+          gap,
+          gapLabel: formatGap(gap),
+          misses: r.misses,
+          leg: 0,
+          startAt: round1(r.startAt || 0),
+          splits: r.splits || [],
+        };
+      }),
     };
   }
 }

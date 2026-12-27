@@ -2,33 +2,39 @@ import { RACE_TYPES, COURSE_KINDS } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 
 // Profils de base des portions courues autour de l'anneau : [type, fraction, pente min, pente max]
+// Pentes adoucies : les fortes rampes sont moins longues et moins raides pour
+// garder une lecture confortable du relief en 3D, sans changer les distances,
+// le nombre de boucles ni l'emplacement des pas de tir.
 const TERRAIN_PATTERNS = {
   montagne: [
-    ['climb', 0.34, 5, 9],
-    ['flat', 0.12, 0.5, 1.5],
-    ['climb', 0.22, 3, 6],
-    ['descent', 0.22, -9, -5],
-    ['flat', 0.1, 0, 1],
+    ['climb', 0.26, 3, 5],
+    ['flat', 0.16, 0.4, 1.2],
+    ['climb', 0.2, 1.8, 3.4],
+    ['descent', 0.2, -5.2, -3],
+    ['flat', 0.18, 0, 0.8],
   ],
   rouleur: [
-    ['flat', 0.28, 0, 1.5],
-    ['climb', 0.22, 2.5, 5],
-    ['descent', 0.2, -6, -3],
-    ['flat', 0.18, 0, 1.5],
-    ['climb', 0.12, 2, 4],
+    ['flat', 0.3, 0, 1.2],
+    ['climb', 0.18, 2, 3.6],
+    ['descent', 0.18, -4.2, -2.4],
+    ['flat', 0.22, 0, 1.2],
+    ['climb', 0.12, 1.5, 2.8],
   ],
   technicien: [
-    ['descent', 0.26, -11, -7],
-    ['flat', 0.18, 0, 1],
-    ['climb', 0.24, 4, 7],
-    ['descent', 0.2, -9, -6],
-    ['flat', 0.12, 0, 1],
+    ['descent', 0.2, -5.5, -3.6],
+    ['flat', 0.22, 0, 0.8],
+    ['climb', 0.22, 2.5, 4.2],
+    ['descent', 0.16, -4.5, -2.8],
+    ['flat', 0.2, 0, 0.8],
   ],
 };
 
 const SNOW_TYPES = ['Neige dure', 'Neige damée', 'Poudreuse', 'Neige transformée'];
 const RANGE_MIN = 90;
 const RANGE_MAX = 150;
+// Dernier pas de tir au moins 1 km avant l'arrivée : chaque boucle se termine
+// par une portion de piste d'au moins 1 000 m après le pas de tir.
+const FINISH_APPROACH_MIN = 1000;
 
 // Une course est un circuit fermé (une boucle de base) répété `lapCount` fois.
 // Chaque tour de boucle comporte exactement un pas de tir. La distance totale est
@@ -45,18 +51,21 @@ export function generateCourse(rng, type, kind) {
   }
   const pattern = TERRAIN_PATTERNS[kind] || TERRAIN_PATTERNS.rouleur;
 
-  // Profil de la boucle de base : portions de terrain + un pas de tir par tour.
+  // Profil de la boucle de base : portions de terrain, un pas de tir par tour,
+  // puis une portion de piste d'au moins 1 km après le pas de tir (approche de l'arrivée).
   const rangeLen = Math.min(RANGE_MAX, Math.max(RANGE_MIN, Math.round(lapLen * 0.035)));
   const terrainLen = lapLen - rangeLen;
+  const finishLen = Math.min(FINISH_APPROACH_MIN, terrainLen);
+  const preRangeLen = terrainLen - finishLen;
   const template = [];
   let used = 0;
   let local = 0;
   let elev = 0;
   for (let i = 0; i < pattern.length; i++) {
     const [segKind, frac, gMin, gMax] = pattern[i];
-    let len = i === pattern.length - 1 ? terrainLen - used : Math.round(terrainLen * frac);
-    len = Math.max(0, Math.min(terrainLen - used, len));
-    const variation = 1 + (rng() - 0.5) * 0.22;
+    let len = i === pattern.length - 1 ? preRangeLen - used : Math.round(preRangeLen * frac);
+    len = Math.max(0, Math.min(preRangeLen - used, len));
+    const variation = 1 + (rng() - 0.5) * 0.12;
     let grad = rng.range(gMin, gMax) * (Math.abs(gMin + gMax) < 0.1 ? 1 : variation);
     grad = round1(grad);
     used += len;
@@ -69,6 +78,16 @@ export function generateCourse(rng, type, kind) {
     len: rangeLen,
     grad: 0.2,
     kind: 'range',
+    shoot: null,
+    localStart: local,
+    elev: round1(elev),
+  });
+  local += rangeLen;
+  const finishGrad = round1(rng.range(0, 1.2));
+  template.push({
+    len: finishLen,
+    grad: finishGrad,
+    kind: 'flat',
     shoot: null,
     localStart: local,
     elev: round1(elev),

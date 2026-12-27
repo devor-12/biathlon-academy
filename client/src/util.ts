@@ -16,8 +16,23 @@ export function euroShort(n: number | undefined | null): string {
 export function fmtTime(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !isFinite(sec)) return '—';
   const s = Math.max(0, Math.round(sec));
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+export function fmtGap(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !isFinite(sec)) return '—';
+  const raw = Math.max(0, Number(sec));
+  if (raw <= 0) return '—';
+  const s = Math.max(1, Math.round(raw));
+  if (s < 60) return `+${s} s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `+${m}:${String(r).padStart(2, '0')}`;
 }
 
 export const RACE_ICONS: Record<string, string> = {

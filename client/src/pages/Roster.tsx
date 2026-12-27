@@ -1,15 +1,17 @@
 import { useMemo, useState } from 'react';
+import { api } from '../api';
 import { Bar, OverallBadge } from '../ui';
 import { attrColor, euro, traitSummary } from '../util';
 import AthleteDetail from '../AthleteDetail';
 
 export default function Roster({ ctx }: { ctx: any }) {
-  const { state } = ctx;
+  const { state, gameId, notify } = ctx;
   const seniors = useMemo(() => state.roster.filter((a: any) => !a.academy), [state.roster]);
   const youths = useMemo(() => state.roster.filter((a: any) => a.academy), [state.roster]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [sort, setSort] = useState('overall');
   const [showYouth, setShowYouth] = useState(false);
+  const [listBusy, setListBusy] = useState('');
 
   const list = showYouth ? youths : seniors;
   const sorted = useMemo(() => {
@@ -28,6 +30,26 @@ export default function Roster({ ctx }: { ctx: any }) {
 
   const selected = state.roster.find((a: any) => a.id === selectedId) || sorted[0];
   const team = state.team;
+  const activeCount = seniors.filter((a: any) => !a.transferListed).length;
+  const listedCount = seniors.filter((a: any) => a.transferListed).length;
+
+  async function toggleListed(a: any) {
+    const listed = !a.transferListed;
+    const question = listed
+      ? `Mettre ${a.name} sur la liste des transferts ? Sa place dans l’effectif actif sera libérée immédiatement.`
+      : `Retirer ${a.name} de la liste des transferts ?`;
+    if (!confirm(question)) return;
+    setListBusy(a.id);
+    try {
+      const res = await api(`/games/${gameId}/market/${listed ? 'list' : 'unlist'}`, { method: 'POST', body: { athleteId: a.id } });
+      notify(res.message || (listed ? `${a.name} est sur la liste des transferts.` : `${a.name} n’est plus sur la liste des transferts.`));
+      await ctx.refresh();
+    } catch (e: any) {
+      notify(e.message, 'error');
+    } finally {
+      setListBusy('');
+    }
+  }
 
   return (
     <div className="roster-page">
@@ -35,7 +57,8 @@ export default function Roster({ ctx }: { ctx: any }) {
         <div>
           <h2>Effectif — {team.name}</h2>
           <p className="muted">
-            {seniors.length} athlète{seniors.length > 1 ? 's' : ''} professionnel{seniors.length > 1 ? 's' : ''} · {team.rules.starters} titulaires par course en {team.rules.label} · étrangers {team.foreignCount}/{team.foreignMax}
+            {activeCount} athlète{activeCount > 1 ? 's' : ''} professionnel{activeCount > 1 ? 's' : ''} actif{activeCount > 1 ? 's' : ''}
+            {listedCount > 0 ? ` · ${listedCount} sur la liste des transferts` : ''} · {team.rules.starters} titulaires par course en {team.rules.label} · étrangers {team.foreignCount}/{team.foreignMax}
             {!team.rosterOk && <span className="neg"> · {team.rosterMsg}</span>}
           </p>
         </div>
@@ -71,6 +94,7 @@ export default function Roster({ ctx }: { ctx: any }) {
                   <span>{a.flag} <strong>{a.name}</strong></span>
                   <span className="muted small">{a.age} ans</span>
                   {a.foreign && <span className="tag tag-amber tiny">Étranger</span>}
+                  {a.transferListed && <span className="tag tag-blue tiny">📋 Sur la liste</span>}
                   {a.statusInfo?.name && <span className={`tag tiny status-${a.statusInfo.key}`} title={a.statusInfo.desc}>{a.statusInfo.name}</span>}
                   {!showYouth && state.game.phase === 'offseason' && !a.retained && <span className="tag tag-red tiny">À conserver</span>}
                 </div>
@@ -93,7 +117,31 @@ export default function Roster({ ctx }: { ctx: any }) {
         </div>
 
         <div className="roster-detail panel">
-          {selected ? <AthleteDetail a={selected} showHidden /> : <div className="empty">Sélectionnez un athlète.</div>}
+          {selected ? (
+            <AthleteDetail
+              a={selected}
+              showHidden
+              extra={!selected.academy ? (
+                <div className={`roster-list-action ${selected.transferListed ? 'listed' : ''}`}>
+                  <div>
+                    <strong>📋 Liste des transferts</strong>
+                    <span className="muted small">
+                      {selected.transferListed
+                        ? 'Cet athlète est listé : sa place active est libérée et les clubs peuvent faire des offres.'
+                        : 'Le mettre sur la liste libère une place active pour un jeune de l’academy ou un autre athlète listé.'}
+                    </span>
+                  </div>
+                  <button
+                    className={`btn btn-sm ${selected.transferListed ? 'btn-secondary' : 'btn-primary'}`}
+                    disabled={listBusy === selected.id}
+                    onClick={() => toggleListed(selected)}
+                  >
+                    {listBusy === selected.id ? '…' : selected.transferListed ? 'Retirer de la liste' : 'Mettre sur la liste des transferts'}
+                  </button>
+                </div>
+              ) : undefined}
+            />
+          ) : <div className="empty">Sélectionnez un athlète.</div>}
         </div>
       </div>
     </div>

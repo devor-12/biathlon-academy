@@ -18,6 +18,12 @@ import TeamSelect from './TeamSelect';
 import LineupModal from './LineupModal';
 import ResultModal from './ResultModal';
 
+function autoAdvanceNotice(sum: any): string {
+  return sum.seasonEnded
+    ? `✅ Étape ${(sum.eventIndex ?? 0) + 1} (${sum.eventName || ''}) terminée : ${sum.simulated} course(s) simulée(s). La saison est terminée, place à l’intersaison !`
+    : `✅ Étape ${(sum.eventIndex ?? 0) + 1} (${sum.eventName || ''}) terminée : ${sum.simulated} course(s) simulée(s). Passage automatique à l’étape ${(sum.eventIndex ?? 0) + 2}.`;
+}
+
 export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: string; user: any; onLeave: () => void; onLogout: () => void }) {
   const meta = useMeta();
   const [state, setState] = useState<any>(null);
@@ -61,7 +67,12 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
     refresh(false);
     const s = getSocket(getToken());
     s.emit('game:join', { gameId });
-    const onUpdate = () => scheduleRefresh();
+    const onUpdate = (msg: any) => {
+      if (msg?.reason === 'event-auto-advanced' && msg.advancement) {
+        notify(autoAdvanceNotice(msg.advancement));
+      }
+      scheduleRefresh();
+    };
     const onStarted = (msg: any) => {
       if (msg.gameId !== gameId) return;
       setLiveBanner(msg.raceId);
@@ -72,17 +83,24 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
       setLiveBanner((cur) => (cur === msg.raceId ? null : cur));
       scheduleRefresh();
     };
+    const onDeleted = (msg: any) => {
+      if (msg?.gameId !== gameId) return;
+      if (localStorage.getItem('ba_last_game') === gameId) localStorage.removeItem('ba_last_game');
+      onLeave();
+    };
     s.on('game:update', onUpdate);
     s.on('race:started', onStarted);
     s.on('race:finished', onFinished);
+    s.on('game:deleted', onDeleted);
     return () => {
       s.off('game:update', onUpdate);
       s.off('race:started', onStarted);
       s.off('race:finished', onFinished);
+      s.off('game:deleted', onDeleted);
       clearTimeout(refreshTimer.current);
       clearTimeout(toastTimer.current);
     };
-  }, [gameId, refresh, scheduleRefresh]);
+  }, [gameId, refresh, scheduleRefresh, onLeave]);
 
   // Si une course live se termine, la bannière disparaît
   useEffect(() => {
@@ -112,8 +130,9 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
 
   const simulateRace = useCallback(async (raceId: string) => {
     try {
-      await api(`/races/${raceId}/start`, { method: 'POST', body: { mode: 'instant' } });
-      notify('Course simulée ! Consultez le résultat.');
+      const res = await api(`/races/${raceId}/start`, { method: 'POST', body: { mode: 'instant' } });
+      if (res?.advancement) notify(autoAdvanceNotice(res.advancement));
+      else notify('Course simulée ! Consultez le résultat.');
       await refresh(true);
     } catch (e: any) {
       notify(e.message, 'error');

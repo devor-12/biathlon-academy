@@ -12,12 +12,18 @@ export default function Facilities({ ctx }: { ctx: any }) {
   const [selectedYouth, setSelectedYouth] = useState<any>(null);
   const infra = team.infra || {};
   const youths = roster.filter((a: any) => a.academy);
-  const seniorsCount = roster.filter((a: any) => !a.academy).length;
+  const seniorsCount = roster.filter((a: any) => !a.academy && !a.transferListed).length;
+  const listedCount = roster.filter((a: any) => !a.academy && a.transferListed).length;
+  const upgradeCost = (def: any, level: number) => {
+    const fromMeta = def.upgradeCosts?.[level];
+    if (typeof fromMeta === 'number') return fromMeta;
+    return Math.round(def.baseCost * Math.pow(meta.facilityCostMultiplier || 2, Math.max(0, level)));
+  };
 
   async function upgrade(key: string) {
     const def = meta.facilities[key];
     const level = infra[key] ?? 0;
-    const cost = def.baseCost * Math.max(1, level);
+    const cost = upgradeCost(def, level);
     if (!confirm(`Améliorer « ${def.name} » au niveau ${level + 1} pour ${euro(cost)} ?`)) return;
     setBusy('up-' + key);
     try {
@@ -78,7 +84,7 @@ export default function Facilities({ ctx }: { ctx: any }) {
         {Object.entries(meta.facilities).map(([key, def]: any) => {
           const level = infra[key] ?? 0;
           const maxed = level >= def.max;
-          const cost = def.baseCost * Math.max(1, level);
+          const cost = upgradeCost(def, level);
           const canAfford = team.budget >= cost;
           return (
             <div key={key} className={`facility-card ${maxed ? 'maxed' : ''}`}>
@@ -116,12 +122,14 @@ export default function Facilities({ ctx }: { ctx: any }) {
             <p className="muted small">
               L’academy accueille de jeunes athlètes (16–18 ans) qui progressent chaque semaine. À 20 ans, ils intègrent l’équipe première s’il reste une place ;
               à 21 ans, ceux qui n’ont pas été promus quittent le club. Un niveau d’academy plus élevé améliore la qualité des pépites et la capacité d’accueil.
+              Astuce : placer un professionnel sur la liste des transferts libère immédiatement une place dans l’effectif actif pour promouvoir un jeune.
             </p>
           </div>
           <div className="academy-stats">
             <div><span>Niveau</span><strong>{academy.level}/5</strong></div>
             <div><span>Capacité</span><strong>{academy.count}/{academy.capacity}</strong></div>
             <div><span>Places pro</span><strong>{seniorsCount}/{team.rules.max}</strong></div>
+            {listedCount > 0 && <div><span>Sur liste</span><strong>{listedCount}</strong></div>}
           </div>
         </div>
 

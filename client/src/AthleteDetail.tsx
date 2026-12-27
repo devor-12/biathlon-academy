@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Bar, OverallBadge, StatBar, useMeta } from './ui';
 import { ATTR_KEYS, INTENSITY_LABEL, attrColor, euro, traitSummary } from './util';
 
-export default function AthleteDetail({ a, showHidden = true, extra }: { a: any; showHidden?: boolean; extra?: ReactNode }) {
+export default function AthleteDetail({ a, showHidden = true, raceMode = false, extra }: { a: any; showHidden?: boolean; raceMode?: boolean; extra?: ReactNode }) {
   const meta = useMeta();
   if (!a) return null;
   const raceNames = Object.fromEntries(meta.raceTypes.map((r: any) => [r.key, r.name]));
@@ -14,7 +14,7 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
     <div className="athlete-detail">
       <div className="ad-head">
         <div className="ad-ident">
-          <OverallBadge value={a.overall} />
+          {!raceMode && <OverallBadge value={a.overall} />}
           <div>
             <div className="ad-name">
               {a.flag} {a.name}
@@ -23,24 +23,27 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
               {statusInfo?.name && <span className={`tag status-tag status-${statusInfo.key}`} title={statusInfo.desc}>👥 {statusInfo.name}</span>}
             </div>
             <div className="muted small">
-              {a.age} ans · {a.countryName} · Valeur {euro(a.value)} · Salaire {euro(a.salary)}/mois
+              {!raceMode && <>{a.age} ans · </>}{a.countryName}
+              {!raceMode && <> · Valeur {euro(a.value)} · Salaire {euro(a.salary)}/mois</>}
             </div>
-            <div className="ad-traits">{traitSummary(a.traitLabels)}</div>
+            {!raceMode && <div className="ad-traits">{traitSummary(a.traitLabels)}</div>}
           </div>
         </div>
       </div>
 
       {extra}
 
-      <div className="ad-quick">
-        <div><span>Note</span><strong>{a.overall}</strong></div>
-        {a.potentialOverall !== undefined && <div><span>Potentiel max</span><strong>{a.potentialOverall}</strong></div>}
-        <div><span>Moral</span><strong>{Math.round(morale)}</strong></div>
-        <div><span>Points saison</span><strong>{a.seasonPoints}</strong></div>
-        <div><span>Courses saison</span><strong>{a.seasonRaces}</strong></div>
-        <div><span>Courses carrière</span><strong>{a.careerRaces}</strong></div>
-        {a.retained !== undefined && !a.academy && <div><span>Contrat</span><strong>{a.retained ? 'Conservé' : 'À décider'}</strong></div>}
-      </div>
+      {!raceMode && (
+        <div className="ad-quick">
+          <div><span>Note</span><strong>{a.overall}</strong></div>
+          {a.potentialOverall !== undefined && <div><span>Potentiel max</span><strong>{a.potentialOverall}</strong></div>}
+          <div><span>Moral</span><strong>{Math.round(morale)}</strong></div>
+          <div><span>Points saison</span><strong>{a.seasonPoints}</strong></div>
+          <div><span>Courses saison</span><strong>{a.seasonRaces}</strong></div>
+          <div><span>Courses carrière</span><strong>{a.careerRaces}</strong></div>
+          {a.retained !== undefined && !a.academy && <div><span>Contrat</span><strong>{a.retained ? 'Conservé' : 'À décider'}</strong></div>}
+        </div>
+      )}
 
       <div className="ad-columns">
         <div>
@@ -54,17 +57,17 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
                   <span>{meta.attrLabels?.[k] || k}</span>
                   <span className="attr-vals">
                     <strong style={{ color: attrColor(v) }}>{Math.round(v * 10) / 10}</strong>
-                    {pot !== undefined && <span className="muted"> / {Math.round(pot)}</span>}
+                    {!raceMode && pot !== undefined && <span className="muted"> / {Math.round(pot)}</span>}
                   </span>
                 </div>
                 <div className="bar with-potential" style={{ height: 8 }}>
-                  {pot !== undefined && pot > v && <div className="bar-potential" style={{ width: `${pot}%` }} />}
+                  {!raceMode && pot !== undefined && pot > v && <div className="bar-potential" style={{ width: `${pot}%` }} />}
                   <div className="bar-fill" style={{ width: `${v}%`, background: attrColor(v) }} />
                 </div>
               </div>
             );
           })}
-          <p className="muted tiny">La partie claire indique le potentiel maximum de l’athlète.</p>
+          {!raceMode && <p className="muted tiny">La partie claire indique le potentiel maximum de l’athlète.</p>}
         </div>
 
         <div>
@@ -73,8 +76,8 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
           <StatBar label="Fatigue" value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} note="Monte avec l’intensité des courses et entraînements, redescend chaque semaine selon la Récupération, le plan et l’infrastructure." />
           <StatBar label="Confiance courte" value={a.confShort} color={attrColor(a.confShort)} note="Évolue fortement d’une course à l’autre selon les résultats." />
           <StatBar label="Confiance longue" value={a.confLong} color={attrColor(a.confLong)} note="Liée aux performances de la saison." />
-          <StatBar label="Moral" value={morale} color={attrColor(morale)} note="Dépend de la personnalité, des résultats, du site préféré et du temps de jeu par rapport à son statut dans l’équipe." />
-          {plan && (
+          {!raceMode && <StatBar label="Moral" value={morale} color={attrColor(morale)} note="Dépend de la personnalité, des résultats, du site préféré et du temps de jeu par rapport à son statut dans l’équipe." />}
+          {!raceMode && plan && (
             <div className="ad-plan">
               <span className="muted small">Plan d’entraînement actuel</span>
               <strong>
@@ -85,7 +88,7 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
             </div>
           )}
 
-          {showHidden && a.hidden && (
+          {!raceMode && showHidden && a.hidden && (
             <>
               <h4 className="section-title">Profil caché (scouting)</h4>
               <div className="hidden-grid">
@@ -101,7 +104,7 @@ export default function AthleteDetail({ a, showHidden = true, extra }: { a: any;
             </>
           )}
 
-          {a.traitLabels?.length > 0 && (
+          {!raceMode && a.traitLabels?.length > 0 && (
             <>
               <h4 className="section-title">Caractère</h4>
               <div className="trait-list">

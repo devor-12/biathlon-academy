@@ -9,8 +9,9 @@ const RS = await import('../raceService.js');
 const {
   RACE_TYPES, PREVIOUSLY_GENERATED_FEMALE_NAMES, CATEGORIES, EVENT_COUNT, SEASON_WEEKS,
   SALARY_MONTHS_EVENTS, TRAINING_FOCUSES, VENUE_INFO, PURE_ATTRS,
+  FACILITIES, facilityUpgradeCost, FACILITY_COST_MULTIPLIER,
 } = await import('../engine/data.js');
-const { formatTime, RaceSim } = await import('../engine/race.js');
+const { formatTime, formatGap, RaceSim } = await import('../engine/race.js');
 const { teamStatuses, applyRaceOutcome, weeklyMoraleUpdate, applyStageParticipation } = await import('../engine/athletes.js');
 
 function log(...a) {
@@ -275,7 +276,31 @@ const team2 = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, team.id));
 const roster2 = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`, game.id, team.id).map(W.athleteFromRow);
 const focused = roster2[0];
 const rested = roster2[1];
-const statusMap2 = teamStatuses(roster2);
+
+// --- Liste des transferts en cours de saison : persistance, libération de place active, expiration des offres
+{
+  const aiListed = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND transfer_listed=1`, game.id).c;
+  assert(aiListed > 0, `liste des transferts : ${aiListed} athlètes IA listés pour la saison`);
+  const listTarget = roster2.find((a) => a.country === team2.country) || roster2[0];
+  const infoBefore = W.rosterInfo(game.id, team2);
+  W.setAthleteTransferListed(game.id, team2, listTarget.id, true);
+  const infoListed = W.rosterInfo(game.id, team2);
+  const storedListed = get(`SELECT transfer_listed FROM athletes WHERE id=?`, listTarget.id).transfer_listed;
+  assert(storedListed === 1 && infoListed.count === infoBefore.count - 1 && infoListed.total === infoBefore.total && infoListed.listed === 1,
+    'athlète listé : persistant et libère une place dans l’effectif actif');
+  const otherTeam = get(`SELECT id FROM teams WHERE game_id=? AND id<>? ORDER BY slot LIMIT 1`, game.id, team2.id);
+  const offerId = `offer-list-${game.id}`;
+  run(
+    `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind) VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
+    offerId, game.id, listTarget.id, team2.id, otherTeam.id, listTarget.value, 2, Date.now(),
+  );
+  W.setAthleteTransferListed(game.id, team2, listTarget.id, false);
+  const infoUnlisted = W.rosterInfo(game.id, team2);
+  const storedUnlisted = get(`SELECT transfer_listed FROM athletes WHERE id=?`, listTarget.id).transfer_listed;
+  const offerAfter = get(`SELECT status FROM offers WHERE id=?`, offerId).status;
+  assert(storedUnlisted === 0 && infoUnlisted.count === infoBefore.count && offerAfter === 'expired',
+    'retrait de la liste : place active restituée et offres en attente expirées');
+}
 
 // --- Relais : points d'équipe uniquement (aucun point individuel pour les relayeurs)
 {
@@ -326,13 +351,16 @@ const statusMap2 = teamStatuses(roster2);
   }
   const beforeFocused = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, focused.id));
   const beforeRested = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, rested.id));
-  const expectedFocused = JSON.parse(JSON.stringify(beforeFocused));
-  const expectedRested = JSON.parse(JSON.stringify(beforeRested));
-  applyStageParticipation(expectedFocused, { brought: true, status: statusMap2.get(focused.id) });
-  applyStageParticipation(expectedRested, { brought: false, status: statusMap2.get(rested.id) });
   const s2 = RS.simulateEvent(game.id);
   log(`Saison 2, étape 1 : ${s2.simulated} courses simulées, développement hebdo=${s2.weeklyDeveloped}`);
   assert(s2.weeklyDeveloped === false, 'saison 2 : étape 1 de la semaine sans développement hebdomadaire');
+  // Les statuts d'équipe sont recalculés après les courses (la valeur des coureurs évolue).
+  const rosterAfterStage = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id).map(W.athleteFromRow);
+  const statusMapAfter = teamStatuses(rosterAfterStage);
+  const expectedFocused = JSON.parse(JSON.stringify(beforeFocused));
+  const expectedRested = JSON.parse(JSON.stringify(beforeRested));
+  applyStageParticipation(expectedFocused, { brought: true, status: statusMapAfter.get(focused.id) });
+  applyStageParticipation(expectedRested, { brought: false, status: statusMapAfter.get(rested.id) });
   const afterFocused = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, focused.id));
   const afterRested = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, rested.id));
   assert(afterFocused.morale === expectedFocused.morale && afterFocused.fatigue === beforeFocused.fatigue, 'amené sans courir : moral ajusté selon statut et fatigue inchangée');
@@ -437,7 +465,20 @@ if (pendingRace) {
     assert(course.penalty.mode === exp.penaltyMode && (exp.penaltyMode === 'loop' ? course.penalty.loop === 150 : course.penalty.seconds === 60), `${t} : pénalité ${exp.penaltyMode === 'loop' ? 'par boucle de 150 m' : 'de 60 s'}`);
     const desc = def.description.toLowerCase();
     assert(exp.penaltyMode === 'loop' ? desc.includes('boucle de pénalité') : desc.includes('60 s de pénalité'), `${t} : description officielle de la pénalité`);
+    const lastRange = [...ranges].sort((a, b) => b.start - a.start)[0];
+    const finishGap = course.total - (lastRange.start + lastRange.len);
+    assert(finishGap >= 999.99, `${t} : dernier tir à au moins 1 km de l’arrivée (${Math.round(finishGap)} m)`);
   }
+  const finishGapErrors = [];
+  for (const kind of ['montagne', 'rouleur', 'technicien']) {
+    for (const t of Object.keys(expected)) {
+      const c = generateCourse(createRng(123), t, kind);
+      const ranges = c.segments.filter((sg) => sg.kind === 'range').sort((a, b) => b.start - a.start);
+      const gap = c.total - (ranges[0].start + ranges[0].len);
+      if (gap < 999.99) finishGapErrors.push(`${t}/${kind}: ${Math.round(gap)} m`);
+    }
+  }
+  assert(finishGapErrors.length === 0, `dernier tir à ≥ 1 km de l’arrivée sur tous les formats et profils de parcours${finishGapErrors.length ? ` (${finishGapErrors.join(', ')})` : ''}`);
 
   // Départ échelonné sprint : temps total propre, classement au temps de course, temps intermédiaires
   const sprintCourse = generateCourse(createRng(7), 'sprint', 'rouleur');
@@ -467,6 +508,22 @@ if (pendingRace) {
   assert(winner.splits.length === 2 && winner.splits.every((sp) => sp.elapsed > 0 && sp.lapTime > 0) && winner.splits[1].elapsed > winner.splits[0].elapsed, 'sprint : temps intermédiaires par tour cohérents');
   const snapCols = sprint.snapshot();
   assert(snapCols.splits && snapCols.splits['2:0']?.length === 2, 'snapshot expose les temps intermédiaires');
+
+  // Rapidité de tir : lent = précis mais long, rapide = imprécis mais court
+  const shootSlow = new RaceSim({ race: { id: 'unit-shoot-slow', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
+  const shootFast = new RaceSim({ race: { id: 'unit-shoot-fast', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
+  shootSlow.rng = () => 0.9;
+  shootFast.rng = () => 0.9;
+  assert(shootSlow.setShootSpeed('1', 0) && shootFast.setShootSpeed('1', 100), 'rapidité de tir réglable de 0 à 100');
+  const slowEv = shootSlow.enterRange(shootSlow.runners[0], shootSlow.stops[0]);
+  const fastEv = shootFast.enterRange(shootFast.runners[0], shootFast.stops[0]);
+  assert(slowEv.misses < fastEv.misses, `rapidité de tir : ralentir améliore la précision (${slowEv.misses} vs ${fastEv.misses} fautes)`);
+  assert(shootSlow.runners[0].rangeTotal > shootFast.runners[0].rangeTotal + 10, 'rapidité de tir : tir rapide nettement plus court que tir lent');
+  assert(shootSlow.setShootSpeed('1', 999) && shootSlow.runners[0].shootSpeed === 100, 'rapidité de tir bornée à 100');
+  assert(shootFast.setShootSpeed('1', 'auto') && shootFast.runners[0].shootSpeed === null && shootFast.shootRapidity(shootFast.runners[0]) === 50, 'rapidité de tir : retour automatique (50)');
+  assert(!shootSlow.setShootSpeed('inconnu', 50), 'rapidité de tir refusée pour un athlète inconnu');
+  const shootSnap = shootSlow.snapshot();
+  assert(shootSnap.shootSpeed && shootSnap.shootSpeed['1:0'] === 100 && shootSnap.r[0].length === 15, 'snapshot expose la rapidité de tir sans casser les 15 champs');
 
   // Pénalité sprint : boucle réelle de 150 m par faute, sans temps ajouté
   const rngMiss = () => 0.99;
@@ -572,6 +629,26 @@ if (pendingRace) {
     'relais : tous les relayeurs d’une équipe partagent le rang affiché',
   );
   const relaySim = new RaceSim({ race: { id: 'unit-relay', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(31) });
+  assert(Math.abs(relaySim.raceLengthFactor - 3) < 1e-9 && Math.abs(relaySim.relayEffortBonus - 0.08) < 1e-9 && Math.abs(relaySim.relayEnergyFactor - 1.3) < 1e-9,
+    'relais : effort et dépense d’énergie adaptés à la longueur totale (30 km)');
+  assert(Math.abs(RS.fatigueCostFor({ type: 'relay' }, relayCourse) - 12) < 0.05 && RS.fatigueCostFor({ type: 'sprint' }, sprCourse) === 9,
+    'relais : fatigue de course portée à 12 (contre 8 de base), courses courtes inchangées');
+  {
+    const relayDrainA = new RaceSim({ race: { id: 'unit-relay-drain-a', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(37) });
+    const relayDrainB = new RaceSim({ race: { id: 'unit-relay-drain-b', type: 'relay', weight: 1 }, course: relayCourse, entrants: mkRelayEntrants(), rng: createRng(37) });
+    relayDrainB.relayEnergyFactor = 1;
+    for (let i = 0; i < 20; i++) { relayDrainA.step(5); relayDrainB.step(5); }
+    const sumEnergy = (sim) => sim.runners.reduce((acc, r) => acc + r.energy, 0);
+    assert(sumEnergy(relayDrainA) < sumEnergy(relayDrainB), 'relais : dépense d’énergie supérieure par rapport à un facteur neutre');
+    const effortRunner = relayDrainB.runners[0];
+    effortRunner.dist = effortRunner.legStart + relayDrainB.legLen * 0.5;
+    effortRunner.energy = 100; effortRunner.noise = 0; effortRunner.draft = 0; effortRunner.misses = 0;
+    relayDrainB.relayEffortBonus = 0.08;
+    const effortWithBonus = relayDrainB.autoEffort(effortRunner, { grad: 0 });
+    relayDrainB.relayEffortBonus = 0;
+    const effortWithoutBonus = relayDrainB.autoEffort(effortRunner, { grad: 0 });
+    assert(Math.abs((effortWithBonus - effortWithoutBonus) - 0.08) < 1e-9, 'relais : effort automatique de base majoré (+8 %)');
+  }
   const relayEvents = [];
   let guardR = 0;
   while (!relaySim.done && guardR++ < 8000) {
@@ -589,13 +666,303 @@ if (pendingRace) {
   );
 }
 
+// Parcours : pentes adoucies, approche d'arrivée, classements et temps intermédiaires
+{
+  const { createRng, round1 } = await import('../engine/rng.js');
+  const { generateCourse } = await import('../engine/course.js');
+  const slopeLimits = {
+    montagne: { climb: 5.4, descent: -5.6 },
+    rouleur: { climb: 3.9, descent: -4.5 },
+    technicien: { climb: 4.6, descent: -5.9 },
+  };
+  const slopeErrors = [];
+  for (const [kind, lim] of Object.entries(slopeLimits)) {
+    for (const type of Object.keys(RACE_TYPES)) {
+      for (let seed = 1; seed <= 4; seed++) {
+        const c = generateCourse(createRng(seed * 97 + type.length * 13), type, kind);
+        for (const sg of c.segments) {
+          if (sg.kind === 'climb' && sg.grad > lim.climb + 1e-9) slopeErrors.push(`${kind}/${type}#${seed} montée ${sg.grad}%`);
+          if (sg.kind === 'descent' && sg.grad < lim.descent - 1e-9) slopeErrors.push(`${kind}/${type}#${seed} descente ${sg.grad}%`);
+          if (Math.abs(sg.grad) > 5.95) slopeErrors.push(`${kind}/${type}#${seed} pente ${sg.grad}%`);
+        }
+        const lastSeg = c.segments[c.segments.length - 1];
+        if (lastSeg.kind !== 'flat' || lastSeg.len < 999.99) slopeErrors.push(`${kind}/${type}#${seed} approche finale ${lastSeg.kind}/${Math.round(lastSeg.len)} m`);
+        const ranges = c.segments.filter((sg) => sg.kind === 'range').sort((a, b) => b.start - a.start);
+        const finishGap = c.total - (ranges[0].start + ranges[0].len);
+        if (finishGap < 999.99) slopeErrors.push(`${kind}/${type}#${seed} dernier tir à ${Math.round(finishGap)} m de l’arrivée`);
+        if (!c.segments.some((sg) => sg.kind === 'climb') || !c.segments.some((sg) => sg.kind === 'descent')) {
+          slopeErrors.push(`${kind}/${type}#${seed} relief incomplet`);
+        }
+      }
+    }
+  }
+  assert(slopeErrors.length === 0, `pentes adoucies et approche d’arrivée respectées sur tous les parcours${slopeErrors.length ? ` (${slopeErrors.slice(0, 3).join(' ; ')})` : ''}`);
+
+  // Ordre de départ aléatoire déterministe pour les départs échelonnés
+  const makeSlots = (n) => Array.from({ length: n }, (_, i) => ({ key: `s${i}`, startAt: 0 }));
+  const drawA = makeSlots(36);
+  RS.assignIntervalStarts(drawA, 'race-draw-alpha', 10);
+  const slotsA = drawA.map((e) => Math.round(e.startAt / 10));
+  assert(new Set(slotsA).size === 36 && Math.max(...slotsA) === 35 && Math.min(...slotsA) === 0 && Math.max(...drawA.map((e) => e.startAt)) === 350, 'départ échelonné : créneaux 0..35 s uniques et complets');
+  assert(slotsA.some((s, i) => s !== i), 'départ échelonné : ordre aléatoire (pas l’ordre d’inscription)');
+  const drawB = makeSlots(36);
+  RS.assignIntervalStarts(drawB, 'race-draw-alpha', 10);
+  assert(drawB.every((e, i) => e.startAt === drawA[i].startAt), 'départ échelonné : tirage reproductible pour la même course');
+  const drawC = makeSlots(36);
+  RS.assignIntervalStarts(drawC, 'race-draw-beta', 10);
+  assert(drawC.some((e, i) => e.startAt !== drawA[i].startAt), 'départ échelonné : tirage différent pour une autre course');
+  const individualEntrants = makeSlots(20).map((e) => ({ ...e, startAt: 0 }));
+  RS.assignIntervalStarts(individualEntrants, 'race-draw-ind', 15);
+  const indSlots = individualEntrants.map((e) => Math.round(e.startAt / 15));
+  assert(new Set(indSlots).size === 20 && Math.max(...indSlots) === 19 && Math.max(...individualEntrants.map((e) => e.startAt)) === 285 && indSlots.some((s, i) => s !== i), 'individuel : départs échelonnés de 15 s dans un ordre aléatoire');
+
+  const baseAttrs = {
+    sprint: 55, endurance: 55, speed: 55, power: 55, aspiration: 55, mental: 55, recovery: 55,
+    pronePrecision: 55, standingPrecision: 55, proneSpeed: 55, standingSpeed: 55,
+  };
+  const mkRunner = (id, teamId, leg, speed, startAt = 0) => ({
+    key: `${id}:${leg}`, athleteId: id, teamId, teamName: `Team ${teamId}`, bib: Number(id), name: `Skieur ${id}`, country: 'FRA', leg,
+    attrs: { ...baseAttrs, speed }, hidden: { goldenAge: 26, declineAge: 32, preferredType: 'sprint', preferredCourse: 'Annecy' },
+    character: [], form: 50, fatigue: 0, confShort: 50, confLong: 50, teamConf: 50, morale: 50, autoBias: 0, startAt,
+  });
+
+  // Sprint / individuel : rang live = temps projeté, résultat final = temps total de course
+  const sprintCourse = generateCourse(createRng(101), 'sprint', 'rouleur');
+  const sprintEntrants = [
+    mkRunner('1', 't1', 0, 42, 0),
+    mkRunner('2', 't2', 0, 56, 20),
+    mkRunner('3', 't3', 0, 68, 10),
+    mkRunner('4', 't4', 0, 82, 30),
+  ];
+  const liveSprint = new RaceSim({ race: { id: 'unit-live-sprint', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: sprintEntrants, rng: createRng(102) });
+  let liveSprintMid = null;
+  const sprintSplitEvents = [];
+  let guardS = 0;
+  while (!liveSprint.done && guardS++ < 3000) {
+    liveSprint.step(5);
+    const snap = liveSprint.snapshot();
+    sprintSplitEvents.push(...snap.ev.filter((e) => e.type === 'split'));
+    if (!liveSprintMid && snap.t >= 120) liveSprintMid = snap;
+  }
+  assert(guardS < 3000, 'sprint synthétique terminé');
+  assert(liveSprintMid != null, 'instantané intermédiaire du sprint capturé');
+  const projByKey = new Map(liveSprint.runners.map((r) => [r.key, liveSprint.projection(r)]));
+  const midOrdered = [...liveSprintMid.r].sort((a, b) => a[8] - b[8]);
+  const projectionInversions = midOrdered.filter((row, i) => i > 0 && projByKey.get(row[0]) < projByKey.get(midOrdered[i - 1][0]) - 1e-6);
+  assert(projectionInversions.length === 0, 'sprint live : le rang affiché suit le temps de course projeté (pas la position sur la piste)');
+  const finalSnapSprint = liveSprint.snapshot();
+  const finalResSprint = liveSprint.results();
+  const sprintRankByKey = new Map(finalSnapSprint.r.map((row) => [row[0], row[8]]));
+  assert(finalResSprint.individuals.every((r, i) => sprintRankByKey.get(`${r.athleteId}:0`) === i + 1), 'sprint : classement final et rangs du dernier snapshot identiques');
+  assert(finalResSprint.individuals.every((r, i) => i === 0 || finalResSprint.individuals[i - 1].time <= r.time), 'sprint : résultats triés par temps de course croissant');
+  assert(finalResSprint.individuals.every((r) => Math.abs(r.gap - (r.time - finalResSprint.individuals[0].time)) < 0.101 && r.gapLabel === formatGap(r.gap)), 'sprint : écarts et libellés d’écart cohérents (précision 0,1 s)');
+  assert(finalResSprint.individuals.some((r) => Math.abs(r.time / 5 - Math.round(r.time / 5)) > 0.01), 'sprint : temps d’arrivée continus (pas des paliers de 5 s)');
+  for (const grp of Object.values(liveSprint.rankSplits())) {
+    const best = grp[0].sp.elapsed;
+    const bad = grp.find((x, i) => x.sp.rank !== i + 1 || Math.abs(x.sp.gap - round1(Math.max(0, x.sp.elapsed - best))) > 0.001);
+    assert(!bad, 'temps intermédiaires : rang et écart calculés par tour sur les passages connus');
+  }
+  assert(sprintSplitEvents.length > 0 && sprintSplitEvents.every((e) => Number.isInteger(e.rank) && e.rank >= 1 && typeof e.gap === 'number' && e.gap >= 0), 'événements de split diffusés avec rang et écart');
+  const winnerSplits = finalResSprint.individuals[0].splits;
+  assert(winnerSplits.length === 2 && winnerSplits.every((sp, i) => sp.rank === 1 || i > 0 || sp.rank >= 1), 'résultats : temps intermédiaires conservés avec leur rang');
+
+  // Mass start : rang live = avancement réel (arrivés puis distance), résultat final = temps
+  const massCourse = generateCourse(createRng(111), 'mass', 'rouleur');
+  const massEntrants = [
+    mkRunner('m1', 't1', 0, 50),
+    mkRunner('m2', 't2', 0, 72),
+    mkRunner('m3', 't3', 0, 61),
+    mkRunner('m4', 't4', 0, 44),
+  ];
+  const liveMass = new RaceSim({ race: { id: 'unit-live-mass', type: 'mass', weight: 1 }, course: massCourse, entrants: massEntrants, rng: createRng(112) });
+  let massMid = null;
+  let guardM = 0;
+  while (!liveMass.done && guardM++ < 3000) {
+    liveMass.step(5);
+    const snap = liveMass.snapshot();
+    if (!massMid && snap.t >= 150) massMid = snap;
+  }
+  assert(guardM < 3000 && massMid != null, 'mass start synthétique terminé avec instantané intermédiaire');
+  const massRows = [...massMid.r].sort((a, b) => a[8] - b[8]);
+  const massByKey = new Map(liveMass.runners.map((r) => [r.key, r]));
+  const massOrderErrors = massRows.filter((row, i) => {
+    if (i === 0) return false;
+    const prev = massRows[i - 1];
+    const a = massByKey.get(prev[0]);
+    const b = massByKey.get(row[0]);
+    if (!a || !b) return true;
+    if (a.finished && b.finished) return (a.finishTime ?? 0) > (b.finishTime ?? 0) + 1e-6;
+    if (a.finished !== b.finished) return !a.finished;
+    if (a.started !== b.started) return !a.started;
+    return (a.dist ?? 0) + 1e-6 < (b.dist ?? 0);
+  });
+  assert(massOrderErrors.length === 0, 'mass start live : rang affiché = arrivés puis avancement réel sur la piste');
+  const finalSnapMass = liveMass.snapshot();
+  const finalResMass = liveMass.results();
+  const massRankByKey = new Map(finalSnapMass.r.map((row) => [row[0], row[8]]));
+  assert(finalResMass.individuals.every((r, i) => massRankByKey.get(`${r.athleteId}:0`) === i + 1), 'mass start : classement final et rangs du dernier snapshot identiques');
+  assert(finalResMass.individuals.some((r) => Math.abs(r.time / 5 - Math.round(r.time / 5)) > 0.01), 'mass start : temps d’arrivée continus (pas des paliers de 5 s)');
+
+  // Relais : rangs d'équipe partagés par les relayeurs, résultats finaux et écarts cohérents
+  const relayCourse = generateCourse(createRng(121), 'relay', 'rouleur');
+  const mkRelayTeam = (teamId, speed) => [0, 1, 2, 3].map((leg) => mkRunner(`${teamId}${leg}`, teamId, leg, speed));
+  const liveRelay = new RaceSim({
+    race: { id: 'unit-live-relay', type: 'relay', weight: 1 }, course: relayCourse,
+    entrants: [...mkRelayTeam('A', 78), ...mkRelayTeam('B', 58), ...mkRelayTeam('C', 66)], rng: createRng(122),
+  });
+  let guardL = 0;
+  while (!liveRelay.done && guardL++ < 9000) liveRelay.step(5);
+  assert(guardL < 9000, 'relais synthétique terminé');
+  const finalSnapRelay = liveRelay.snapshot();
+  const finalResRelay = liveRelay.results();
+  const relayRankByKey = new Map(finalSnapRelay.r.map((row) => [row[0], row[8]]));
+  const relayRankMatches = finalResRelay.teams.every((tm, i) => [0, 1, 2, 3].every((leg) => relayRankByKey.get(`${tm.teamId}${leg}:${leg}`) === i + 1));
+  assert(finalResRelay.type === 'relay' && relayRankMatches, 'relais : chaque équipe partage son rang et le dernier snapshot correspond au résultat final');
+  assert(finalResRelay.teams[0].gap === 0 && finalResRelay.teams[0].gapLabel === '—', 'relais : le vainqueur n’a pas d’écart affiché');
+  assert(finalResRelay.teams.every((tm, i) => i === 0 || (tm.time >= finalResRelay.teams[i - 1].time && tm.gap > 0 && Math.abs(tm.gap - (tm.time - finalResRelay.teams[0].time)) < 0.11 && tm.gapLabel === formatGap(tm.gap))), 'relais : écarts finaux et libellés calculés depuis le temps du vainqueur');
+}
+
+// ---------------------------------------------------------------------------
+// Vitesse de diffusion, avancement automatique et historique d'évolution
+// ---------------------------------------------------------------------------
+{
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const advGame = W.createGame({ name: 'Auto Advance Test', ownerId: 'u1', seed: 777 });
+  const advTeam = W.teamFromRow(get(`SELECT * FROM teams WHERE game_id=? AND country='FRA' AND division=2 ORDER BY slot LIMIT 1`, advGame.id));
+  run(`INSERT INTO members (game_id, user_id, team_id, joined_at) VALUES (?, 'u1', ?, 1)`, advGame.id, advTeam.id);
+  const advRoster = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, advGame.id, advTeam.id).map(W.athleteFromRow);
+  W.startPreseason(advGame.id);
+  W.setStageRegistration(advGame.id, 1, 0, advTeam.id, advRoster.map((a) => a.id));
+
+  // Historique : point de départ complet, puis points après courses et évolution multiple
+  const startHist = all(`SELECT * FROM training_history WHERE game_id=? AND reason='season-start'`, advGame.id);
+  assert(startHist.length >= advRoster.length, `historique d’évolution : ${startHist.length} point(s) de départ enregistré(s)`);
+  const h0 = startHist[0];
+  const h0Attrs = JSON.parse(h0.attrs || '{}');
+  assert(
+    h0 && PURE_ATTRS.every((k) => typeof h0Attrs[k] === 'number') && typeof h0.overall === 'number'
+      && h0.form != null && h0.fatigue != null && h0.morale != null && h0.value > 0 && h0.salary > 0 && /Début de saison 1/.test(h0.label || ''),
+    'historique : un point contient note, attributs purs, forme, fatigue, moral, valeur, salaire et libellé',
+  );
+
+  // Vitesse ×1/×2/×4 : contrôle serveur, événement socket et pas de simulation multipliés
+  const ioEvents = [];
+  const fakeIo = { to: (room) => ({ emit: (ev, payload) => ioEvents.push({ room, ev, payload }) }) };
+  RS.setIo(fakeIo);
+  const speedRace = get(
+    `SELECT * FROM races WHERE game_id=? AND season=1 AND event_index=0 AND country=? AND division=? AND type IN ('sprint','individual') ORDER BY race_index LIMIT 1`,
+    advGame.id, advTeam.country, advTeam.division,
+  );
+  assert(!!speedRace, 'une course à départ échelonné disponible pour le test de vitesse');
+  const liveStart = RS.startRace({ raceId: speedRace.id, mode: 'live' });
+  assert(liveStart.live === true && liveStart.speed === 1, 'course live : démarrage en ×1');
+  const liveInfo0 = RS.getLiveInfo(speedRace.id, advTeam.id);
+  assert(liveInfo0 && liveInfo0.speed === 1 && liveInfo0.snapshot.r.every((row) => row.length === 15), 'course live : liveInfo expose la vitesse et le snapshot à 15 champs');
+  const liveStarts = liveInfo0.entrants.map((e) => e.startAt);
+  const intervalDef = RACE_TYPES[speedRace.type];
+  if (intervalDef.startMode === 'interval') {
+    assert(new Set(liveStarts).size === liveStarts.length && liveStarts.some((s, i) => s !== i * intervalDef.startInterval), 'course live : ordre de départ échelonné randomisé');
+  }
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 3 }).ok === false, 'vitesse ×3 refusée');
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'inconnu', speed: 2 }).ok === false, 'vitesse refusée pour un non-membre');
+  const t0Live = RS.getLiveInfo(speedRace.id).snapshot.t;
+  await sleep(260);
+  const t1Live = RS.getLiveInfo(speedRace.id).snapshot.t;
+  assert(t1Live > t0Live && t1Live - t0Live >= 5 && t1Live - t0Live <= 10, `vitesse ×1 : un pas de 5 s par tick de 200 ms (${t0Live} → ${t1Live})`);
+  const set4 = RS.applySpeed({ raceId: speedRace.id, userId: 'u1', multiplier: 4 });
+  assert(set4.ok === true && set4.speed === 4, 'passage en ×4 accepté');
+  assert(ioEvents.some((e) => e.ev === 'race:speed' && e.payload.raceId === speedRace.id && e.payload.speed === 4), 'événement race:speed diffusé lors du changement de vitesse');
+  assert(RS.getLiveInfo(speedRace.id).speed === 4, 'liveInfo reflète la vitesse ×4');
+  await sleep(260);
+  const t2Live = RS.getLiveInfo(speedRace.id).snapshot.t;
+  assert(t2Live - t1Live >= 15 && (t2Live - t1Live) % 5 === 0, `vitesse ×4 : pas de simulation multipliés par 4 par tick (${t1Live} → ${t2Live})`);
+  assert(ioEvents.some((e) => e.ev === 'race:tick' && e.payload.raceId === speedRace.id && e.payload.speed === 4), 'les ticks live diffusent la vitesse ×4');
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 2 }).speed === 2, 'retour en ×2 accepté');
+  RS.discardLiveRaces(advGame.id);
+  assert(RS.isRaceLive(speedRace.id) === false, 'courses live de test arrêtées proprement');
+  run(`UPDATE races SET status='pending' WHERE id=?`, speedRace.id);
+
+  // Avancement automatique dès la dernière course des ligues humaines
+  const humanRaces = all(
+    `SELECT * FROM races WHERE game_id=? AND season=1 AND event_index=0 AND country=? AND division=? ORDER BY race_index`,
+    advGame.id, advTeam.country, advTeam.division,
+  );
+  const totalEventRaces = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=1 AND event_index=0`, advGame.id).c;
+  for (let i = 0; i < humanRaces.length - 1; i++) {
+    const out = RS.startRace({ raceId: humanRaces[i].id, mode: 'instant' });
+    assert(!out.advancement && get(`SELECT current_event FROM games WHERE id=?`, advGame.id).current_event === 0, `avancement automatique : étape toujours en cours après la course ${i + 1}/${humanRaces.length}`);
+  }
+  const lastRace = humanRaces[humanRaces.length - 1];
+  ioEvents.length = 0;
+  const lastOut = RS.startRace({ raceId: lastRace.id, mode: 'instant' });
+  const adv = lastOut.advancement;
+  assert(adv && adv.autoAdvanced === true && adv.eventIndex === 0 && adv.seasonEnded === false, 'dernière course de l’étape : passage automatique à l’étape suivante');
+  assert(adv.simulated === totalEventRaces - humanRaces.length, `avancement automatique : ${adv.simulated} courses des autres ligues simulées (${totalEventRaces - humanRaces.length} attendues)`);
+  assert(get(`SELECT current_event FROM games WHERE id=?`, advGame.id).current_event === 1, 'partie positionnée sur l’étape 2 sans clic supplémentaire');
+  assert(
+    ioEvents.some((e) => e.ev === 'game:update' && e.payload.reason === 'event-auto-advanced' && e.payload.advancement?.eventIndex === 0),
+    'événement game:update event-auto-advanced diffusé avec le résumé d’avancement',
+  );
+  let redoErr = null;
+  try { RS.simulateEvent(advGame.id, { eventIndex: 0 }); } catch (e) { redoErr = e; }
+  assert(redoErr && /déjà été avancée/.test(redoErr.message), 'avancement automatique idempotent : l’étape 1 ne peut pas être rejouée');
+  assert(RS.maybeAutoAdvance(advGame.id, lastRace.id) === null && get(`SELECT current_event FROM games WHERE id=?`, advGame.id).current_event === 1, 'déclencheur obsolète ignoré et étape non avancée deux fois');
+
+  const raceHist = all(`SELECT * FROM training_history WHERE game_id=? AND reason='race'`, advGame.id);
+  assert(raceHist.length > 0 && raceHist.every((h) => h.label && h.overall != null), `historique : ${raceHist.length} point(s) enregistré(s) après les courses`);
+  const multiHist = get(`SELECT athlete_id, COUNT(*) c FROM training_history WHERE game_id=? GROUP BY athlete_id HAVING c >= 2 LIMIT 1`, advGame.id);
+  assert(!!multiHist && multiHist.c >= 2, 'historique : plusieurs points par athlète disponibles pour le graphique d’évolution');
+  assert(W.deleteGameData(advGame.id) === true, 'partie de test d’avancement supprimée');
+  assert(get(`SELECT COUNT(*) c FROM training_history WHERE game_id=?`, advGame.id).c === 0, 'historique supprimé avec la partie');
+  RS.setIo(null);
+}
+
 // Vérifications complémentaires
 {
   assert(RACE_TYPES.mass.pack && RACE_TYPES.pursuit.pack && RACE_TYPES.relay.pack, 'poursuite, mass start et relais = courses de peloton');
-  assert(formatTime(3725) === '62:05', 'formatTime gère les longues durées');
+  assert(formatTime(3725) === '01:02:05', 'formatTime gère les longues durées au format hh:mm:ss');
+  assert(formatGap(0) === '—' && formatGap(0.4) === '+1 s' && formatGap(1.4) === '+1 s' && formatGap(12.6) === '+13 s' && formatGap(65) === '+1:05' && formatGap(3725) === '+1:02:05', 'formatGap : écarts à la seconde (minimum +1 s) puis mm:ss/hh:mm:ss');
   assert(Object.keys(CATEGORIES).length === 3, '3 catégories d’étapes');
   assert(SALARY_MONTHS_EVENTS.join(',') === '9,19,29', 'salaires versés après les étapes 10, 20 et 30');
   assert(PURE_ATTRS.includes('recovery'), 'Récupération dans les caractéristiques pures');
+  const baseTraining = FACILITIES.training.baseCost;
+  assert(
+    FACILITY_COST_MULTIPLIER === 2 && facilityUpgradeCost('training', 0) === baseTraining && facilityUpgradeCost('training', 1) === baseTraining * 2
+      && facilityUpgradeCost('training', 2) === baseTraining * 4 && facilityUpgradeCost('training', 4) === baseTraining * 16
+      && facilityUpgradeCost('academy', 0) === 150000 && facilityUpgradeCost('academy', 4) === 2400000,
+    'infrastructures : coût exponentiel (×2 par niveau, academy 150 000 € au niveau 1)',
+  );
+}
+
+// Suppression d'une partie : cascade complète sur toutes les tables liées
+{
+  const gid = game.id;
+  const before = {
+    teams: get(`SELECT COUNT(*) c FROM teams WHERE game_id=?`, gid).c,
+    athletes: get(`SELECT COUNT(*) c FROM athletes WHERE game_id=?`, gid).c,
+    races: get(`SELECT COUNT(*) c FROM races WHERE game_id=?`, gid).c,
+  };
+  assert(before.teams === 180 && before.athletes > 1000 && before.races > 0, 'partie complète avant suppression');
+  const deleted = W.deleteGameData(gid);
+  const tables = {
+    games: `SELECT COUNT(*) c FROM games WHERE id=?`,
+    members: `SELECT COUNT(*) c FROM members WHERE game_id=?`,
+    teams: `SELECT COUNT(*) c FROM teams WHERE game_id=?`,
+    athletes: `SELECT COUNT(*) c FROM athletes WHERE game_id=?`,
+    standings: `SELECT COUNT(*) c FROM standings WHERE game_id=?`,
+    races: `SELECT COUNT(*) c FROM races WHERE game_id=?`,
+    stage_registrations: `SELECT COUNT(*) c FROM stage_registrations WHERE game_id=?`,
+    stage_processing: `SELECT COUNT(*) c FROM stage_processing WHERE game_id=?`,
+    sponsors: `SELECT COUNT(*) c FROM sponsors WHERE game_id=?`,
+    offers: `SELECT COUNT(*) c FROM offers WHERE game_id=?`,
+    news: `SELECT COUNT(*) c FROM news WHERE game_id=?`,
+    training_history: `SELECT COUNT(*) c FROM training_history WHERE game_id=?`,
+  };
+  const leftovers = Object.entries(tables).filter(([, sql]) => get(sql, gid).c !== 0).map(([t]) => t);
+  const orphanLineups = get(`SELECT COUNT(*) c FROM lineups WHERE race_id NOT IN (SELECT id FROM races)`).c;
+  assert(deleted && leftovers.length === 0 && orphanLineups === 0,
+    `suppression de partie : cascade complète${leftovers.length ? ` (restes : ${leftovers.join(', ')})` : ''}`);
+  assert(W.deleteGameData(gid) === false, 'suppression d’une partie inexistante sans effet');
 }
 
 log('Tests terminés avec succès.');

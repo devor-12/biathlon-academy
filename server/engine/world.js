@@ -77,18 +77,20 @@ export function athleteFromRow(row) {
     academy: row.academy,
     retained: row.retained,
     retired: row.retired,
+    transferListed: !!row.transfer_listed,
   };
 }
 
 export function insertAthlete(gameId, teamId, a, id = randomUUID()) {
   const morale = round1(a.morale ?? a.teamConf ?? 50);
   run(
-    `INSERT INTO athletes (id, game_id, team_id, country, first_name, last_name, age, attrs, potentials, hidden, character, form, fatigue, conf_long, conf_short, team_conf, morale, training, value, salary, season_points, career_points, career_races, season_races, academy, retained, retired)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO athletes (id, game_id, team_id, country, first_name, last_name, age, attrs, potentials, hidden, character, form, fatigue, conf_long, conf_short, team_conf, morale, training, value, salary, season_points, career_points, career_races, season_races, academy, retained, retired, transfer_listed)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id, gameId, teamId, a.country, a.firstName, a.lastName, a.age, JSON.stringify(a.attrs), JSON.stringify(a.potentials),
     JSON.stringify(a.hidden), JSON.stringify(a.character), round1(a.form), round1(a.fatigue), round1(a.confLong), round1(a.confShort),
     morale, morale, JSON.stringify(normalizeTraining(a.training, 1)), a.value, a.salary,
     round1(a.seasonPoints || 0), round1(a.careerPoints || 0), a.careerRaces || 0, a.seasonRaces || 0, a.academy ? 1 : 0, a.retained ? 1 : 0, a.retired ? 1 : 0,
+    a.transferListed ? 1 : 0,
   );
   return id;
 }
@@ -98,12 +100,26 @@ export function saveAthleteState(a) {
   a.morale = morale;
   a.teamConf = morale;
   run(
-    `UPDATE athletes SET team_id=?, age=?, attrs=?, potentials=?, hidden=?, character=?, form=?, fatigue=?, conf_long=?, conf_short=?, team_conf=?, morale=?, training=?, value=?, salary=?, season_points=?, career_points=?, career_races=?, season_races=?, academy=?, retained=?, retired=? WHERE id=?`,
+    `UPDATE athletes SET team_id=?, age=?, attrs=?, potentials=?, hidden=?, character=?, form=?, fatigue=?, conf_long=?, conf_short=?, team_conf=?, morale=?, training=?, value=?, salary=?, season_points=?, career_points=?, career_races=?, season_races=?, academy=?, retained=?, retired=?, transfer_listed=? WHERE id=?`,
     a.teamId, a.age, JSON.stringify(a.attrs), JSON.stringify(a.potentials), JSON.stringify(a.hidden), JSON.stringify(a.character),
     round1(a.form), round1(a.fatigue), round1(a.confLong), round1(a.confShort), morale, morale,
     JSON.stringify(normalizeTraining(a.training, 1)), a.value, a.salary,
     round1(a.seasonPoints || 0), round1(a.careerPoints || 0), a.careerRaces || 0, a.seasonRaces || 0, a.academy ? 1 : 0,
-    a.retained ? 1 : 0, a.retired ? 1 : 0, a.id,
+    a.retained ? 1 : 0, a.retired ? 1 : 0, a.transferListed ? 1 : 0, a.id,
+  );
+}
+
+// Enregistre un point d'évolution d'un athlète pour l'espace d'entraînement.
+export function recordAthleteHistory(gameId, a, info = {}) {
+  if (!a || !a.id) return;
+  const attrs = {};
+  for (const k of PURE_ATTRS) attrs[k] = round1(a.attrs?.[k] ?? 0);
+  run(
+    `INSERT INTO training_history (game_id, athlete_id, season, event_index, week, label, reason, overall, attrs, form, fatigue, morale, value, salary, season_points, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    gameId, a.id, info.season ?? null, info.eventIndex ?? null, info.week ?? null, info.label || '', info.reason || '',
+    round1(ratingOf(attrs)), JSON.stringify(attrs), round1(a.form ?? 50), round1(a.fatigue ?? 0),
+    round1(a.morale ?? a.teamConf ?? 50), a.value ?? 0, a.salary ?? 0, round1(a.seasonPoints || 0), now(),
   );
 }
 
@@ -555,14 +571,146 @@ export function autoSignBestSponsor(gameId, team, season) {
 // Effectifs / alignements
 // ---------------------------------------------------------------------------
 export function rosterInfo(gameId, team) {
-  const seniors = all(`SELECT country FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, team.id);
+  const seniors = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, team.id);
+  const active = seniors.filter((a) => !a.transfer_listed);
   const foreign = seniors.filter((a) => a.country !== team.country).length;
   const rules = DIVISION_RULES[team.division];
   let msg = null;
   if (seniors.length < rules.min) msg = `Effectif insuffisant : ${seniors.length}/${rules.min} athlètes minimum en ${rules.label}.`;
-  else if (seniors.length > rules.max) msg = `Effectif trop grand : ${seniors.length}/${rules.max} athlètes maximum en ${rules.label}.`;
+  else if (active.length > rules.max) msg = `Effectif trop grand : ${active.length}/${rules.max} athlètes actifs maximum en ${rules.label}.`;
   else if (foreign > MAX_FOREIGN) msg = `Trop de coureurs étrangers : ${foreign}/${MAX_FOREIGN} autorisés.`;
-  return { count: seniors.length, foreign, ok: !msg, msg };
+  return { count: active.length, total: seniors.length, listed: seniors.length - active.length, foreign, ok: !msg, msg };
+}
+
+// ---------------------------------------------------------------------------
+// Liste des transferts (accessible aussi en cours de saison)
+// ---------------------------------------------------------------------------
+export function setAthleteTransferListed(gameId, team, athleteId, listed) {
+  const row = get(
+    `SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`,
+    athleteId, gameId, team.id,
+  );
+  if (!row) throw new Error('Athlète introuvable dans votre effectif professionnel.');
+  const a = athleteFromRow(row);
+  if (!listed) {
+    const activeCount = get(
+      `SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`,
+      gameId, team.id,
+    ).c;
+    const rules = DIVISION_RULES[team.division];
+    if (activeCount >= rules.max) {
+      throw new Error(`Effectif professionnel plein (${activeCount}/${rules.max}) : vendez ou libérez un athlète avant de retirer ${a.firstName} ${a.lastName} de la liste des transferts.`);
+    }
+  }
+  a.transferListed = !!listed;
+  tx(() => {
+    saveAthleteState(a);
+    if (!listed) {
+      run(
+        `UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND from_team_id=? AND status='pending'`,
+        gameId, athleteId, team.id,
+      );
+    }
+  });
+  return a;
+}
+
+// Les clubs IA placent quelques athlètes sur la liste des transferts au début de la saison
+// pour alimenter le marché de mi-saison.
+export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(gameId)))) {
+  const humans = humanTeamIds(gameId);
+  const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
+  let listed = 0;
+  tx(() => {
+    for (const team of teams) {
+      if (humans.has(team.id)) continue;
+      const rules = DIVISION_RULES[team.division];
+      const roster = all(
+        `SELECT id, value FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`,
+        gameId, team.id,
+      );
+      if (roster.length <= rules.min) continue;
+      if (rng() > 0.5) continue;
+      const candidates = roster.length > 2 ? roster.slice(2) : roster;
+      const pick = rng.pick(candidates);
+      run(`UPDATE athletes SET transfer_listed=1 WHERE id=?`, pick.id);
+      listed++;
+    }
+  });
+  return listed;
+}
+
+// Génère des offres de clubs IA pour un athlète humain mis sur la liste en cours de saison.
+export function generateAiTransferOffers(gameId, sellerTeam, athlete, rng = null) {
+  if (!athlete?.transferListed) return [];
+  const game = getGame(gameId);
+  if (!game) return [];
+  const random = rng || createRng(hashStr(`${gameId}:${athlete.id}:${athlete.transferListed ? 1 : 0}:${Date.now()}`));
+  const humans = humanTeamIds(gameId);
+  const buyers = all(`SELECT * FROM teams WHERE game_id=? AND id<>?`, gameId, sellerTeam.id)
+    .map(teamFromRow)
+    .filter((t) => !humans.has(t.id))
+    .filter((t) => {
+      const roster = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, t.id);
+      const rules = DIVISION_RULES[t.division];
+      const active = roster.filter((x) => !x.transfer_listed);
+      if (active.length >= rules.max) return false;
+      const foreign = roster.filter((x) => x.country !== t.country).length;
+      if (athlete.country !== t.country && foreign >= MAX_FOREIGN) return false;
+      return t.budget >= Math.round(athlete.value * 0.8);
+    })
+    .sort((a, b) => (b.division === sellerTeam.division ? 1 : 0) - (a.division === sellerTeam.division ? 1 : 0)
+      || (b.country === sellerTeam.country ? 1 : 0) - (a.country === sellerTeam.country ? 1 : 0)
+      || a.id.localeCompare(b.id));
+  if (!buyers.length) return [];
+  for (let i = buyers.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [buyers[i], buyers[j]] = [buyers[j], buyers[i]];
+  }
+  const sellerRoster = all(`SELECT value FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, sellerTeam.id)
+    .map((r) => r.value).sort((a, b) => b - a);
+  const isStar = sellerRoster.slice(0, 2).includes(athlete.value);
+  const desired = isStar ? 1 + random() * 0.25 : 0.82 + random() * 0.25;
+  const created = [];
+  const maxOffers = Math.min(2, buyers.length);
+  for (const buyer of buyers) {
+    if (created.length >= maxOffers) break;
+    const amount = Math.max(1000, Math.round((athlete.value * desired) / 1000) * 1000);
+    if (buyer.budget < amount) continue;
+    const existing = get(
+      `SELECT id FROM offers WHERE game_id=? AND athlete_id=? AND from_team_id=? AND to_team_id=? AND status='pending'`,
+      gameId, athlete.id, sellerTeam.id, buyer.id,
+    );
+    if (existing) continue;
+    const offerId = randomUUID();
+    run(
+      `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind)
+       VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
+      offerId, gameId, athlete.id, sellerTeam.id, buyer.id, amount, game.season, now(),
+    );
+    created.push({ id: offerId, buyerId: buyer.id, buyerName: buyer.name, amount });
+  }
+  return created;
+}
+
+// Supprime définitivement une partie et toutes ses données liées.
+export function deleteGameData(gameId) {
+  return tx(() => {
+    run(`DELETE FROM lineups WHERE race_id IN (SELECT id FROM races WHERE game_id=?)`, gameId);
+    run(`DELETE FROM offers WHERE game_id=?`, gameId);
+    run(`DELETE FROM news WHERE game_id=?`, gameId);
+    run(`DELETE FROM sponsors WHERE game_id=?`, gameId);
+    run(`DELETE FROM stage_registrations WHERE game_id=?`, gameId);
+    run(`DELETE FROM stage_processing WHERE game_id=?`, gameId);
+    run(`DELETE FROM training_history WHERE game_id=?`, gameId);
+    run(`DELETE FROM standings WHERE game_id=?`, gameId);
+    run(`DELETE FROM races WHERE game_id=?`, gameId);
+    run(`DELETE FROM athletes WHERE game_id=?`, gameId);
+    run(`DELETE FROM teams WHERE game_id=?`, gameId);
+    run(`DELETE FROM members WHERE game_id=?`, gameId);
+    const res = run(`DELETE FROM games WHERE id=?`, gameId);
+    return res.changes > 0;
+  });
 }
 
 export function autoSelectAthletes(athletes, race, count, course, opts = {}) {
@@ -635,6 +783,18 @@ export function endSeason(gameId) {
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
     const humans = humanTeamIds(gameId);
     const nextSeason = game.season + 1;
+    // Photo de fin de saison pour le suivi d'évolution dans l'espace d'entraînement.
+    for (const teamId of humans) {
+      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
+        recordAthleteHistory(gameId, athleteFromRow(row), {
+          season: game.season,
+          eventIndex: calendar.length - 1,
+          week: calendar[calendar.length - 1]?.week ?? null,
+          label: `Fin de saison ${game.season}`,
+          reason: 'season-end',
+        });
+      }
+    }
     for (const t of teams) {
       generateSponsorOffers(gameId, t, nextSeason, rng);
       if (!humans.has(t.id)) autoSignBestSponsor(gameId, t, nextSeason);
@@ -686,6 +846,26 @@ function finalizeHumanRosters(gameId, rng, phase) {
   for (const teamId of humans) {
     const team = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, teamId));
     if (!team) continue;
+    // Un athlète laissé sur la liste des transferts à la bascule de saison libère sa place :
+    // s'il y a surnombre, les athlètes listés (les moins valorisés d'abord) quittent le club.
+    const rules = DIVISION_RULES[team.division];
+    const allPros = all(
+      `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value ASC`,
+      gameId, teamId,
+    ).map(athleteFromRow);
+    if (allPros.length > rules.max) {
+      let excess = allPros.length - rules.max;
+      for (const a of allPros) {
+        if (excess <= 0) break;
+        if (!a.transferListed) continue;
+        a.teamId = null;
+        a.retained = 0;
+        a.transferListed = false;
+        saveAthleteState(a);
+        addNews(gameId, teamId, `📋 ${a.firstName} ${a.lastName} quitte le club à l’issue de la liste des transferts.`);
+        excess--;
+      }
+    }
     if (phase === 'offseason') {
       const seniors = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, teamId).map(athleteFromRow);
       for (const a of seniors) {
@@ -707,8 +887,8 @@ function finalizeHumanRosters(gameId, rng, phase) {
           continue;
         }
         if (y.age >= 20) {
-          const cnt = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, teamId).c;
-          if (cnt < DIVISION_RULES[team.division].max) {
+          const cnt = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`, gameId, teamId).c;
+          if (cnt < rules.max) {
             y.academy = 0;
             saveAthleteState(y);
             addNews(gameId, teamId, `🎓 ${y.firstName} ${y.lastName} sort de l’academy et intègre l’équipe première !`);
@@ -796,6 +976,7 @@ function resetForNewSeason(gameId) {
   run(`UPDATE standings SET played=0, points=0, wins=0, podiums=0 WHERE game_id=?`, gameId);
   run(`UPDATE teams SET season_points=0 WHERE game_id=?`, gameId);
   run(`UPDATE offers SET status='expired' WHERE game_id=? AND status='pending'`, gameId);
+  run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, gameId);
 }
 
 export function startPreseason(gameId) {
@@ -804,6 +985,8 @@ export function startPreseason(gameId) {
     if (game.phase !== 'preseason') throw new Error('La saison a déjà démarré.');
     const rng = createRng(game.seed + 555);
     finalizeHumanRosters(gameId, rng, 'preseason');
+    run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, gameId);
+    ensureAiTransferListings(gameId, rng);
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
     const humans = humanTeamIds(gameId);
     for (const t of teams) {
@@ -811,7 +994,12 @@ export function startPreseason(gameId) {
     }
     run(`UPDATE games SET phase='season', current_event=0 WHERE id=?`, gameId);
     ensureStageRegistrations(gameId, 1, 0);
-    for (const teamId of humans) addNews(gameId, teamId, `🚀 La saison 1 démarre ! Bonne chance à tous les clubs.`);
+    for (const teamId of humans) {
+      addNews(gameId, teamId, `🚀 La saison 1 démarre ! Bonne chance à tous les clubs.`);
+      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
+        recordAthleteHistory(gameId, athleteFromRow(row), { season: 1, eventIndex: 0, week: 0, label: 'Début de saison 1', reason: 'season-start' });
+      }
+    }
   });
 }
 
@@ -830,6 +1018,7 @@ export function startNextSeason(gameId) {
     const calendar = generateCalendar(rng);
     prepareSeasonRaces(gameId, nextSeason, calendar);
     resetForNewSeason(gameId);
+    ensureAiTransferListings(gameId, rng);
     run(
       `UPDATE games SET season=?, phase='season', current_event=0, world=? WHERE id=?`,
       nextSeason, JSON.stringify({ ...worldOf(game), calendar }), gameId,
@@ -837,6 +1026,9 @@ export function startNextSeason(gameId) {
     ensureStageRegistrations(gameId, nextSeason, 0);
     for (const teamId of humanTeamIds(gameId)) {
       addNews(gameId, teamId, `🏁 La saison ${nextSeason} démarre ! Consultez le calendrier et composez vos alignements.`);
+      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
+        recordAthleteHistory(gameId, athleteFromRow(row), { season: nextSeason, eventIndex: 0, week: 0, label: `Début de saison ${nextSeason}`, reason: 'season-start' });
+      }
     }
   });
 }

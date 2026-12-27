@@ -8,8 +8,9 @@ import { createRng, clamp, round1, round2, hashStr } from './engine/rng.js';
 import {
   athleteFromRow, saveAthleteState, teamFromRow, addNews, getGame, worldOf, endSeason, autoSelectAthletes,
   humanTeamIds, autoSignBestSponsor, ensureStageRegistrations, getStageRegistration, aiTrainingPlan,
+  recordAthleteHistory,
 } from './engine/world.js';
-import { RaceSim, racePoints, racePrize, formatTime } from './engine/race.js';
+import { RaceSim, racePoints, racePrize, formatTime, formatGap } from './engine/race.js';
 import {
   applyRaceOutcome, applyStageParticipation, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate,
 } from './engine/athletes.js';
@@ -17,6 +18,20 @@ import {
 const TICK_MS = 200;
 const SIM_DT = 5; // 25x temps réel
 const FATIGUE_COST = { sprint: 9, pursuit: 11, individual: 17, mass: 13, relay: 8 };
+
+// Coût de fatigue d'une course. En relais, la fatigue est adaptée à la longueur
+// totale du relais et à la part courue par chaque relayeur (4 × 7,5 km = 30 km).
+export function fatigueCostFor(race, course) {
+  const base = FATIGUE_COST[race.type] || 10;
+  if (race.type !== 'relay') return base;
+  const def = RACE_TYPES.relay;
+  const total = course?.total || def.distance;
+  const legs = def.legs || 4;
+  const legKm = total / legs / 1000;
+  const lengthFactor = clamp(total / 10000, 1, 4); // 3 pour un relais de 30 km
+  const relayRatePerKm = base / (def.legDistance / 1000);
+  return round1(relayRatePerKm * legKm * (0.75 + 0.25 * lengthFactor));
+}
 
 // ---------------------------------------------------------------------------
 // Construction des engagés d'une course
@@ -181,12 +196,19 @@ export function buildEntrants(race, course) {
     if (race.type === 'relay') selected.slice(0, 4).forEach((a, leg) => pushEntrant(a, leg));
     else selected.forEach((a) => pushEntrant(a, 0));
   }
-  // Sprint et individuel : départs échelonnés un par un (temps de parcours propre à chacun).
+  // Sprint et individuel : départs échelonnés un par un dans un ordre aléatoire
+  // déterministe (même tirage pour une course donnée), temps de parcours propre à chacun.
   const def = RACE_TYPES[race.type];
   if (def.startMode === 'interval') {
-    const interval = def.startInterval || 10;
-    entrants.forEach((e, i) => { e.startAt = round1(i * interval); });
+    assignIntervalStarts(entrants, race.id, def.startInterval || 10);
   }
+  return entrants;
+}
+
+export function assignIntervalStarts(entrants, seedKey, interval = 10) {
+  const rng = createRng(hashStr(`${seedKey}:start-order`));
+  const slots = rng.shuffle(entrants.map((_, i) => i));
+  entrants.forEach((e, idx) => { e.startAt = round1(slots[idx] * interval); });
   return entrants;
 }
 
@@ -213,7 +235,8 @@ export function finalizeRace(raceId, sim) {
         const prize = racePrize('relay', t.rank, weight);
         teamAgg.set(t.teamId, { points, prize, rank: t.rank, wins: t.rank === 1 ? 1 : 0, podium: t.rank <= 3 ? 1 : 0 });
         finalResults.push({
-          rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, misses: t.misses, points, prize,
+          rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, gap: t.gap, gapLabel: t.gapLabel,
+          misses: t.misses, points, prize,
           // En relais, seuls les points d'équipe existent : aucun point individuel n'est crédité aux relayeurs.
           members: t.members.map((m) => ({ ...m, points: 0 })),
         });
@@ -294,9 +317,10 @@ export function finalizeRace(raceId, sim) {
       strengths.forEach((s, i) => expectedIndividuals.set(s.id, i + 1));
     }
     const fieldSize = res.type === 'relay' ? finalResults.length : finalResults.length;
-    const fatigueCost = FATIGUE_COST[race.type] || 10;
+    const fatigueCost = fatigueCostFor(race, course);
 
     // Développement des athlètes
+    const humans = humanTeamIds(race.game_id);
     const touched = new Map();
     if (res.type === 'relay') {
       for (const tm of finalResults) {
@@ -345,10 +369,20 @@ export function finalizeRace(raceId, sim) {
         if (conf) a.confShort = clamp(round1(a.confShort + conf), 5, 100);
       }
     }
-    for (const { a } of touched.values()) saveAthleteState(a);
+    for (const { a, teamId } of touched.values()) {
+      saveAthleteState(a);
+      if (humans.has(teamId)) {
+        recordAthleteHistory(race.game_id, a, {
+          season: race.season,
+          eventIndex: race.event_index,
+          week: event?.week ?? null,
+          label: `${RACE_TYPES[race.type].name} · ${event?.name || `Étape ${race.event_index + 1}`}`,
+          reason: 'race',
+        });
+      }
+    }
 
     // News pour les équipes humaines
-    const humans = humanTeamIds(race.game_id);
     const eventName = event?.name || `Étape ${race.event_index + 1}`;
     const raceName = RACE_TYPES[race.type].name;
     const myTeamRows = all(`SELECT team_id FROM members WHERE game_id=? AND team_id IS NOT NULL`, race.game_id).map((r) => r.team_id);
@@ -410,7 +444,7 @@ export function getLiveInfo(raceId, viewerTeamId = null) {
   if (!l) return null;
   return {
     raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: metaOf(l.sim, viewerTeamId),
-    snapshot: l.sim.snapshot(), live: true,
+    snapshot: l.sim.snapshot(), live: true, speed: l.speed || 1,
   };
 }
 
@@ -421,6 +455,18 @@ export function isRaceLive(raceId) {
 export function gameHasLive(gameId) {
   for (const l of live.values()) if (l.gameId === gameId) return true;
   return false;
+}
+
+// Arrête et retire toutes les courses en direct d'une partie (suppression de partie).
+export function discardLiveRaces(gameId) {
+  let removed = 0;
+  for (const [raceId, entry] of [...live.entries()]) {
+    if (entry.gameId !== gameId) continue;
+    try { clearInterval(entry.timer); } catch {}
+    live.delete(raceId);
+    removed++;
+  }
+  return removed;
 }
 
 function metaOf(sim, viewerTeamId = null) {
@@ -443,6 +489,7 @@ function metaOf(sim, viewerTeamId = null) {
       value: r.value, salary: r.salary,
       seasonPoints: round1(r.seasonPoints || 0), seasonRaces: r.seasonRaces || 0,
       careerRaces: r.careerRaces || 0, careerPoints: round1(r.careerPoints || 0),
+      shootSpeed: r.shootSpeed == null ? null : round1(r.shootSpeed),
     };
     if (own) {
       const potentials = r.potentials || {};
@@ -477,6 +524,12 @@ export function simulateRaceInstant(raceId) {
   const { sim } = makeSim(race);
   sim.runToEnd(SIM_DT, 4500);
   const result = finalizeRace(raceId, sim);
+  const advancement = maybeAutoAdvance(race.game_id, raceId);
+  if (ioRef) {
+    ioRef.to(`game:${race.game_id}`).emit('game:update', {
+      reason: advancement ? 'event-auto-advanced' : 'race-finished', raceId, advancement,
+    });
+  }
   return result;
 }
 
@@ -487,36 +540,47 @@ export function startRace({ raceId, mode }) {
   if (race.season !== game.season) throw new Error('Cette course appartient à une saison terminée.');
   if (race.status === 'finished') throw new Error('Cette course est déjà terminée.');
   if (live.has(raceId)) {
-    return { live: true, alreadyLive: true };
+    return { live: true, alreadyLive: true, speed: live.get(raceId).speed || 1 };
   }
   assertRacePrerequisites(race);
   const { sim, entrants, course } = makeSim(race);
   if (mode !== 'live') {
     sim.runToEnd(SIM_DT, 4500);
     const result = finalizeRace(raceId, sim);
-    if (ioRef) ioRef.to(`game:${race.game_id}`).emit('game:update', { reason: 'race-finished', raceId });
-    return { live: false, result };
+    const advancement = maybeAutoAdvance(race.game_id, raceId);
+    if (ioRef) {
+      ioRef.to(`game:${race.game_id}`).emit('game:update', {
+        reason: advancement ? 'event-auto-advanced' : 'race-finished', raceId, advancement,
+      });
+    }
+    return { live: false, result, advancement };
   }
   run(`UPDATE races SET status='live' WHERE id=?`, raceId);
   const meta = metaOf(sim, null);
-  const entry = { sim, raceId, gameId: race.game_id, timer: null };
+  const entry = { sim, raceId, gameId: race.game_id, timer: null, speed: 1 };
   live.set(raceId, entry);
   if (ioRef) {
     ioRef.to(`game:${race.game_id}`).emit('race:started', { raceId, gameId: race.game_id });
-    ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...sim.snapshot() });
+    ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...sim.snapshot(), speed: entry.speed });
   }
   entry.timer = setInterval(() => {
     try {
-      sim.step(SIM_DT);
+      // Contrat de timing : tick fixe de 200 ms et pas de simulation de 5 s.
+      // x2/x4 enchaînent simplement 2/4 pas de 5 s par tick.
+      const steps = entry.speed || 1;
+      for (let i = 0; i < steps && !sim.done; i++) sim.step(SIM_DT);
       const snap = sim.snapshot();
-      if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...snap });
+      if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...snap, speed: entry.speed || 1 });
       if (sim.done) {
         clearInterval(entry.timer);
         live.delete(raceId);
         finalizeRace(raceId, sim);
+        const advancement = maybeAutoAdvance(race.game_id, raceId);
         if (ioRef) {
-          ioRef.to(`game:${race.game_id}`).emit('race:finished', { raceId, gameId: race.game_id });
-          ioRef.to(`game:${race.game_id}`).emit('game:update', { reason: 'race-finished', raceId });
+          ioRef.to(`game:${race.game_id}`).emit('race:finished', { raceId, gameId: race.game_id, advancement });
+          ioRef.to(`game:${race.game_id}`).emit('game:update', {
+            reason: advancement ? 'event-auto-advanced' : 'race-finished', raceId, advancement,
+          });
         }
       }
     } catch (err) {
@@ -529,7 +593,21 @@ export function startRace({ raceId, mode }) {
       if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:error', { raceId, message: 'Erreur pendant la course.' });
     }
   }, TICK_MS);
-  return { live: true, alreadyLive: false, meta, course, type: race.type };
+  return { live: true, alreadyLive: false, meta, course, type: race.type, speed: entry.speed };
+}
+
+// Vitesse de diffusion d'une course en direct : x1 / x2 / x4 (contrôle serveur).
+export function applySpeed({ raceId, userId, speed, multiplier }) {
+  const entry = live.get(raceId);
+  if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };
+  const member = get(`SELECT * FROM members WHERE game_id=? AND user_id=?`, entry.gameId, userId);
+  if (!member) return { ok: false, error: 'Vous n’êtes pas membre de cette partie.' };
+  const raw = speed !== undefined ? speed : multiplier;
+  const value = Number(raw);
+  if (![1, 2, 4].includes(value)) return { ok: false, error: 'Vitesse invalide (x1, x2 ou x4).' };
+  entry.speed = value;
+  if (ioRef) ioRef.to(`game:${entry.gameId}`).emit('race:speed', { raceId, speed: value });
+  return { ok: true, speed: value };
 }
 
 export function applyEffort({ raceId, userId, athleteId, effort, effortMin, effortMax, min, max }) {
@@ -567,6 +645,31 @@ export function applyEffort({ raceId, userId, athleteId, effort, effortMin, effo
   }
   const ok = entry.sim.setEffort(athleteId, spec);
   return { ok, error: ok ? undefined : 'Effort invalide.' };
+}
+
+export function applyShootSpeed({ raceId, userId, athleteId, speed, shootSpeed }) {
+  const entry = live.get(raceId);
+  if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };
+  const member = get(`SELECT * FROM members WHERE game_id=? AND user_id=?`, entry.gameId, userId);
+  if (!member || !member.team_id) return { ok: false, error: 'Vous ne managez aucune équipe.' };
+  const runner = entry.sim.runners.find((r) => r.athleteId === athleteId);
+  if (!runner || runner.teamId !== member.team_id) return { ok: false, error: 'Cet athlète n’est pas dans votre équipe.' };
+  const raw = speed !== undefined ? speed : shootSpeed;
+  if (raw === null || raw === undefined || raw === 'auto') {
+    const ok = entry.sim.setShootSpeed(athleteId, null);
+    return { ok, error: ok ? undefined : 'Réglage de tir invalide.' };
+  }
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    return { ok: false, error: 'Rapidité de tir invalide.' };
+  }
+  if (typeof raw === 'string' && (raw.trim() === '' || (raw !== 'auto' && !Number.isFinite(Number(raw))))) {
+    return { ok: false, error: 'Rapidité de tir invalide.' };
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return { ok: false, error: 'Rapidité de tir invalide.' };
+  const clamped = clamp(value, 0, 100);
+  const ok = entry.sim.setShootSpeed(athleteId, clamped);
+  return { ok, error: ok ? undefined : 'Rapidité de tir invalide.', speed: clamped };
 }
 
 // ---------------------------------------------------------------------------
@@ -628,17 +731,68 @@ export function applyStageParticipationEffects(gameId, season, eventIndex) {
   return true;
 }
 
+// Vérifie si toutes les courses des ligues humaines de l'étape en cours sont
+// terminées ; si oui, simule les autres ligues et avance automatiquement.
+function humanLeaguePending(gameId, season, eventIndex) {
+  const leagues = all(
+    `SELECT DISTINCT t.country, t.division FROM members m JOIN teams t ON t.id=m.team_id WHERE m.game_id=?`,
+    gameId,
+  );
+  if (!leagues.length) {
+    const row = get(
+      `SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status!='finished' THEN 1 ELSE 0 END),0) pending
+         FROM races WHERE game_id=? AND season=? AND event_index=?`,
+      gameId, season, eventIndex,
+    );
+    return { total: row.total || 0, pending: row.pending || 0 };
+  }
+  let total = 0;
+  let pending = 0;
+  for (const lg of leagues) {
+    const row = get(
+      `SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status!='finished' THEN 1 ELSE 0 END),0) pending
+         FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?`,
+      gameId, season, eventIndex, lg.country, lg.division,
+    );
+    total += row.total || 0;
+    pending += row.pending || 0;
+  }
+  return { total, pending };
+}
+
+export function maybeAutoAdvance(gameId, triggerRaceId = null) {
+  const game = getGame(gameId);
+  if (!game || game.phase !== 'season') return null;
+  if (gameHasLive(gameId)) return null;
+  if (triggerRaceId) {
+    const trigger = get(`SELECT season, event_index FROM races WHERE id=?`, triggerRaceId);
+    if (trigger && (trigger.season !== game.season || trigger.event_index !== game.current_event)) return null;
+  }
+  const { total, pending } = humanLeaguePending(gameId, game.season, game.current_event);
+  if (!total || pending > 0) return null;
+  return simulateEvent(gameId, { eventIndex: game.current_event });
+}
+
 // ---------------------------------------------------------------------------
 // Simulation d'un week-end complet
 // ---------------------------------------------------------------------------
-export function simulateEvent(gameId) {
+export function simulateEvent(gameId, opts = {}) {
   const game = getGame(gameId);
   if (game.phase !== 'season') throw new Error('La saison n’est pas en cours.');
   if (gameHasLive(gameId)) throw new Error('Une course est actuellement en direct. Attendez la fin de la course pour avancer.');
-  const eventIndex = game.current_event;
+  const eventIndex = opts.eventIndex != null ? Number(opts.eventIndex) : game.current_event;
+  if (!Number.isInteger(eventIndex) || eventIndex !== game.current_event) {
+    throw new Error('Cette étape a déjà été avancée.');
+  }
+  const season = game.season;
+  const advanceMarker = `advance:${season}:${eventIndex}`;
+  const alreadyProcessed = get(
+    `SELECT 1 AS x FROM stage_processing WHERE game_id=? AND season=? AND event_index=? AND kind=?`,
+    gameId, season, eventIndex, advanceMarker,
+  );
+  if (alreadyProcessed) throw new Error('Cette étape a déjà été avancée.');
   const calendar = worldOf(game).calendar;
   const event = calendar[eventIndex];
-  const season = game.season;
   ensureStageRegistrations(gameId, season, eventIndex);
 
   let simulated = 0;
@@ -720,6 +874,15 @@ export function simulateEvent(gameId) {
           developWeekly(a, { rng, plan: a.training, infra: {}, raced: false });
         }
         saveAthleteState(a);
+        if (team && humans.has(team.id)) {
+          recordAthleteHistory(gameId, a, {
+            season,
+            eventIndex,
+            week: event?.week ?? null,
+            label: `Semaine ${event?.week != null ? event.week + 1 : ''} · ${event?.name || `Étape ${eventIndex + 1}`}`.trim(),
+            reason: 'weekly',
+          });
+        }
       }
     });
     weeklyDeveloped = true;
@@ -730,17 +893,24 @@ export function simulateEvent(gameId) {
     paySalaries(gameId, `Mois ${SALARY_MONTHS_EVENTS.indexOf(eventIndex) + 1}`);
   }
 
-  // 4) Avancer / clôturer la saison
+  // 4) Avancer / clôturer la saison (marqueur pour garantir l'idempotence)
   const seasonEnded = eventIndex + 1 >= calendar.length;
-  if (seasonEnded) {
-    endSeason(gameId);
-  } else {
-    run(`UPDATE games SET current_event=? WHERE id=?`, eventIndex + 1, gameId);
-    ensureStageRegistrations(gameId, season, eventIndex + 1);
-  }
+  tx(() => {
+    if (seasonEnded) {
+      endSeason(gameId);
+    } else {
+      run(`UPDATE games SET current_event=? WHERE id=?`, eventIndex + 1, gameId);
+      ensureStageRegistrations(gameId, season, eventIndex + 1);
+    }
+    run(
+      `INSERT OR IGNORE INTO stage_processing (game_id, season, event_index, kind, created_at) VALUES (?,?,?,?,?)`,
+      gameId, season, eventIndex, advanceMarker, Date.now(),
+    );
+  });
   return {
     eventIndex, eventName: event?.name, simulated, seasonEnded, weeklyDeveloped,
     week: event?.week != null ? event.week + 1 : null,
+    autoAdvanced: opts.eventIndex != null,
   };
 }
 

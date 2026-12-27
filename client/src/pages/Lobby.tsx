@@ -69,6 +69,25 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
     }
   }
 
+  async function removeGame(g: any) {
+    if (!confirm(`Supprimer définitivement la partie « ${g.name} » ? Toutes ses équipes, athlètes et courses seront effacés.`)) return;
+    setError('');
+    setMsg('');
+    setBusy('del-' + g.id);
+    try {
+      await api(`/games/${g.id}`, { method: 'DELETE' });
+      if (localStorage.getItem('ba_last_game') === g.id) localStorage.removeItem('ba_last_game');
+      if (localStorage.getItem('ba_game') === g.id) localStorage.removeItem('ba_game');
+      setGames((prev) => (prev ? prev.filter((x) => x.id !== g.id) : prev));
+      setMsg(`🗑 Partie « ${g.name} » supprimée.`);
+      load(true);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
   return (
     <div className="lobby-page">
       <header className="topbar">
@@ -183,9 +202,21 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
                   ) : (
                     <span className="muted small">Aucune équipe choisie</span>
                   )}
-                  <button className="btn btn-primary" onClick={() => enter(g)}>
-                    {g.myTeam || g.isOwner ? 'Entrer' : 'Rejoindre'}
-                  </button>
+                  <div className="row gap-sm">
+                    {g.isOwner && (
+                      <button
+                        className="btn btn-danger btn-sm"
+                        disabled={busy === 'del-' + g.id}
+                        title="Supprimer cette partie et toutes ses données"
+                        onClick={() => removeGame(g)}
+                      >
+                        {busy === 'del-' + g.id ? 'Suppression…' : '🗑 Supprimer'}
+                      </button>
+                    )}
+                    <button className="btn btn-primary" onClick={() => enter(g)}>
+                      {g.myTeam || g.isOwner ? 'Entrer' : 'Rejoindre'}
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

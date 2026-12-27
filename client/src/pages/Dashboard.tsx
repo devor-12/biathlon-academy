@@ -106,7 +106,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   </h3>
                   <p className="muted small">
                     Inscrivez vos athlètes à l’étape, composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent, aspiration et contrôle d’effort) ou simulez-la.
-                    Quand vous êtes prêt, avancez l’étape : les courses restantes sont simulées automatiquement.
+                    Dès que toutes les courses de l’étape sont terminées, l’étape suivante se charge automatiquement.
                   </p>
                 </div>
                 <div className="row gap wrap">
@@ -205,8 +205,8 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   <span>
                     ✅ Toutes les courses de cette étape sont terminées.{' '}
                     {isOwner
-                      ? 'Passez à l’étape suivante quand vous êtes prêt : les autres ligues seront simulées automatiquement.'
-                      : 'En attente du créateur pour passer à l’étape suivante.'}
+                      ? 'L’étape suivante se charge automatiquement ; vous pouvez aussi forcer le passage.'
+                      : 'L’étape suivante se chargera automatiquement.'}
                   </span>
                   {isOwner && (
                     <button className="btn btn-primary" onClick={() => advance('simulateEvent')} disabled={!!busy}>

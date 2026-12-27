@@ -27,11 +27,15 @@ export default function Market({ ctx }: { ctx: any }) {
   const [offerMsg, setOfferMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [detail, setDetail] = useState<any>(null);
   const [busyOfferId, setBusyOfferId] = useState('');
+  const [listBusy, setListBusy] = useState('');
   const reqSeq = useRef(0);
 
   const canTransfer = metaInfo?.canTransfer ?? false;
+  const midSeason = metaInfo?.midSeason ?? (state.game.phase === 'season');
   const incoming = state.offers?.incoming || [];
   const outgoing = state.offers?.outgoing || [];
+  const myPros = useMemo(() => (state.roster || []).filter((a: any) => !a.academy), [state.roster]);
+  const myListed = myPros.filter((a: any) => a.transferListed);
 
   async function load(targetPage = page) {
     const seq = ++reqSeq.current;
@@ -49,7 +53,7 @@ export default function Market({ ctx }: { ctx: any }) {
       const res = await api(`/games/${gameId}/market?${params.toString()}`);
       if (seq !== reqSeq.current) return;
       setItems(res.items);
-      setMetaInfo({ canTransfer: res.canTransfer, myTeam: res.myTeam, phase: res.phase });
+      setMetaInfo({ canTransfer: res.canTransfer, windowOpen: res.windowOpen, midSeason: res.midSeason, myTeam: res.myTeam, phase: res.phase });
       setTotal(res.total);
       setPages(res.pages);
     } catch (e: any) {
@@ -126,16 +130,35 @@ export default function Market({ ctx }: { ctx: any }) {
   }
 
   const budget = metaInfo?.myTeam?.budget ?? team.budget;
+  async function toggleListed(a: any, listed: boolean) {
+    const question = listed
+      ? `Mettre ${a.name} sur la liste des transferts ? Il ne comptera aussitôt plus dans l’effectif actif et pourra recevoir des offres.`
+      : `Retirer ${a.name} de la liste des transferts ?`;
+    if (!confirm(question)) return;
+    setListBusy(a.id);
+    try {
+      const res = await api(`/games/${gameId}/market/${listed ? 'list' : 'unlist'}`, { method: 'POST', body: { athleteId: a.id } });
+      notify(res.message || (listed ? `${a.name} est sur la liste des transferts.` : `${a.name} n’est plus sur la liste des transferts.`));
+      await ctx.refresh();
+      await load(page);
+    } catch (e: any) {
+      notify(e.message, 'error');
+    } finally {
+      setListBusy('');
+    }
+  }
+
   const rosterCount = metaInfo?.myTeam?.rosterCount ?? team.rosterCount;
+  const listedCount = metaInfo?.myTeam?.listedCount ?? team.listedCount ?? myListed.length;
   const foreignCount = metaInfo?.myTeam?.foreignCount ?? team.foreignCount;
   const rosterMax = team.rules.max;
   const rosterMin = team.rules.min;
   const canSign = useMemo(() => {
     const errors: string[] = [];
-    if (!canTransfer) errors.push(state.game.phase === 'season' ? 'Les transferts sont fermés pendant la saison : retrouvez-les à l’intersaison.' : 'Transferts indisponibles.');
-    if (rosterCount >= rosterMax) errors.push(`Effectif plein (${rosterCount}/${rosterMax}).`);
+    if (!canTransfer) errors.push('Transferts indisponibles pour le moment.');
+    if (rosterCount >= rosterMax) errors.push(`Effectif actif plein (${rosterCount}/${rosterMax}) : mettez un athlète sur la liste des transferts pour libérer une place.`);
     return errors;
-  }, [canTransfer, rosterCount, rosterMax, state.game.phase]);
+  }, [canTransfer, rosterCount, rosterMax]);
 
   return (
     <div className="market-page">
@@ -143,24 +166,64 @@ export default function Market({ ctx }: { ctx: any }) {
         <div>
           <h2>Marché des transferts</h2>
           <p className="muted">
-            Les transferts se déroulent à l’intersaison (et en pré-saison), au prix minimum de la valeur de l’athlète.
+            À l’intersaison et en pré-saison, tout le marché est ouvert au prix minimum de la valeur de l’athlète.
+            Pendant la saison, seuls les athlètes inscrits sur la liste des transferts sont recrutables : placez l’un des vôtres sur la liste
+            pour libérer une place (promotion d’un jeune de l’academy, recrutement d’un autre athlète listé) ou provoquer des offres.
             Les clubs IA acceptent au prix demandé (prime pour leurs cadres) ; les clubs humains répondent à votre offre.
           </p>
         </div>
         <div className="market-summary">
           <div><span>Budget</span><strong>{euro(budget)}</strong></div>
-          <div><span>Effectif</span><strong className={rosterCount >= rosterMax ? 'neg' : ''}>{rosterCount}/{rosterMax}</strong><small className="muted"> min {rosterMin}</small></div>
+          <div><span>Effectif actif</span><strong className={rosterCount >= rosterMax ? 'neg' : ''}>{rosterCount}/{rosterMax}</strong><small className="muted"> min {rosterMin}{listedCount > 0 ? ` · ${listedCount} sur liste` : ''}</small></div>
           <div><span>Étrangers</span><strong className={foreignCount >= team.foreignMax ? 'neg' : ''}>{foreignCount}/{team.foreignMax}</strong></div>
         </div>
       </div>
 
       {!canTransfer && (
-        <div className="alert alert-warn">
-          🔒 {state.game.phase === 'season' ? 'Le marché est fermé pendant la saison. Préparez vos transferts à l’intersaison.' : 'Le marché est indisponible pour le moment.'}
+        <div className="alert alert-warn">🔒 Le marché est indisponible pour le moment.</div>
+      )}
+      {midSeason && (
+        <div className="alert alert-info">
+          📋 Fenêtre de mi-saison : seuls les athlètes inscrits sur la liste des transferts sont proposés ci-dessous.
+          Utilisez « Ma liste des transferts » ci-dessous pour inscrire un athlète de votre effectif ; sa place active est aussitôt libérée
+          pour promouvoir un jeune de l’academy ou signer un autre athlète listé.
         </div>
       )}
       {canTransfer && canSign.length > 0 && (
-        <div className="alert alert-warn">{canSign.join(' ')} Vous pouvez tout de même vendre des athlètes.</div>
+        <div className="alert alert-warn">{canSign.join(' ')} Vous pouvez tout de même vendre ou mettre des athlètes sur la liste.</div>
+      )}
+
+      {myPros.length > 0 && (
+        <section className="panel transfer-list-panel">
+          <div className="panel-head">
+            <div>
+              <h3>📋 Ma liste des transferts ({myListed.length})</h3>
+              <span className="muted small">
+                Un athlète listé reste dans votre effectif mais ne compte plus dans l’effectif actif : sa place est libérée immédiatement.
+                Pendant la saison, les clubs IA peuvent vous transmettre des offres dès sa mise sur la liste.
+              </span>
+            </div>
+          </div>
+          <div className="transfer-list-grid">
+            {myPros.map((a: any) => (
+              <div key={a.id} className={`transfer-list-row ${a.transferListed ? 'listed' : ''}`}>
+                <OverallBadge value={a.overall} small />
+                <div className="transfer-list-main">
+                  <strong>{a.flag} {a.name}</strong>
+                  <span className="muted small">{a.age} ans · {euro(a.value)} · {a.seasonPoints} pts</span>
+                </div>
+                {a.transferListed && <span className="tag tag-amber">Sur la liste</span>}
+                <button
+                  className={`btn btn-sm ${a.transferListed ? 'btn-secondary' : 'btn-primary'}`}
+                  disabled={listBusy === a.id}
+                  onClick={() => toggleListed(a, !a.transferListed)}
+                >
+                  {listBusy === a.id ? '…' : a.transferListed ? 'Retirer' : 'Mettre sur la liste'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {(incoming.length > 0 || outgoing.length > 0) && (
@@ -272,7 +335,7 @@ export default function Market({ ctx }: { ctx: any }) {
                       <strong>{a.flag} {a.name}</strong>
                     </button>
                     <div className="muted tiny">
-                      {a.foreignForMe && <span className="tag tag-amber tiny">Étranger</span>} {traitSummary(a.traitLabels)}
+                      {a.transferListed && <span className="tag tag-blue tiny">📋 Sur la liste</span>} {a.foreignForMe && <span className="tag tag-amber tiny">Étranger</span>} {traitSummary(a.traitLabels)}
                     </div>
                   </td>
                   <td>{a.age}</td>

@@ -1,11 +1,16 @@
 import { Modal, Tag } from '../ui';
-import { RACE_ICONS, euro, fmtTime } from '../util';
+import { RACE_ICONS, euro, fmtGap, fmtTime } from '../util';
 
 export default function ResultModal({ race, myTeamId, onClose }: { race: any; myTeamId?: string | null; onClose: () => void }) {
   const r = race.results;
   if (!r) return null;
   const isRelay = r.type === 'relay';
   const mine = r.mine;
+  const leaderTime = r.results?.[0]?.time || 0;
+  const gapOf = (row: any) => {
+    const g = typeof row?.gap === 'number' ? row.gap : Math.max(0, (row?.time || 0) - leaderTime);
+    return g > 0.0001 ? fmtGap(g) : '—';
+  };
 
   return (
     <Modal title={`${RACE_ICONS[race.type]} ${race.typeName} – ${race.eventName}`} onClose={onClose} wide>
@@ -24,6 +29,7 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
                 <span className="muted">Votre relais</span>
                 <strong>{mine.rank}<sup>e</sup></strong>
                 <span>{fmtTime(mine.time)}</span>
+                {mine.gap > 0 && <span className="result-gap">({fmtGap(mine.gap)})</span>}
               </div>
               <div className="result-mine-sub">
                 {mine.points} pts · prime {euro(mine.prize)} · {mine.misses} fautes
@@ -43,6 +49,7 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
                     <span className="rank-chip">{a.rank}</span>
                     <span>{a.name}</span>
                     <span className="mono">{fmtTime(a.time)}</span>
+                    <span className="mono muted">{gapOf(a)}</span>
                     <span className="muted">{a.misses} fautes</span>
                     <strong>{a.points} pts</strong>
                     <span className="muted small">{euro(a.prize)}</span>
@@ -58,7 +65,7 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
         <div className="table-wrap">
           <table className="data-table">
             <thead>
-              <tr><th>#</th><th>Équipe</th><th>Temps</th><th>Fautes</th><th>Pts</th><th>Prime</th></tr>
+              <tr><th>#</th><th>Équipe</th><th>Temps</th><th>Écart</th><th>Fautes</th><th>Pts</th><th>Prime</th></tr>
             </thead>
             <tbody>
               {r.results.map((t: any) => (
@@ -71,6 +78,7 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
                     </div>
                   </td>
                   <td className="mono">{fmtTime(t.time)}</td>
+                  <td className="mono muted">{gapOf(t)}</td>
                   <td>{t.misses}</td>
                   <td><strong>{t.points}</strong></td>
                   <td>{euro(t.prize)}</td>
@@ -84,7 +92,7 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
           <div className="table-wrap">
             <table className="data-table">
               <thead>
-                <tr><th>#</th><th>Athlète</th><th>Équipe</th><th>Temps</th><th>Fautes</th><th>Pts</th><th>Prime</th></tr>
+                <tr><th>#</th><th>Athlète</th><th>Équipe</th><th>Temps</th><th>Écart</th><th>Fautes</th><th>Pts</th><th>Prime</th></tr>
               </thead>
               <tbody>
                 {r.results.map((row: any) => (
@@ -97,11 +105,16 @@ export default function ResultModal({ race, myTeamId, onClose }: { race: any; my
                       {row.splits?.length > 0 && (
                         <div className="result-splits muted tiny">
                           {row.splits.map((sp: any, i: number) => (
-                            <span key={i}>T{sp.lap} {fmtTime(sp.elapsed)}</span>
+                            <span key={i}>
+                              T{sp.lap} {fmtTime(sp.elapsed)}
+                              {sp.rank ? ` #${sp.rank}` : ''}
+                              {sp.gap > 0 ? ` ${fmtGap(sp.gap)}` : ''}
+                            </span>
                           ))}
                         </div>
                       )}
                     </td>
+                    <td className="mono muted">{gapOf(row)}</td>
                     <td>{row.misses}</td>
                     <td><strong>{row.points}</strong></td>
                     <td>{euro(row.prize)}</td>

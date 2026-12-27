@@ -4,7 +4,7 @@ import { api, getToken } from '../api';
 import { getSocket } from '../socket';
 import { Bar, Loading } from '../ui';
 import AthleteDetail from '../AthleteDetail';
-import { fmtTime, RACE_ICONS, RACE_NAMES, segmentAt } from '../util';
+import { fmtGap, fmtTime, RACE_ICONS, RACE_NAMES, segmentAt } from '../util';
 
 const ELEV_SCALE = 0.55;
 const WORLD_LEN = 300;
@@ -826,6 +826,8 @@ function FinishedScreen({ race, myTeamId, onClose }: any) {
   const shown = rows.slice(0, 12);
   const mine = rows.find((r: any) => r.teamId === myTeamId);
   const mineOutside = mine && !shown.includes(mine);
+  const leaderTime = rows[0]?.time || 0;
+  const gapOf = (r: any) => (typeof r.gap === 'number' ? r.gap : Math.max(0, (r.time || 0) - leaderTime));
 
   return (
     <div className="live-overlay">
@@ -841,7 +843,7 @@ function FinishedScreen({ race, myTeamId, onClose }: any) {
           <h3>🏁 Classement final</h3>
           <table className="data-table">
             <thead>
-              <tr><th>#</th><th>{isRelay ? 'Équipe' : 'Athlète'}</th>{!isRelay && <th>Club</th>}<th>Temps</th><th>Fautes</th><th className="num">Pts</th></tr>
+              <tr><th>#</th><th>{isRelay ? 'Équipe' : 'Athlète'}</th>{!isRelay && <th>Club</th>}<th>Temps</th><th>Écart</th><th>Fautes</th><th className="num">Pts</th></tr>
             </thead>
             <tbody>
               {shown.map((r: any) => (
@@ -850,6 +852,7 @@ function FinishedScreen({ race, myTeamId, onClose }: any) {
                   <td><strong>{isRelay ? r.teamName : r.name}</strong></td>
                   {!isRelay && <td>{r.teamName}</td>}
                   <td className="mono">{fmtTime(r.time)}</td>
+                  <td className="mono muted">{gapOf(r) > 0 ? fmtGap(gapOf(r)) : '—'}</td>
                   <td>{r.misses}</td>
                   <td className="num"><strong>{r.points}</strong></td>
                 </tr>
@@ -860,6 +863,7 @@ function FinishedScreen({ race, myTeamId, onClose }: any) {
                   <td><strong>{isRelay ? mine.teamName : mine.name}</strong></td>
                   {!isRelay && <td>{mine.teamName}</td>}
                   <td className="mono">{fmtTime(mine.time)}</td>
+                  <td className="mono muted">{gapOf(mine) > 0 ? fmtGap(gapOf(mine)) : '—'}</td>
                   <td>{mine.misses}</td>
                   <td className="num"><strong>{mine.points}</strong></td>
                 </tr>
@@ -896,8 +900,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [showBoard, setShowBoard] = useState(true);
   const [showFeed, setShowFeed] = useState(true);
   const [effortErr, setEffortErr] = useState('');
+  const [shootErr, setShootErr] = useState('');
+  const [shootSpeed, setShootSpeed] = useState<Record<string, number | null>>({});
+  const [speed, setSpeed] = useState(1);
+  const [speedErr, setSpeedErr] = useState('');
   const [handoff, setHandoff] = useState<any>(null);
 
+  const speedRef = useRef(1);
   const snapshotRef = useRef<any>(null);
   const viewRef = useRef<any>({ selectedKey: '', cameraMode: 'follow' });
   const socketRef = useRef<any>(null);
@@ -920,6 +929,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         entrantsRef.current = Object.fromEntries(ents.map((e: any) => [e.key, e]));
         if (r.liveInfo) {
           const snap = r.liveInfo.snap || r.liveInfo.snapshot;
+          const initialSpeed = [1, 2, 4].includes(Number(r.liveInfo.speed)) ? Number(r.liveInfo.speed) : 1;
+          speedRef.current = initialSpeed;
+          setSpeed(initialSpeed);
           if (snap) {
             snapshotRef.current = snap;
             setSnapshot(snap);
@@ -941,7 +953,15 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
     const onTick = (payload: any) => {
       if (!payload || payload.raceId !== raceId) return;
-      const snap = { t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, splits: payload.splits || {} };
+      if (payload.speed && [1, 2, 4].includes(payload.speed) && payload.speed !== speedRef.current) {
+        speedRef.current = payload.speed;
+        setSpeed(payload.speed);
+      }
+      const snap = {
+        t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done,
+        splits: payload.splits || {}, shootSpeed: payload.shootSpeed || {},
+        gaps: payload.gaps || {}, speed: payload.speed || speedRef.current,
+      };
       snapshotRef.current = snap;
       setSnapshot(snap);
       if (snap.ev.length) {
@@ -975,10 +995,38 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       if (p.ok) setEffortErr('');
       else setEffortErr(p.error || 'Effort refusé.');
     };
+    const onShootAck = (p: any) => {
+      if (!p) return;
+      if (p.ok) setShootErr('');
+      else setShootErr(p.error || 'Réglage de tir refusé.');
+    };
+    const onSpeed = (p: any) => {
+      if (!p || p.raceId !== raceId) return;
+      if ([1, 2, 4].includes(p.speed)) {
+        speedRef.current = p.speed;
+        setSpeed(p.speed);
+        setSpeedErr('');
+      }
+    };
+    const onSpeedAck = (p: any) => {
+      if (!p) return;
+      if (p.ok) {
+        setSpeedErr('');
+        if ([1, 2, 4].includes(p.speed)) {
+          speedRef.current = p.speed;
+          setSpeed(p.speed);
+        }
+      } else {
+        setSpeedErr(p.error || 'Vitesse refusée.');
+      }
+    };
     socket.on('race:tick', onTick);
     socket.on('race:finished', onFinished);
     socket.on('race:error', onError);
     socket.on('race:effort:ack', onAck);
+    socket.on('race:shootSpeed:ack', onShootAck);
+    socket.on('race:speed', onSpeed);
+    socket.on('race:speed:ack', onSpeedAck);
     return () => {
       cancelled = true;
       clearTimeout(handoffTimer.current);
@@ -986,6 +1034,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       socket.off('race:finished', onFinished);
       socket.off('race:error', onError);
       socket.off('race:effort:ack', onAck);
+      socket.off('race:shootSpeed:ack', onShootAck);
+      socket.off('race:speed', onSpeed);
+      socket.off('race:speed:ack', onSpeedAck);
     };
   }, [raceId]);
 
@@ -1154,6 +1205,51 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     sendEffort('auto');
   }
 
+  function sendShootSpeed(value: number | 'auto') {
+    const s = socketRef.current;
+    if (!s || !focusId) return;
+    setShootErr('');
+    s.emit('race:shootSpeed', { raceId, athleteId: focusId, speed: value, reqId: Date.now() });
+  }
+
+  function changeShootSpeed(v: number) {
+    if (!focusId) return;
+    setShootSpeed((m) => ({ ...m, [focusId]: v }));
+    sendShootSpeed(v);
+  }
+
+  function autoShootSpeed() {
+    if (!focusId) return;
+    setShootSpeed((m) => ({ ...m, [focusId]: null }));
+    sendShootSpeed('auto');
+  }
+
+  function changeSpeed(value: number) {
+    if (![1, 2, 4].includes(value)) return;
+    setSpeedErr('');
+    const prev = speedRef.current;
+    speedRef.current = value;
+    setSpeed(value);
+    const s = socketRef.current;
+    if (s && s.connected) {
+      s.emit('race:speed', { raceId, speed: value, multiplier: value, reqId: Date.now() });
+      return;
+    }
+    // Repli REST si la socket n'est pas disponible.
+    api(`/races/${raceId}/speed`, { method: 'POST', body: { speed: value } })
+      .then((r: any) => {
+        if ([1, 2, 4].includes(r?.speed)) {
+          speedRef.current = r.speed;
+          setSpeed(r.speed);
+        }
+      })
+      .catch((e: any) => {
+        speedRef.current = prev;
+        setSpeed(prev);
+        setSpeedErr(e.message || 'Vitesse refusée.');
+      });
+  }
+
   // ------- Rendu -------
   if (error) {
     return (
@@ -1217,6 +1313,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const podium = board.slice(0, 3);
   const isIntervalStart = race.startMode === 'interval';
   const focusSplits: any[] = (snapshot?.splits && focusRow ? snapshot.splits[focusRow.key] : null) || [];
+  const gapMap: Record<string, number | null> = snapshot?.gaps || {};
+  const gapFor = (key: string) => {
+    const g = gapMap[key];
+    return typeof g === 'number' && g > 0 ? g : null;
+  };
+  const focusGap = focusRow ? gapFor(focusRow.key) : null;
+  const podiumLeaderTime = podium[0]?.finishTime || 0;
   const elapsedOfRow = (r: any) => {
     if (r.flags & 2) return r.finishTime || 0;
     if (!r.started) return 0;
@@ -1228,6 +1331,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const lapLen = course.lapLen || course.total || 1;
   const lapCount = course.lapCount || Math.max(1, Math.round((course.total || 0) / lapLen));
   const focusLap = focusRow ? Math.max(1, Math.min(lapCount, Math.floor(Math.max(0, focusRow.dist) / lapLen) + 1)) : 1;
+
+  const serverShoot = focusRow ? snapshot?.shootSpeed?.[focusRow.key] : null;
+  const shootSetting = focusId ? shootSpeed[focusId] : undefined;
+  const shootSpeedVal = shootSetting === undefined
+    ? (typeof serverShoot === 'number' ? Math.round(serverShoot) : 50)
+    : (shootSetting == null ? 50 : Math.round(shootSetting));
+  const isShootAuto = shootSetting === undefined ? serverShoot == null : shootSetting === null;
 
   const effortBlock = focusRow ? (
     <div className="live-effort">
@@ -1314,6 +1424,47 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     </div>
   ) : null;
 
+  const shootBlock = focusRow ? (
+    <div className="live-shoot-speed">
+      {isMine ? (
+        <>
+          <div className="live-shoot-head">
+            <strong>🎯 Rapidité de tir de {focusRow.meta.name}</strong>
+            <span className={`shoot-mode ${isShootAuto ? 'auto' : 'manual'}`}>{isShootAuto ? 'Automatique' : 'Manuelle'}</span>
+          </div>
+          <div className="shoot-slider-row">
+            <span className="muted tiny">Lent · précis</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={shootSpeedVal}
+              onChange={(e) => changeShootSpeed(Number(e.target.value))}
+              className="shoot-slider"
+              aria-label="Rapidité de tir"
+            />
+            <span className="muted tiny">Rapide · imprécis</span>
+            <strong className="shoot-val">{shootSpeedVal}</strong>
+          </div>
+          <div className="live-shoot-foot">
+            <span className="muted tiny">
+              Plus la rapidité est élevée, plus le tir est rapide mais moins il est précis (et inversement).
+              {shootSpeedVal < 50 ? ' Réglage actuel : lent et précis.' : shootSpeedVal > 50 ? ' Réglage actuel : rapide et risqué.' : ' Réglage actuel : neutre.'}
+            </span>
+            <button className="btn btn-sm btn-secondary" onClick={autoShootSpeed} disabled={isShootAuto} title="Revenir à la rapidité de tir automatique (neutre)">Auto tir</button>
+          </div>
+          {shootErr && <div className="live-shoot-err">{shootErr}</div>}
+        </>
+      ) : (
+        <div className="live-shoot-spectator">
+          <strong>🎯 Rapidité de tir</strong>
+          <span className="muted small">Seul le manager de l’athlète peut régler sa rapidité de tir pendant la course.</span>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const splitsBlock = focusRow ? (
     <div className="live-splits">
       <div className="live-splits-title">⏱ Temps intermédiaires</div>
@@ -1324,8 +1475,14 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           {focusSplits.map((sp: any, i: number) => (
             <div key={`${sp.lap}-${sp.stage}-${i}`} className="live-split-row">
               <span>Tour {sp.lap}/{sp.laps} · {sp.stage === 'prone' ? 'Couché' : 'Debout'}</span>
-              <strong className="mono">{fmtTime(sp.elapsed)}</strong>
-              <span className="muted tiny">tour {fmtTime(sp.lapTime)}</span>
+              <span className="live-split-result">
+                <strong className="mono">{fmtTime(sp.elapsed)}</strong>
+                {sp.rank ? <span className="split-rank">#{sp.rank}</span> : null}
+              </span>
+              <span className="muted tiny">
+                tour {fmtTime(sp.lapTime)}
+                {sp.gap > 0 ? ` · ${fmtGap(sp.gap)}` : sp.rank === 1 ? ' · leader' : ''}
+              </span>
             </div>
           ))}
         </div>
@@ -1345,6 +1502,24 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <span className="live-clock mono">⏱ {fmtTime(t)}</span>
         </div>
         <div className="live-top-right">
+          {!finished && (
+            <div className="live-speed-controls" role="group" aria-label="Vitesse de diffusion de la course">
+              <span className="live-speed-caption" title="Vitesse de diffusion de la course">⏩</span>
+              {[1, 2, 4].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`live-speed-btn ${speed === v ? 'active' : ''}`}
+                  onClick={() => changeSpeed(v)}
+                  aria-pressed={speed === v}
+                  title={`Vitesse ×${v}`}
+                >
+                  ×{v}
+                </button>
+              ))}
+            </div>
+          )}
+          {speedErr && <span className="live-speed-err" role="alert">{speedErr}</span>}
           <span className="live-weather" title="Conditions météo">🌡️ {race.courseInfo?.temp} °C</span>
           <span className="live-weather" title="Qualité de la neige">❄️ {race.courseInfo?.snow}</span>
           {wind && (
@@ -1412,7 +1587,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                   <>
                     <div className="live-hud-sub">
                       <span>
-                        #{focusRow.rank || '–'} · {focusNotStarted && isIntervalStart
+                        #{focusRow.rank || '–'}
+                        {focusGap ? ` · ${fmtGap(focusGap)}` : focusRow.rank === 1 ? ' · leader' : ''}
+                        {' '}· {focusNotStarted && isIntervalStart
                           ? `Départ dans ${Math.max(0, Math.ceil((focusRow.meta.startAt || 0) - t))} s`
                           : `⏱ ${fmtTime(focusElapsed)}`}
                         {' '}· {(focusRow.dist / 1000).toFixed(2)} km / {(course.total / 1000).toFixed(1)} km · Tour {focusLap}/{lapCount}
@@ -1425,6 +1602,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       <span className="live-hud-bar"><em>Énergie</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
                       <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
                       <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
+                      <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : shootSpeedVal}</strong></span>
                       <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
                     </div>
                     <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>
@@ -1451,6 +1629,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       <div className="live-last-split">
                         ⏱ Dernier passage : tour {focusSplits[focusSplits.length - 1].lap}/{focusSplits[focusSplits.length - 1].laps}{' '}
                         en <strong>{fmtTime(focusSplits[focusSplits.length - 1].elapsed)}</strong>
+                        {focusSplits[focusSplits.length - 1].rank ? ` (#${focusSplits[focusSplits.length - 1].rank})` : ''}
+                        {focusSplits[focusSplits.length - 1].gap > 0 ? ` · ${fmtGap(focusSplits[focusSplits.length - 1].gap)}` : ''}
                       </div>
                     )}
                   </>
@@ -1468,9 +1648,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 <AthleteDetail
                   a={selectedAthlete}
                   showHidden={isMine}
+                  raceMode
                   extra={(
                     <>
                       {effortBlock}
+                      {shootBlock}
                       {splitsBlock}
                     </>
                   )}
@@ -1503,16 +1685,22 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             <div className="live-finished">
               <h3>🏁 Course terminée !</h3>
               <div className="live-podium">
-                {podium.map((p: any, i: number) => (
-                  <div key={p.teamId + '-' + i} className={`live-podium-row podium-${i + 1}`}>
-                    <span className="live-podium-rank">{['🥇', '🥈', '🥉'][i]}</span>
-                    <span className="live-podium-name">
-                      <strong>{isRelay ? p.teamName : p.meta.name}</strong>
-                      {!isRelay && <small>{p.meta.teamName}</small>}
-                    </span>
-                    <span className="mono">{fmtTime(p.finishTime)}</span>
-                  </div>
-                ))}
+                {podium.map((p: any, i: number) => {
+                  const podiumGap = i > 0 ? Math.max(0, (p.finishTime || 0) - podiumLeaderTime) : 0;
+                  return (
+                    <div key={p.teamId + '-' + i} className={`live-podium-row podium-${i + 1}`}>
+                      <span className="live-podium-rank">{['🥇', '🥈', '🥉'][i]}</span>
+                      <span className="live-podium-name">
+                        <strong>{isRelay ? p.teamName : p.meta.name}</strong>
+                        {!isRelay && <small>{p.meta.teamName}</small>}
+                      </span>
+                      <span className="mono live-podium-time">
+                        {fmtTime(p.finishTime)}
+                        {podiumGap > 0 && <small className="podium-gap"> {fmtGap(podiumGap)}</small>}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
               <button className="btn btn-primary" onClick={onSeeResult || onClose}>Fermer et voir le résultat complet</button>
             </div>
@@ -1561,6 +1749,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 const inR = !!(r.flags & 1);
                 const inPen = !!(r.flags & 8);
                 const elapsed = elapsedOfRow(r);
+                const rowGap = gapFor(r.key);
                 return (
                   <button
                     key={r.teamId || r.key}
@@ -1578,6 +1767,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                           ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4${r.legs?.find((l: any) => l.meta.leg === r.meta.leg + 1) ? ` · prochain : ${shortName(r.legs.find((l: any) => l.meta.leg === r.meta.leg + 1).meta.name)}` : ' · dernier relais'}`
                           : r.meta.teamName}
                         {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
+                        {rowGap ? ` · ${fmtGap(rowGap)}` : (r.rank === 1 && r.started ? ' · leader' : '')}
                       </small>
                     </span>
                     <span className="live-state">
@@ -1629,7 +1819,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     {e.type === 'split' && (
                       <span className="feed-text">
                         ⏱ <strong>{shortName(e.name)}</strong> — tour {e.lap}/{e.laps} · {e.stage === 'prone' ? 'couché' : 'debout'} :{' '}
-                        <strong className="mono">{fmtTime(e.elapsed)}</strong> <span className="muted">(tour en {fmtTime(e.lapTime)})</span>
+                        <strong className="mono">{fmtTime(e.elapsed)}</strong>{' '}
+                        {e.rank ? <span className="split-rank">#{e.rank}</span> : null}{' '}
+                        <span className="muted">(tour en {fmtTime(e.lapTime)}{e.gap > 0 ? ` · ${fmtGap(e.gap)}` : ''})</span>
                       </span>
                     )}
                     {e.type === 'shoot' && (

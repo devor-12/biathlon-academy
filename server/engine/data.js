@@ -350,6 +350,16 @@ export const FACILITIES = {
   },
 };
 
+// Chaque niveau supplémentaire coûte deux fois plus cher que le précédent :
+// niveau 0 → 1 : baseCost, 1 → 2 : 2×baseCost, 2 → 3 : 4×baseCost, etc.
+export const FACILITY_COST_MULTIPLIER = 2;
+
+export function facilityUpgradeCost(defOrKey, level) {
+  const def = typeof defOrKey === 'string' ? FACILITIES[defOrKey] : defOrKey;
+  if (!def) return 0;
+  return Math.round(def.baseCost * Math.pow(FACILITY_COST_MULTIPLIER, Math.max(0, Math.floor(Number(level) || 0))));
+}
+
 export const INFRA_DEFAULT = { training: 1, shooting: 1, gym: 1, recovery: 1, academy: 0 };
 
 export const BUDGET_BY_DIVISION = { 1: 650000, 2: 380000, 3: 220000 };
