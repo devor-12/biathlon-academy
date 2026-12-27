@@ -38,6 +38,28 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
   const [busy, setBusy] = useState<string | null>(null);
   const toastTimer = useRef<any>(null);
   const refreshTimer = useRef<any>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const hasTeam = !!state?.team;
+
+  // Hauteur réelle de la barre de menu (en-tête + onglets, toujours visible en haut)
+  // exposée en variable CSS pour que les blocs collants des pages restent dessous.
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const apply = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--game-header-h', `${h}px`);
+    };
+    apply();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(apply) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', apply);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', apply);
+      document.documentElement.style.removeProperty('--game-header-h');
+    };
+  }, [hasTeam]);
 
   const notify = useCallback((text: string, kind: 'ok' | 'error' = 'ok') => {
     setToast({ text, kind, id: Date.now() });
@@ -213,34 +235,52 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
 
   return (
     <div className="game-page">
-      <header className="game-header">
-        <div className="gh-left">
-          <button className="brand brand-btn" onClick={onLeave} title="Retour au salon des parties">
-            <span className="brand-icon">🎿</span>
-            <span className="brand-text">Biathlon <b>Academy</b></span>
-          </button>
-          <div className="gh-game">
-            <strong>{game.name}</strong>
-            <span className="code-pill mono" title="Code à partager">{game.code}</span>
+      <header className="game-header" ref={headerRef}>
+        <div className="game-header-row">
+          <div className="gh-left">
+            <button className="brand brand-btn" onClick={onLeave} title="Retour au salon des parties">
+              <span className="brand-icon">🎿</span>
+              <span className="brand-text">Biathlon <b>Academy</b></span>
+            </button>
+            <div className="gh-game">
+              <strong>{game.name}</strong>
+              <span className="code-pill mono" title="Code à partager">{game.code}</span>
+            </div>
+          </div>
+          <div className="gh-right">
+            {team && (
+              <>
+                <div className="gh-stat">
+                  <span>Budget</span>
+                  <strong className={team.budget < 0 ? 'neg' : ''}>{euroShort(team.budget)}</strong>
+                </div>
+                <div className="gh-stat">
+                  <span>Saison {game.season}</span>
+                  <strong>{PHASE_LABEL[game.phase]}</strong>
+                </div>
+              </>
+            )}
+            <span className="user-chip">👤 {user.name}</span>
+            <button className="btn btn-ghost btn-sm" onClick={onLeave}>Salon</button>
+            <button className="btn btn-ghost btn-sm" onClick={onLogout}>Déconnexion</button>
           </div>
         </div>
-        <div className="gh-right">
-          {team && (
-            <>
-              <div className="gh-stat">
-                <span>Budget</span>
-                <strong className={team.budget < 0 ? 'neg' : ''}>{euroShort(team.budget)}</strong>
-              </div>
-              <div className="gh-stat">
-                <span>Saison {game.season}</span>
-                <strong>{PHASE_LABEL[game.phase]}</strong>
-              </div>
-            </>
-          )}
-          <span className="user-chip">👤 {user.name}</span>
-          <button className="btn btn-ghost btn-sm" onClick={onLeave}>Salon</button>
-          <button className="btn btn-ghost btn-sm" onClick={onLogout}>Déconnexion</button>
-        </div>
+        {team && (
+          <nav className="tabs" aria-label="Menu des sections">
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`tab ${tab === t.key ? 'active' : ''}`}
+                onClick={() => setTab(t.key)}
+                aria-current={tab === t.key ? 'page' : undefined}
+              >
+                {t.label}
+                {t.badge !== undefined && <span className="tab-badge">{t.badge}</span>}
+              </button>
+            ))}
+          </nav>
+        )}
       </header>
 
       {!team ? (
@@ -283,15 +323,6 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
               )}
             </div>
           </div>
-
-          <nav className="tabs">
-            {tabs.map((t) => (
-              <button key={t.key} className={`tab ${tab === t.key ? 'active' : ''}`} onClick={() => setTab(t.key)}>
-                {t.label}
-                {t.badge !== undefined && <span className="tab-badge">{t.badge}</span>}
-              </button>
-            ))}
-          </nav>
 
           <main className="tab-content">
             {tab === 'dashboard' && <Dashboard ctx={ctx} />}

@@ -490,6 +490,26 @@ if (pendingRace) {
     }
   }
   assert(finishGapErrors.length === 0, `dernier tir à ≥ 1 km de l’arrivée sur tous les formats et profils de parcours${finishGapErrors.length ? ` (${finishGapErrors.join(', ')})` : ''}`);
+  // Boucle fermée : chaque tour revient exactement à l'altitude de son départ
+  const loopElevationErrors = [];
+  for (const kind of ['montagne', 'rouleur', 'technicien']) {
+    for (const t of Object.keys(expected)) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const c = generateCourse(createRng(seed), t, kind);
+        for (let lap = 0; lap < c.lapCount; lap++) {
+          const lapSegs = c.segments.filter((sg) => sg.lap === lap).sort((a, b) => a.start - b.start);
+          const first = lapSegs[0];
+          const last = lapSegs[lapSegs.length - 1];
+          const startElev = first?.elev ?? NaN;
+          const endElev = (last?.elev ?? NaN) + ((last?.len ?? 0) * (last?.grad ?? 0)) / 100;
+          if (Math.abs(startElev) > 1e-6 || Math.abs(endElev) > 1e-6) {
+            loopElevationErrors.push(`${t}/${kind}#${seed}/tour${lap + 1}: ${startElev.toFixed(3)}→${endElev.toFixed(3)}`);
+          }
+        }
+      }
+    }
+  }
+  assert(loopElevationErrors.length === 0, `boucles fermées : arrivée à la même altitude que le départ sur tous les formats, profils et tours${loopElevationErrors.length ? ` (${loopElevationErrors.slice(0, 3).join(', ')})` : ''}`);
 
   // Départ échelonné sprint : temps total propre, classement au temps de course, temps intermédiaires
   const sprintCourse = generateCourse(createRng(7), 'sprint', 'rouleur');

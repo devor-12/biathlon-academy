@@ -29,6 +29,14 @@ const TERRAIN_PATTERNS = {
   ],
 };
 
+// Plafonds de pente (en %) par profil, respectés y compris après fermeture
+// altimétrique de la boucle.
+const SLOPE_LIMITS = {
+  montagne: { climb: 5.4, descent: -5.6 },
+  rouleur: { climb: 3.9, descent: -4.5 },
+  technicien: { climb: 4.6, descent: -5.9 },
+};
+
 const SNOW_TYPES = ['Neige dure', 'Neige damée', 'Poudreuse', 'Neige transformée'];
 const RANGE_MIN = 90;
 const RANGE_MAX = 150;
@@ -50,6 +58,7 @@ export function generateCourse(rng, type, kind) {
     stages.push(isRelay ? def.stages[i % def.stages.length] : def.stages[i]);
   }
   const pattern = TERRAIN_PATTERNS[kind] || TERRAIN_PATTERNS.rouleur;
+  const slopeLimits = SLOPE_LIMITS[kind] || SLOPE_LIMITS.rouleur;
 
   // Profil de la boucle de base : portions de terrain, un pas de tir par tour,
   // puis une portion de piste d'au moins 1 km après le pas de tir (approche de l'arrivée).
@@ -60,7 +69,6 @@ export function generateCourse(rng, type, kind) {
   const template = [];
   let used = 0;
   let local = 0;
-  let elev = 0;
   for (let i = 0; i < pattern.length; i++) {
     const [segKind, frac, gMin, gMax] = pattern[i];
     let len = i === pattern.length - 1 ? preRangeLen - used : Math.round(preRangeLen * frac);
@@ -69,10 +77,15 @@ export function generateCourse(rng, type, kind) {
     let grad = rng.range(gMin, gMax) * (Math.abs(gMin + gMax) < 0.1 ? 1 : variation);
     grad = round1(grad);
     used += len;
-    const seg = { len, grad, kind: segKind, shoot: null, localStart: local, elev: round1(elev) };
-    elev += (len * grad) / 100;
+    // Bornes de pente utilisées pour refermer la boucle à la même altitude
+    // que son départ, tout en conservant le caractère du profil (montée,
+    // descente ou plat) et des pentes lisibles.
+    const isClimb = segKind === 'climb';
+    const isDescent = segKind === 'descent';
+    const lo = isClimb ? Math.max(0.4, gMin * 0.35) : isDescent ? Math.max(slopeLimits.descent, gMin * 1.3) : 0;
+    const hi = isClimb ? Math.min(slopeLimits.climb, gMax * 1.2) : isDescent ? -0.5 : Math.max(0.8, gMax * 1.3);
+    template.push({ len, grad, kind: segKind, shoot: null, localStart: local, lo, hi, adjustable: true });
     local += len;
-    template.push(seg);
   }
   template.push({
     len: rangeLen,
@@ -80,7 +93,9 @@ export function generateCourse(rng, type, kind) {
     kind: 'range',
     shoot: null,
     localStart: local,
-    elev: round1(elev),
+    lo: 0.2,
+    hi: 0.2,
+    adjustable: false,
   });
   local += rangeLen;
   const finishGrad = round1(rng.range(0, 1.2));
@@ -90,8 +105,40 @@ export function generateCourse(rng, type, kind) {
     kind: 'flat',
     shoot: null,
     localStart: local,
-    elev: round1(elev),
+    lo: 0,
+    hi: 1.5,
+    adjustable: true,
   });
+
+  // Boucle fermée : le dénivelé cumulé sur un tour doit être nul pour que
+  // l'arrivée (et le début du tour suivant) soit exactement à l'altitude du départ.
+  const elevationDelta = template.reduce((acc, sg) => acc + (sg.len * sg.grad) / 100, 0);
+  const need = -elevationDelta * 100; // en longueur × pente
+  if (need > 0) {
+    const cap = template.reduce((acc, sg) => acc + (sg.adjustable ? sg.len * Math.max(0, sg.hi - sg.grad) : 0), 0);
+    if (cap > 0) {
+      const t = Math.min(1, need / cap);
+      for (const sg of template) if (sg.adjustable) sg.grad += Math.max(0, sg.hi - sg.grad) * t;
+    }
+  } else if (need < 0) {
+    const cap = template.reduce((acc, sg) => acc + (sg.adjustable ? sg.len * Math.max(0, sg.grad - sg.lo) : 0), 0);
+    if (cap > 0) {
+      const t = Math.min(1, -need / cap);
+      for (const sg of template) if (sg.adjustable) sg.grad -= Math.max(0, sg.grad - sg.lo) * t;
+    }
+  }
+  // Arrondi des pentes puis ajustement exact de la dernière portion (approche
+  // de l'arrivée) pour annuler le reliquat d'arrondi.
+  for (const sg of template) sg.grad = round2(sg.grad);
+  const lastSeg = template[template.length - 1];
+  const beforeLast = template.slice(0, -1).reduce((acc, sg) => acc + sg.len * sg.grad, 0);
+  lastSeg.grad = -beforeLast / lastSeg.len;
+
+  let elev = 0;
+  for (const sg of template) {
+    sg.elev = elev;
+    elev += (sg.len * sg.grad) / 100;
+  }
 
   // Répète la boucle de base pour obtenir le parcours complet de la course.
   const segments = [];
