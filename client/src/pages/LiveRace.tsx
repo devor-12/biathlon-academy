@@ -656,7 +656,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         displayDist: e.legStart || 0, target: undefined as number | undefined,
         flags: 0, started: false, rank: 99, labelRank: 0, speed: 0, init: false,
         rangeLeft: 0, rangeTotal: 0, tX: 0, tZ: -1, nX: 1, nZ: 0,
-        pose: 'ski', yaw: 0, inRangePrev: false, shootStageIndex: 0,
+        pose: 'ski', yaw: 0, inRangePrev: false, shootStageIndex: 0, visualRangeUntil: 0,
         rangeStartAt: 0, shotIndex: -1, shotsPlan: null as number[] | null, shotsLap: null as number | null,
         recoil: 0, flashUntil: 0,
       });
@@ -758,20 +758,24 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             processedEvKeys.add(evKey);
             if (processedEvKeys.size > 900) processedEvKeys.clear();
             const evRunner = ev.k ? runners.get(ev.k) : null;
+            const evStage = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
+            if (evStage != null && (ev.type === 'shoot' || ev.type === 'penalty' || ev.type === 'rangeExit')) {
+              activeStages.add(Math.min(rangeSegs.length - 1, evStage));
+            }
             if (ev.type === 'shoot' && evRunner) {
               evRunner.shotsPlan = Array.isArray(ev.hits) ? ev.hits.slice() : null;
-              evRunner.shotsLap = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
+              evRunner.shotsLap = evStage;
               evRunner.shotIndex = -1;
               evRunner.rangeStartAt = now;
+              // En ×2/×4, un passage au pas de tir peut tenir dans un seul tick :
+              // on maintient l'animation de tir un court instant pour que les 5 tirs soient visibles.
+              evRunner.visualRangeUntil = now + 620;
+              if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'rangeEnter') {
               rangeGatePulses.entry = now;
               if (evRunner) evRunner.rangeStartAt = now;
             } else if (ev.type === 'rangeExit') {
               rangeGatePulses.exit = now;
-            }
-            if (ev.type === 'shoot' || ev.type === 'penalty') {
-              const idx = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
-              if (idx != null) activeStages.add(Math.min(rangeSegs.length - 1, idx));
             }
           }
         }
@@ -875,8 +879,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       shooterLanes.clear();
       const shootersByStage = new Map<number, string[]>();
       for (const [key, st] of runners) {
-        if (!st.started || !(st.flags & 1) || !rangeStations.length) continue;
-        const stage = Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)));
+        if (!st.started || !rangeStations.length) continue;
+        const inShoot = (st.flags & 1) || now < st.visualRangeUntil;
+        if (!inShoot) continue;
+        const stage = (st.flags & 1)
+          ? Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)))
+          : st.shootStageIndex;
         let list = shootersByStage.get(stage);
         if (!list) shootersByStage.set(stage, (list = []));
         list.push(key);
@@ -930,9 +938,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           // Cadence des 5 tirs : progressive sur la durée réelle du passage au pas de tir
           const realWant = Math.floor((now - st.rangeStartAt) / 95);
           const elapsedShoot = Math.max(0, (st.rangeTotal || 0) - (st.rangeLeft || 0));
-          const simWant = Math.floor((elapsedShoot / Math.max(1, st.rangeTotal || 1)) * 5.8);
+          const simWant = (st.flags & 1)
+            ? Math.floor((elapsedShoot / Math.max(1, st.rangeTotal || 1)) * 5.8)
+            : 0;
           let want = Math.min(5, Math.max(realWant, simWant));
-          if (st.rangeLeft <= 0.001) want = 5;
+          if ((st.flags & 1) && st.rangeLeft <= 0.001) want = 5;
           while (st.shotIndex + 1 < want && st.shotIndex < 4) {
             st.shotIndex += 1;
             fireShot(st, st.shotIndex, now);
@@ -991,8 +1001,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.head.position.set(0, 2.08, 0);
           st.skis.position.set(0, 0.12, 0);
           st.rifle.visible = true;
-          st.rifle.position.set(0.37, 1.48 + Math.sin(now * 0.004 + (hashStr(key) % 10)) * 0.014, 0.32 - st.recoil * 0.24);
-          st.rifle.rotation.set(-0.08 + st.recoil * 0.18, 0, 0);
+          st.rifle.position.set(0.37, 1.48 + Math.sin(now * 0.004 + (hashStr(key) % 10)) * 0.014, 0.38 - st.recoil * 0.24);
+          st.rifle.rotation.set(0.38 + st.recoil * 0.18, 0, 0);
         } else {
           st.group.rotation.y = Math.atan2(st.tX, st.tZ);
           st.body.rotation.x = 0;

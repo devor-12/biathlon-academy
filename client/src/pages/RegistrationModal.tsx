@@ -111,10 +111,12 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
                   type="button"
                   className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${full || locked ? 'full' : ''}`}
                   onClick={() => {
+                    // Même inscription complète ou close, la fiche complète reste consultable.
                     setDetailId(a.id);
                     if (!locked && !full) toggle(a.id);
                   }}
-                  disabled={locked || full}
+                  aria-disabled={locked || full}
+                  title={locked ? 'Inscriptions closes · consultation de la fiche' : full ? 'Effectif complet · consultation de la fiche' : 'Cliquer pour inscrire ou retirer et afficher la fiche'}
                 >
                   <span className="lineup-top">
                     <span className="lineup-check">{isSel ? '✓' : ''}</span>
