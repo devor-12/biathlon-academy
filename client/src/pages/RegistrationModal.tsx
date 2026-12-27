@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, Modal, OverallBadge } from '../ui';
 import { attrColor, traitSummary } from '../util';
+import AthleteDetail from '../AthleteDetail';
 
 export default function RegistrationModal({ event, state, gameId, onClose, onSaved, notify }: {
   event: any;
@@ -19,6 +20,10 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
   const maxAthletes = Math.min(team.rules.max, seniors.length);
   const regIds = event.registration?.athleteIds || [];
   const [selected, setSelected] = useState<string[]>(() => regIds.filter((id: string) => seniors.some((a: any) => a.id === id)).slice(0, maxAthletes));
+  const [detailId, setDetailId] = useState<string>(() => {
+    const firstReg = regIds.find((id: string) => seniors.some((a: any) => a.id === id));
+    return firstReg || seniors[0]?.id || '';
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const locked = !!event.registration?.locked;
@@ -59,6 +64,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
   }
 
   const venue = event.venue || event.name;
+  const detailAthlete = seniors.find((a: any) => a.id === detailId) || seniors[0] || null;
 
   return (
     <Modal
@@ -92,39 +98,79 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <div className="lineup-list">
-        {seniors.map((a: any) => {
-          const isSel = selected.includes(a.id);
-          const full = !isSel && selected.length >= maxAthletes;
-          const prefVenue = (a.hidden?.preferredCourse || a.hidden?.preferredVenue) === venue;
-          return (
-            <button
-              key={a.id}
-              type="button"
-              className={`lineup-row ${isSel ? 'selected' : ''} ${full || locked ? 'full' : ''}`}
-              onClick={() => !locked && !full && toggle(a.id)}
-              disabled={locked || full}
-            >
-              <span className="lineup-check">{isSel ? '✓' : ''}</span>
-              <OverallBadge value={a.overall} small />
-              <span className="flag">{a.flag}</span>
-              <span className="lineup-name">
-                <strong>
-                  {a.name}
-                  {prefVenue && <span className="pref-badge" title="Site préféré : bonus de confiance et de moral sur cette étape"> ⭐ site préféré</span>}
-                </strong>
-                <span className="muted small">
-                  {a.age} ans · {a.statusInfo?.name || '—'} · {traitSummary(a.traitLabels)}
-                </span>
-              </span>
-              <span className="lineup-state">
-                <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={5} /></span>
-                <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={5} /></span>
-              </span>
-              <span className="lineup-pts" title="Points marqués cette saison">{a.seasonPoints}<small> pts</small></span>
-            </button>
-          );
-        })}
+      <div className="registration-layout">
+        <div className="registration-list-col">
+          <div className="lineup-list">
+            {seniors.map((a: any) => {
+              const isSel = selected.includes(a.id);
+              const full = !isSel && selected.length >= maxAthletes;
+              const prefVenue = (a.hidden?.preferredCourse || a.hidden?.preferredVenue) === venue;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${full || locked ? 'full' : ''}`}
+                  onClick={() => {
+                    setDetailId(a.id);
+                    if (!locked && !full) toggle(a.id);
+                  }}
+                  disabled={locked || full}
+                >
+                  <span className="lineup-top">
+                    <span className="lineup-check">{isSel ? '✓' : ''}</span>
+                    <OverallBadge value={a.overall} small />
+                    <span className="flag">{a.flag}</span>
+                    <span className="lineup-name">
+                      <strong>
+                        {a.name}
+                        {prefVenue && <span className="pref-badge" title="Site préféré : bonus de confiance et de moral sur cette étape"> ⭐ site préféré</span>}
+                      </strong>
+                      <span className="muted small">
+                        {a.age} ans · {a.statusInfo?.name || '—'} · {traitSummary(a.traitLabels)}
+                      </span>
+                    </span>
+                    <span className="lineup-pts" title="Points marqués cette saison">{a.seasonPoints}<small> pts</small></span>
+                  </span>
+                  <span className="lineup-state" aria-label="Forme, fatigue et confiance">
+                    <span className="mini-stat" title={`Forme : ${Math.round(a.form)}/100`}>
+                      <span>Forme</span>
+                      <Bar value={a.form} color={attrColor(a.form)} height={5} />
+                      <b>{Math.round(a.form)}</b>
+                    </span>
+                    <span className="mini-stat" title={`Fatigue : ${Math.round(a.fatigue)}/100`}>
+                      <span>Fatigue</span>
+                      <Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={5} />
+                      <b>{Math.round(a.fatigue)}</b>
+                    </span>
+                    <span className="mini-stat" title={`Confiance courte : ${Math.round(a.confShort)}/100`}>
+                      <span>Confiance courte</span>
+                      <Bar value={a.confShort} color={attrColor(a.confShort)} height={5} />
+                      <b>{Math.round(a.confShort)}</b>
+                    </span>
+                    <span className="mini-stat" title={`Confiance longue : ${Math.round(a.confLong)}/100`}>
+                      <span>Confiance longue</span>
+                      <Bar value={a.confLong} color={attrColor(a.confLong)} height={5} />
+                      <b>{Math.round(a.confLong)}</b>
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <aside className="registration-detail" aria-label="Fiche détaillée de l’athlète sélectionné">
+          <div className="registration-detail-head">
+            <strong>🔍 Fiche athlète</strong>
+            <span className="muted tiny">
+              {detailAthlete ? (selected.includes(detailAthlete.id) ? 'Inscrit pour cette étape' : 'Non inscrit') : 'Sélectionnez un athlète'}
+            </span>
+          </div>
+          {detailAthlete ? (
+            <AthleteDetail a={detailAthlete} showHidden />
+          ) : (
+            <p className="muted small">Cliquez sur un athlète pour afficher toutes ses caractéristiques.</p>
+          )}
+        </aside>
       </div>
     </Modal>
   );

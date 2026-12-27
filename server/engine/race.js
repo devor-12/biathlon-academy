@@ -177,6 +177,9 @@ export class RaceSim {
       stable: character.includes('stable'),
       misses: 0,
       stage: null,
+      lastShootStage: null,
+      lastShootLap: null,
+      lastShotMisses: 0,
       inRange: false,
       inPenalty: false,
       penaltyLeft: 0,
@@ -386,6 +389,9 @@ export class RaceSim {
     r.rangeLeft = r.rangeTotal;
     r.misses += misses;
     r.stage = stop.shoot;
+    r.lastShootStage = stop.shoot;
+    r.lastShootLap = rangeStageIndex;
+    r.lastShotMisses = misses;
     r.inRange = true;
     r.inPenalty = false;
     r.pendingPenalty = loopPenalty ? misses : 0;
@@ -399,6 +405,10 @@ export class RaceSim {
     // Classe immédiatement les temps intermédiaires déjà connus sur ce tour.
     this.rankSplits();
     this.pendingEvents.push({ k: r.key, type: 'split', ...split, t: round1(runT) });
+    this.pendingEvents.push({
+      k: r.key, type: 'rangeEnter', stage: stop.shoot, lap: rangeStageIndex, lapIndex: rangeStageIndex,
+      leg: r.leg, t: round1(runT),
+    });
     return {
       k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses,
       pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, t: round1(runT),
@@ -524,6 +534,11 @@ export class RaceSim {
                 k: r.key, type: 'penalty', misses, loops: misses, distance: r.penaltyTotal,
                 loop: this.penaltyLoop, t: round1(curT), leg: r.leg,
               });
+            } else {
+              events.push({
+                k: r.key, type: 'rangeExit', stage: r.lastShootStage, lap: r.lastShootLap,
+                misses: r.lastShotMisses || 0, afterPenalty: false, leg: r.leg, t: round1(curT),
+              });
             }
           }
           if (stepTime <= 1e-12 && r.inRange) break;
@@ -548,6 +563,10 @@ export class RaceSim {
             r.rangeTotal = 0;
             r.speed = 0;
             events.push({ k: r.key, type: 'penaltyEnd', t: round1(curT), leg: r.leg });
+            events.push({
+              k: r.key, type: 'rangeExit', stage: r.lastShootStage, lap: r.lastShootLap,
+              misses: r.lastShotMisses || 0, afterPenalty: true, leg: r.leg, t: round1(curT),
+            });
           }
           if (moveTime <= 1e-12 && r.inPenalty) break;
           continue;
@@ -873,7 +892,7 @@ export class RaceSim {
     return this.t + extra + rem / Math.max(3.2, r.avgSpeed || r.speed || 4.8);
   }
 
-  snapshot() {
+  snapshot(consumeEvents = true) {
     this.rankSplits();
     const rankByKey = this.computeRanks();
     const snap = {
@@ -901,7 +920,7 @@ export class RaceSim {
     snap.splits = Object.fromEntries(this.runners.map((r) => [r.key, r.splits]));
     snap.shootSpeed = Object.fromEntries(this.runners.map((r) => [r.key, r.shootSpeed]));
     snap.gaps = this.computeGaps(rankByKey);
-    this.pendingEvents = [];
+    if (consumeEvents) this.pendingEvents = [];
     return snap;
   }
 

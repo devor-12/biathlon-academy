@@ -250,8 +250,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const rangePrimary = rangeSegs[0] || lapSegs.find((s) => s.kind === 'range');
     let penaltyCurve: THREE.CatmullRomCurve3 | null = null;
     let penaltyY = 0;
+    let penaltyCenter: THREE.Vector3 | null = null;
+    let penaltyMat: THREE.MeshStandardMaterial | null = null;
     const penaltyLen = course.penalty?.mode === 'loop' ? (course.penalty.loop || 150) : 0;
-    const rangeStationMats: { index: number; padMat: THREE.MeshStandardMaterial; flagMat: THREE.MeshStandardMaterial; targetMat: THREE.MeshStandardMaterial; baseColor: THREE.Color }[] = [];
+    container.dataset.penaltyLoop = penaltyLen > 0 ? '1' : '0';
+    const rangeStations: any[] = [];
+    const rangeStationMats: { index: number; padMat: THREE.MeshStandardMaterial; flagMat: THREE.MeshStandardMaterial; targetMats: THREE.MeshStandardMaterial[]; baseColor: THREE.Color }[] = [];
     if (rangePrimary) {
       const rangeU0 = rangePrimary.start / lapLen;
       const rangeU1 = (rangePrimary.start + rangePrimary.len) / lapLen;
@@ -284,9 +288,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         pad.rotation.y = Math.atan2(tm.x, tm.z);
         scene.add(pad);
 
-        const targetMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: baseColor.clone(), emissiveIntensity: 0.3 });
         const targetGeo = new THREE.BoxGeometry(0.55, 0.45, 0.16);
+        const targetMats: THREE.MeshStandardMaterial[] = [];
+        const targetMeshes: THREE.Mesh[] = [];
         for (let k = 0; k < 5; k++) {
+          const targetMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: baseColor.clone(), emissiveIntensity: 0.3 });
           const tOff = (k - 2) * 1.15;
           const target = new THREE.Mesh(targetGeo, targetMat);
           target.position.set(
@@ -295,7 +301,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             cz + tm.z * tOff + nm.z * 2.05,
           );
           target.rotation.y = Math.atan2(tm.x, tm.z);
+          target.userData.flashUntil = 0;
+          target.userData.flashHit = false;
           scene.add(target);
+          targetMats.push(targetMat);
+          targetMeshes.push(target);
         }
 
         const flagMat = new THREE.MeshStandardMaterial({ color: baseColor.clone(), side: THREE.DoubleSide, emissive: baseColor.clone(), emissiveIntensity: 0.35 });
@@ -322,7 +332,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         label.scale.set(6.8, 1.7, 1);
         label.position.set(cx, baseY + 3.85 + row * 0.45, cz);
         scene.add(label);
-        rangeStationMats.push({ index: idx, padMat, flagMat, targetMat, baseColor });
+        rangeStations.push({
+          index: idx, pad, padMat, flagMat, targetMats, targetMeshes, baseColor,
+          prone, cx, cz, baseY, tm: tm.clone(), nm: nm.clone(), label, flag,
+        });
+        rangeStationMats.push({ index: idx, padMat, flagMat, targetMats, baseColor });
       });
 
       // --- Boucle de pénalité (150 m) accolée au pas de tir, sauf en individuel ---
@@ -331,47 +345,81 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         const nStart = normalOf(tangentAtU(rangeU0));
         const inward = new THREE.Vector3(-pStart.x, 0, -pStart.z).normalize();
         const centre = new THREE.Vector3(
-          pStart.x + inward.x * 30 + nStart.x * 12,
+          pStart.x + inward.x * 33 + nStart.x * 13,
           0,
-          pStart.z + inward.z * 30 + nStart.z * 12,
+          pStart.z + inward.z * 33 + nStart.z * 13,
         );
-        penaltyY = elevLocal(rangePrimary.start) + 0.1;
+        penaltyCenter = centre.clone();
+        penaltyY = elevLocal(rangePrimary.start) + 0.32;
         const pPts = [];
-        for (let i = 0; i < 12; i++) {
-          const a = (i / 12) * Math.PI * 2;
-          pPts.push(new THREE.Vector3(centre.x + Math.cos(a) * 9.5, 0, centre.z + Math.sin(a) * 15.5));
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2;
+          pPts.push(new THREE.Vector3(centre.x + Math.cos(a) * 11, 0, centre.z + Math.sin(a) * 17));
         }
         penaltyCurve = new THREE.CatmullRomCurve3(pPts, true, 'centripetal');
-        penaltyCurve.arcLengthDivisions = 200;
-        const pTopPos: number[] = [];
-        const pTopCol: number[] = [];
-        const pColor = new THREE.Color('#fb923c');
-        const pSteps = 36;
-        for (let i = 0; i < pSteps; i++) {
-          const u0 = i / pSteps;
-          const u1 = (i + 1) / pSteps;
-          const q0 = penaltyCurve.getPointAt(u0);
-          const q1 = penaltyCurve.getPointAt(u1);
-          const t0 = penaltyCurve.getTangentAt(u0);
-          const t1 = penaltyCurve.getTangentAt(u1);
-          const n0 = new THREE.Vector3(t0.z, 0, -t0.x).normalize();
-          const n1 = new THREE.Vector3(t1.z, 0, -t1.x).normalize();
-          const hw = 2.15;
-          const a0 = [q0.x + n0.x * hw, penaltyY + 0.24, q0.z + n0.z * hw];
-          const b0 = [q0.x - n0.x * hw, penaltyY + 0.24, q0.z - n0.z * hw];
-          const a1 = [q1.x + n1.x * hw, penaltyY + 0.24, q1.z + n1.z * hw];
-          const b1 = [q1.x - n1.x * hw, penaltyY + 0.24, q1.z - n1.z * hw];
-          pushQuad(pTopPos, pTopCol, pColor, a0, b0, b1, a1);
+        penaltyCurve.arcLengthDivisions = 240;
+        const buildPenaltyRibbon = (halfWidth: number, yOff: number, colorHex: string, opacity = 1, emissive = 0.55) => {
+          const pos: number[] = [];
+          const col: number[] = [];
+          const c = new THREE.Color(colorHex);
+          const steps = 56;
+          for (let i = 0; i < steps; i++) {
+            const u0 = i / steps;
+            const u1 = (i + 1) / steps;
+            const q0 = penaltyCurve!.getPointAt(u0);
+            const q1 = penaltyCurve!.getPointAt(u1);
+            const t0 = penaltyCurve!.getTangentAt(u0);
+            const t1 = penaltyCurve!.getTangentAt(u1);
+            const n0 = new THREE.Vector3(t0.z, 0, -t0.x).normalize();
+            const n1 = new THREE.Vector3(t1.z, 0, -t1.x).normalize();
+            const a0 = [q0.x + n0.x * halfWidth, penaltyY + yOff, q0.z + n0.z * halfWidth];
+            const b0 = [q0.x - n0.x * halfWidth, penaltyY + yOff, q0.z - n0.z * halfWidth];
+            const a1 = [q1.x + n1.x * halfWidth, penaltyY + yOff, q1.z + n1.z * halfWidth];
+            const b1 = [q1.x - n1.x * halfWidth, penaltyY + yOff, q1.z - n1.z * halfWidth];
+            pushQuad(pos, col, c, a0, b0, b1, a1);
+          }
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+          geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+          geo.computeVertexNormals();
+          const mat = new THREE.MeshStandardMaterial({
+            vertexColors: true, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide,
+            transparent: opacity < 1, opacity, emissive: new THREE.Color(colorHex), emissiveIntensity: emissive,
+          });
+          const mesh = new THREE.Mesh(geo, mat);
+          scene.add(mesh);
+          return { mesh, mat };
+        };
+        // Liseré sombre + ruban orange vif + ligne centrale claire pour une boucle bien lisible
+        buildPenaltyRibbon(3.35, 0.16, '#431407', 1, 0.05);
+        const mainRibbon = buildPenaltyRibbon(2.75, 0.25, '#fb923c', 1, 0.7);
+        penaltyMat = mainRibbon.mat;
+        buildPenaltyRibbon(0.28, 0.3, '#fff7ed', 0.9, 0.25);
+        // Balises lumineuses autour de la boucle
+        const postGeo = new THREE.CylinderGeometry(0.12, 0.14, 3.2, 6);
+        const flagGeo = new THREE.PlaneGeometry(1.5, 0.85);
+        const postMat = new THREE.MeshStandardMaterial({ color: '#fed7aa', emissive: '#fb923c', emissiveIntensity: 0.55 });
+        const flagMat = new THREE.MeshStandardMaterial({ color: '#fb923c', side: THREE.DoubleSide, emissive: '#fb923c', emissiveIntensity: 0.6 });
+        for (let i = 0; i < 10; i++) {
+          const u = i / 10;
+          const q = penaltyCurve.getPointAt(u);
+          const out = new THREE.Vector3(q.x - centre.x, 0, q.z - centre.z).normalize();
+          const px = q.x + out.x * (3.7 + (i % 2) * 0.35);
+          const pz = q.z + out.z * (3.7 + (i % 2) * 0.35);
+          const post = new THREE.Mesh(postGeo, postMat);
+          post.position.set(px, penaltyY + 1.6, pz);
+          scene.add(post);
+          const flag = new THREE.Mesh(flagGeo, flagMat);
+          flag.position.set(px, penaltyY + 2.95, pz);
+          flag.rotation.y = u * Math.PI * 2;
+          scene.add(flag);
         }
-        const pGeo = new THREE.BufferGeometry();
-        pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pTopPos, 3));
-        pGeo.setAttribute('color', new THREE.Float32BufferAttribute(pTopCol, 3));
-        pGeo.computeVertexNormals();
-        scene.add(new THREE.Mesh(pGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide })));
-        const pSign = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.2, 6), new THREE.MeshStandardMaterial({ color: '#f97316' }));
-        const q0 = penaltyCurve.getPointAt(0);
-        pSign.position.set(q0.x, penaltyY + 1.8, q0.z);
-        scene.add(pSign);
+        const penaltyLabel = makeLabel(`🟠 BOUCLE DE PÉNALITÉ · ${penaltyLen} m`, false, {
+          fontSize: 34, bg: 'rgba(124,45,18,0.96)', fg: '#ffedd5', border: '#fb923c',
+        });
+        penaltyLabel.scale.set(12.5, 3.1, 1);
+        penaltyLabel.position.set(centre.x, penaltyY + 8.2, centre.z);
+        scene.add(penaltyLabel);
       }
     }
 
@@ -397,6 +445,71 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       scene.add(bar);
     };
     addGate(0, '#22d3ee');
+
+    // --- Portiques et marquages très visibles d'entrée / de sortie du pas de tir ---
+    const rangeGatePulses = { entry: 0, exit: 0 };
+    const rangeGateVisuals: Record<string, any> = {};
+    if (rangePrimary) {
+      const rangeU0 = rangePrimary.start / lapLen;
+      const rangeU1 = (rangePrimary.start + rangePrimary.len) / lapLen;
+      const addRangeGate = (u: number, kind: 'entry' | 'exit', color: string, labelText: string) => {
+        const p = pointAtU(u);
+        const t = tangentAtU(u);
+        const n = normalOf(t);
+        const y = elevLocal(Math.min(lapLen - 0.001, u * lapLen)) + 0.08;
+        const yaw = Math.atan2(t.x, t.z);
+        const stripMat = new THREE.MeshStandardMaterial({
+          color, emissive: color, emissiveIntensity: 0.6, transparent: true, opacity: 0.62, side: THREE.DoubleSide,
+        });
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(2 * TRACK_HALF + 1.6, 0.08, 2.8), stripMat);
+        strip.position.set(p.x, y + 0.07, p.z);
+        strip.rotation.y = yaw;
+        scene.add(strip);
+        const postGeo = new THREE.BoxGeometry(0.34, 4.2, 0.34);
+        const postMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: color, emissiveIntensity: 0.25 });
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(postGeo, postMat);
+          post.position.set(p.x + n.x * side * (TRACK_HALF + 0.7), y + 2.1, p.z + n.z * side * (TRACK_HALF + 0.7));
+          scene.add(post);
+        }
+        const barMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5 });
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(2 * TRACK_HALF + 2.4, 0.62, 0.55), barMat);
+        bar.position.set(p.x, y + 4.25, p.z);
+        bar.rotation.y = yaw;
+        scene.add(bar);
+        // Chevrons directionnels au sol (entrée / sortie)
+        const arrowMat = new THREE.MeshStandardMaterial({ color: '#fff7ed', emissive: color, emissiveIntensity: 0.75 });
+        for (const back of [3.1, 4.7]) {
+          const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.5, 3), arrowMat);
+          arrow.position.set(p.x - t.x * back, y + 0.16, p.z - t.z * back);
+          arrow.rotation.order = 'YXZ';
+          arrow.rotation.y = yaw;
+          arrow.rotation.x = Math.PI / 2;
+          scene.add(arrow);
+        }
+        const label = makeLabel(labelText, false, {
+          fontSize: 34,
+          bg: kind === 'entry' ? 'rgba(6,78,59,0.96)' : 'rgba(124,45,18,0.96)',
+          fg: '#f0fdfa',
+          border: color,
+        });
+        label.scale.set(11.8, 2.95, 1);
+        label.position.set(p.x, y + 5.45, p.z);
+        scene.add(label);
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(2.8, 0.25, 8, 40),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0 }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(p.x, y + 0.5, p.z);
+        ring.visible = false;
+        scene.add(ring);
+        rangeGateVisuals[kind] = { stripMat, barMat, arrowMat, label, ring, baseY: y };
+      };
+      addRangeGate(rangeU0, 'entry', '#34d399', '➡ ENTRÉE PAS DE TIR');
+      addRangeGate(rangeU1, 'exit', '#fb923c', '⬅ SORTIE PAS DE TIR');
+      container.dataset.rangeGates = 'entry,exit';
+    }
 
     // --- Relais : zone de passage matérialisée au niveau du portique + effet de passage ---
     let handoffRing: THREE.Mesh | null = null;
@@ -507,6 +620,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       }
       return m;
     };
+    const rifleGeo = new THREE.BoxGeometry(0.1, 0.14, 1.55);
+    const gunMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.45 });
+    const flashGeo = new THREE.SphereGeometry(0.24, 8, 6);
     const runners = new Map<string, any>();
     for (const e of entrants) {
       const g = new THREE.Group();
@@ -516,7 +632,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       head.position.y = 2.08;
       const skis = new THREE.Mesh(skiGeo, skiMat);
       skis.position.y = 0.12;
-      g.add(body, head, skis);
+      const rifle = new THREE.Mesh(rifleGeo, gunMat);
+      rifle.visible = false;
+      const flash = new THREE.Mesh(
+        flashGeo,
+        new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0.96, depthTest: false }),
+      );
+      flash.position.set(0, 0, 0.86);
+      flash.visible = false;
+      flash.renderOrder = 25;
+      rifle.add(flash);
+      g.add(body, head, skis, rifle);
       const isMine = !!myTeamId && e.teamId === myTeamId;
       const label: any = makeLabel(shortName(e.name), isMine);
       label.position.set(0, 3.35, 0);
@@ -526,9 +652,13 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       runnerRoot.add(g);
       runners.set(e.key, {
         group: g, label, lane, teamId: e.teamId, name: e.name, isMine,
+        body, head, skis, rifle, flash,
         displayDist: e.legStart || 0, target: undefined as number | undefined,
         flags: 0, started: false, rank: 99, labelRank: 0, speed: 0, init: false,
         rangeLeft: 0, rangeTotal: 0, tX: 0, tZ: -1, nX: 1, nZ: 0,
+        pose: 'ski', yaw: 0, inRangePrev: false, shootStageIndex: 0,
+        rangeStartAt: 0, shotIndex: -1, shotsPlan: null as number[] | null, shotsLap: null as number | null,
+        recoil: 0, flashUntil: 0,
       });
     }
 
@@ -558,6 +688,28 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     let lastHandoffSeq = 0;
     let handoffStart = 0;
     const activeRangeColor = new THREE.Color('#facc15');
+    const processedEvKeys = new Set<string>();
+    let lastSnapForEvents: any = null;
+    const shooterLanes = new Map<string, { stage: number; lane: number }>();
+
+    const fireShot = (st: any, idx: number, now: number) => {
+      st.recoil = 1;
+      st.flashUntil = now + 85;
+      const station = rangeStations[st.shootStageIndex];
+      if (!station) return;
+      const tm = station.targetMeshes[idx];
+      if (!tm) return;
+      const stLap = st.shotsLap;
+      const planOk = Array.isArray(st.shotsPlan) && (stLap == null || stLap === st.shootStageIndex);
+      const hit = planOk && st.shotsPlan[idx] !== undefined ? st.shotsPlan[idx] : 1;
+      tm.userData.flashUntil = now + 720;
+      tm.userData.flashHit = !!hit;
+      tm.scale.set(hit ? 1.2 : 1.38, hit ? 0.2 : 1.4, 1);
+      const mat = tm.material as THREE.MeshStandardMaterial;
+      mat.color.set(hit ? '#22c55e' : '#ef4444');
+      mat.emissive.set(hit ? '#16a34a' : '#ef4444');
+      mat.emissiveIntensity = 1;
+    };
 
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
@@ -567,6 +719,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const view = viewRef.current || {};
       const activeStages = new Set<number>();
       let labelRanksDirty = false;
+      let anyPenalty = false;
       if (snap && snap.r) {
         const rows: any[] = Array.isArray(snap.r) ? snap.r : Object.values(snap.r);
         for (const row of rows) {
@@ -580,6 +733,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.rank = row[8] || 99;
           st.started = !!row[11];
           st.rangeTotal = row[12] || 0;
+          if (st.flags & 8) anyPenalty = true;
           if (st.rank !== st.labelRank) {
             const txt = st.rank && st.rank < 99 ? `#${st.rank} · ${shortName(st.name)}` : shortName(st.name);
             st.label.setLabel(txt, st.isMine);
@@ -594,9 +748,28 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             st.init = true;
           }
         }
-        if (Array.isArray(snap.ev)) {
-          for (const ev of snap.ev) {
-            if (ev && (ev.type === 'shoot' || ev.type === 'penalty')) {
+        if (snap !== lastSnapForEvents) {
+          lastSnapForEvents = snap;
+          const evs = Array.isArray(snap.ev) ? snap.ev : [];
+          for (const ev of evs) {
+            if (!ev) continue;
+            const evKey = `${ev.type}:${ev.k}:${ev.t}:${ev.lap ?? ev.lapIndex ?? ''}:${ev.stage ?? ''}:${ev.type === 'shoot' && Array.isArray(ev.hits) ? ev.hits.join('') : ''}`;
+            if (processedEvKeys.has(evKey)) continue;
+            processedEvKeys.add(evKey);
+            if (processedEvKeys.size > 900) processedEvKeys.clear();
+            const evRunner = ev.k ? runners.get(ev.k) : null;
+            if (ev.type === 'shoot' && evRunner) {
+              evRunner.shotsPlan = Array.isArray(ev.hits) ? ev.hits.slice() : null;
+              evRunner.shotsLap = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
+              evRunner.shotIndex = -1;
+              evRunner.rangeStartAt = now;
+            } else if (ev.type === 'rangeEnter') {
+              rangeGatePulses.entry = now;
+              if (evRunner) evRunner.rangeStartAt = now;
+            } else if (ev.type === 'rangeExit') {
+              rangeGatePulses.exit = now;
+            }
+            if (ev.type === 'shoot' || ev.type === 'penalty') {
               const idx = Number.isFinite(ev.lap) ? ev.lap : Number.isFinite(ev.lapIndex) ? ev.lapIndex : null;
               if (idx != null) activeStages.add(Math.min(rangeSegs.length - 1, idx));
             }
@@ -611,8 +784,54 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         stMat.flagMat.color.copy(on ? activeRangeColor : stMat.baseColor);
         stMat.flagMat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
         stMat.flagMat.emissiveIntensity = on ? 0.9 : 0.35;
-        stMat.targetMat.emissiveIntensity = on ? 0.9 : 0.3;
+        const station = rangeStations[stMat.index];
+        for (let ti = 0; ti < stMat.targetMats.length; ti++) {
+          const tm = station?.targetMeshes[ti];
+          const mat = stMat.targetMats[ti];
+          const flashUntil = tm?.userData.flashUntil || 0;
+          if (flashUntil && now > flashUntil) {
+            tm.userData.flashUntil = 0;
+            tm.scale.set(1, 1, 1);
+            mat.color.set('#f8fafc');
+            mat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
+            mat.emissiveIntensity = on ? 0.9 : 0.3;
+          } else if (flashUntil) {
+            const remain = Math.max(0, (flashUntil - now) / 720);
+            tm.scale.set(tm.userData.flashHit ? 1.2 * (0.85 + remain * 0.15) : 1.38 * (0.85 + remain * 0.15), tm.userData.flashHit ? 0.2 : 1.4 * (0.85 + remain * 0.15), 1);
+            mat.emissiveIntensity = 0.55 + remain * 0.45;
+          } else {
+            mat.color.set('#f8fafc');
+            mat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
+            mat.emissiveIntensity = on ? 0.9 : 0.3;
+          }
+        }
       }
+      // Animation des portiques d'entrée / sortie du pas de tir
+      for (const kind of ['entry', 'exit']) {
+        const gate = rangeGateVisuals[kind];
+        if (!gate) continue;
+        const startAt = rangeGatePulses[kind];
+        if (startAt > 0) {
+          const p = (now - startAt) / 1500;
+          if (p >= 1) {
+            rangeGatePulses[kind] = 0;
+            gate.ring.visible = false;
+            gate.barMat.emissiveIntensity = 0.5;
+            gate.stripMat.opacity = 0.62;
+          } else {
+            gate.ring.visible = true;
+            const sc = 0.55 + p * 2.8;
+            gate.ring.scale.set(sc, sc, sc);
+            (gate.ring.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
+            gate.barMat.emissiveIntensity = 0.5 + (1 - p) * 1.1;
+            gate.stripMat.opacity = 0.45 + (1 - p) * 0.4;
+          }
+        }
+      }
+      if (penaltyMat) {
+        penaltyMat.emissiveIntensity = anyPenalty ? 0.85 + Math.sin(now * 0.009) * 0.28 : 0.55;
+      }
+      container.dataset.penaltyActive = anyPenalty ? '1' : '0';
       container.dataset.activeRange = [...activeStages].sort((a, b) => a - b).join(',');
       if (labelRanksDirty) {
         container.dataset.labelRanks = [...runners.entries()].map(([k, st]: any) => `${k}:${st.labelRank || 0}`).join(',');
@@ -652,6 +871,26 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const smooth = 1 - Math.exp(-dt * 16);
       ring.visible = false;
       labelOrder.length = 0;
+      // Répartit les tireurs présents sur un même pas de tir pour éviter les superpositions
+      shooterLanes.clear();
+      const shootersByStage = new Map<number, string[]>();
+      for (const [key, st] of runners) {
+        if (!st.started || !(st.flags & 1) || !rangeStations.length) continue;
+        const stage = Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)));
+        let list = shootersByStage.get(stage);
+        if (!list) shootersByStage.set(stage, (list = []));
+        list.push(key);
+      }
+      for (const [stage, keys] of shootersByStage) {
+        keys.sort();
+        const n = keys.length;
+        const span = Math.min(3.8, Math.max(0, (n - 1) * 0.78));
+        keys.forEach((key, i) => {
+          const lane = n === 1 ? 0 : (i / (n - 1) - 0.5) * span;
+          shooterLanes.set(key, { stage, lane });
+        });
+      }
+      container.dataset.shooters = String(shooterLanes.size);
       for (const [key, st] of runners) {
         if (st.target === undefined) continue;
         const diff = st.target - st.displayDist;
@@ -666,8 +905,44 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         let x = 0;
         let y = 0;
         let z = 0;
-        if (st.flags & 8 && penaltyCurve) {
-          // Boucle de pénalité : progression réelle autour du petit anneau.
+        const laneInfo = (st.flags & 1) ? shooterLanes.get(key) : null;
+        if (laneInfo && rangeStations[laneInfo.stage]) {
+          // Animation de tir : l'athlète est positionné à son poste, couché ou debout, et vise vers les cibles.
+          const station = rangeStations[laneInfo.stage];
+          if (!st.inRangePrev) {
+            st.rangeStartAt = now;
+            st.shotIndex = -1;
+            st.recoil = 0;
+            st.flashUntil = 0;
+            if (st.shotsLap != null && st.shotsLap !== laneInfo.stage) {
+              st.shotsPlan = null;
+              st.shotsLap = null;
+            }
+          }
+          st.shootStageIndex = laneInfo.stage;
+          x = station.cx + station.tm.x * laneInfo.lane - station.nm.x * 0.2;
+          z = station.cz + station.tm.z * laneInfo.lane - station.nm.z * 0.2;
+          y = station.baseY + 0.08;
+          st.tX = station.nm.x;
+          st.tZ = station.nm.z;
+          st.nX = -station.nm.z;
+          st.nZ = station.nm.x;
+          // Cadence des 5 tirs : progressive sur la durée réelle du passage au pas de tir
+          const realWant = Math.floor((now - st.rangeStartAt) / 95);
+          const elapsedShoot = Math.max(0, (st.rangeTotal || 0) - (st.rangeLeft || 0));
+          const simWant = Math.floor((elapsedShoot / Math.max(1, st.rangeTotal || 1)) * 5.8);
+          let want = Math.min(5, Math.max(realWant, simWant));
+          if (st.rangeLeft <= 0.001) want = 5;
+          while (st.shotIndex + 1 < want && st.shotIndex < 4) {
+            st.shotIndex += 1;
+            fireShot(st, st.shotIndex, now);
+          }
+          st.recoil = Math.max(0, st.recoil - dt * 6.5);
+          st.pose = station.prone ? 'prone' : 'standing';
+          st.yaw = Math.atan2(station.nm.x, station.nm.z);
+          st.inRangePrev = true;
+        } else if (st.flags & 8 && penaltyCurve) {
+          // Boucle de pénalité : progression réelle autour de l'anneau orange.
           const loopLen = Math.max(1, penaltyLen || 150);
           const donePen = Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0));
           const u = (donePen % loopLen) / loopLen;
@@ -676,11 +951,13 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const n = new THREE.Vector3(t.z, 0, -t.x).normalize();
           x = p.x + n.x * st.lane * 0.24;
           z = p.z + n.z * st.lane * 0.24;
-          y = penaltyY;
+          y = penaltyY + 0.22;
           st.tX = t.x;
           st.tZ = t.z;
           st.nX = n.x;
           st.nZ = n.z;
+          st.pose = 'ski';
+          st.inRangePrev = false;
         } else {
           const d = st.displayDist;
           const u = ((d % lapLen) + lapLen) % lapLen / lapLen;
@@ -694,10 +971,48 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.tZ = t.z;
           st.nX = n.x;
           st.nZ = n.z;
+          st.pose = 'ski';
+          st.inRangePrev = false;
         }
         st.group.position.set(x, y + 0.05, z);
-        if (!(st.flags & 3) && st.speed > 0.5) {
-          st.group.position.y += Math.sin(now * 0.012 + (hashStr(key) % 100)) * 0.08;
+        if (st.pose === 'prone') {
+          st.group.rotation.y = st.yaw;
+          st.body.rotation.x = Math.PI / 2;
+          st.body.position.set(0, 0.46, 0.12);
+          st.head.position.set(0, 0.58, 0.98);
+          st.skis.position.set(0, 0.12, 0);
+          st.rifle.visible = true;
+          st.rifle.position.set(0.24 + Math.sin(now * 0.004 + (hashStr(key) % 10)) * 0.012, 0.56, 0.65 - st.recoil * 0.22);
+          st.rifle.rotation.set(-0.04 + st.recoil * 0.16, 0, 0.04);
+        } else if (st.pose === 'standing') {
+          st.group.rotation.y = st.yaw;
+          st.body.rotation.x = 0;
+          st.body.position.set(0, 1.2, 0);
+          st.head.position.set(0, 2.08, 0);
+          st.skis.position.set(0, 0.12, 0);
+          st.rifle.visible = true;
+          st.rifle.position.set(0.37, 1.48 + Math.sin(now * 0.004 + (hashStr(key) % 10)) * 0.014, 0.32 - st.recoil * 0.24);
+          st.rifle.rotation.set(-0.08 + st.recoil * 0.18, 0, 0);
+        } else {
+          st.group.rotation.y = Math.atan2(st.tX, st.tZ);
+          st.body.rotation.x = 0;
+          st.body.position.set(0, 1.2, 0);
+          st.head.position.set(0, 2.08, 0);
+          st.skis.position.set(0, 0.12, 0);
+          st.rifle.visible = false;
+          st.flash.visible = false;
+          st.rifle.rotation.set(0, 0, 0);
+          if (!(st.flags & 3) && st.speed > 0.5) {
+            st.group.position.y += Math.sin(now * 0.012 + (hashStr(key) % 100)) * 0.08;
+          }
+        }
+        if (st.pose !== 'ski') {
+          const flashOn = now < st.flashUntil;
+          st.flash.visible = flashOn;
+          if (flashOn) {
+            const fs = 0.75 + Math.max(0, (st.flashUntil - now) / 85) * 0.65;
+            st.flash.scale.setScalar(fs);
+          }
         }
         const isSel = key === view.selectedKey;
         st.label.visible = false;
@@ -710,7 +1025,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         }
         if (isSel) {
           ring.visible = true;
-          ring.position.set(x, y + 0.2, z);
+          ring.position.set(x, y + 0.28, z);
+          const ringMat = ring.material as THREE.MeshBasicMaterial;
+          ringMat.color.set((st.flags & 8) ? '#fb923c' : '#fde047');
         }
       }
 
@@ -731,9 +1048,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           lookTarget.copy(targetPos);
           camInit = true;
         }
+        const onPenalty = !!(follow.flags & 8) && !!penaltyCenter;
         if (view.cameraMode === 'overview') {
           tmpDesired.set(0, 250, 250);
           tmpLook.set(0, 0, -8);
+        } else if (onPenalty && penaltyCenter) {
+          // Sur la boucle de pénalité, cadrer toute la boucle (surtout sur mobile en portrait)
+          // pour qu'elle reste bien visible pendant que l'athlète tourne.
+          const aspect = camera.aspect || 1;
+          const wide = aspect < 0.95 ? 1.38 : 1;
+          tmpDesired.set(penaltyCenter.x + 16 * wide, penaltyY + 23 * wide, penaltyCenter.z + 35 * wide);
+          tmpLook.set(penaltyCenter.x, penaltyY + 1.4, penaltyCenter.z);
         } else if (view.cameraMode === 'close') {
           tmpDesired.set(targetPos.x - follow.tX * 7 + follow.nX * 2.2, targetPos.y + 2.6, targetPos.z - follow.tZ * 7 + follow.nZ * 2.2);
           tmpLook.set(targetPos.x, targetPos.y + 0.5, targetPos.z);
@@ -741,7 +1066,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           tmpDesired.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
           tmpLook.set(targetPos.x + follow.tX * 4, targetPos.y + 0.8, targetPos.z + follow.tZ * 4);
         }
-        const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
+        const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' || onPenalty ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
         camPos.lerp(tmpDesired, k);
         lookTarget.lerp(tmpLook, k);
       }
@@ -808,6 +1133,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           }
         }
       });
+      renderer.forceContextLoss();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
     };
@@ -914,13 +1240,21 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const handoffSeq = useRef(0);
   const handoffTimer = useRef<any>(null);
   const entrantsRef = useRef<Record<string, any>>({});
+  const shootBlockRef = useRef<HTMLDivElement>(null);
+  const gameIdRef = useRef<string | null>(null);
+  const resyncRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    const loadRace = async (isResync = false) => {
       try {
         const r = await api(`/races/${raceId}`);
         if (cancelled) return;
+        if (r.gameId) {
+          gameIdRef.current = r.gameId;
+          // Rejoindre la room de la partie : indispensable après une reconnexion ou un retour d'arrière-plan.
+          socketRef.current?.emit('game:join', { gameId: r.gameId });
+        }
         setRace(r);
         const c = r.liveInfo?.course || r.course;
         setCourse(c);
@@ -933,8 +1267,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           speedRef.current = initialSpeed;
           setSpeed(initialSpeed);
           if (snap) {
-            snapshotRef.current = snap;
-            setSnapshot(snap);
+            const prevT = snapshotRef.current?.t;
+            // Lors d'une resynchronisation, ne remplace jamais l'état par un instant plus ancien.
+            if (!isResync || prevT == null || (snap.t ?? 0) >= prevT) {
+              snapshotRef.current = snap;
+              setSnapshot(snap);
+            }
             const mine = ents.find((e: any) => e.teamId === (myTeamId || r.myTeamId));
             const sorted = [...(snap.r || [])].sort((a: any, b: any) => (a[8] || 999) - (b[8] || 999));
             const firstKey = mine ? mine.key : sorted[0]?.[0];
@@ -944,9 +1282,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           setFinished(true);
         }
       } catch (e: any) {
-        if (!cancelled) setError(e.message || 'Impossible de charger la course.');
+        if (!cancelled && !isResync) setError(e.message || 'Impossible de charger la course.');
       }
-    })();
+    };
+    resyncRef.current = () => loadRace(true);
+    loadRace(false);
 
     const socket = getSocket(getToken());
     socketRef.current = socket;
@@ -1020,6 +1360,26 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         setSpeedErr(p.error || 'Vitesse refusée.');
       }
     };
+    const rejoin = () => {
+      const gid = gameIdRef.current;
+      if (!gid) return;
+      const s = socketRef.current;
+      if (s?.connected) s.emit('game:join', { gameId: gid });
+    };
+    const onConnect = () => {
+      // Reconnexion Socket.IO : la room de partie a été perdue, on la rejoint et on resynchronise.
+      rejoin();
+      resyncRef.current();
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const s = socketRef.current;
+      if (s && !s.connected) s.connect();
+      rejoin();
+      resyncRef.current();
+    };
+    socket.on('connect', onConnect);
+    document.addEventListener('visibilitychange', onVisible);
     socket.on('race:tick', onTick);
     socket.on('race:finished', onFinished);
     socket.on('race:error', onError);
@@ -1030,6 +1390,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     return () => {
       cancelled = true;
       clearTimeout(handoffTimer.current);
+      document.removeEventListener('visibilitychange', onVisible);
+      socket.off('connect', onConnect);
       socket.off('race:tick', onTick);
       socket.off('race:finished', onFinished);
       socket.off('race:error', onError);
@@ -1222,6 +1584,28 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     if (!focusId) return;
     setShootSpeed((m) => ({ ...m, [focusId]: null }));
     sendShootSpeed('auto');
+  }
+
+  // Accès mobile direct au réglage de rapidité de tir : ouvre la fiche et la fait défiler jusqu'au bloc tir.
+  function openShootPanel() {
+    setShowDetails(true);
+    let tries = 0;
+    const focusShoot = () => {
+      const el = shootBlockRef.current;
+      if (!el) {
+        if (tries++ < 12) setTimeout(focusShoot, 40);
+        return;
+      }
+      const card = el.closest('.live-characteristics') as HTMLElement | null;
+      if (card) {
+        const delta = el.getBoundingClientRect().top - card.getBoundingClientRect().top;
+        card.scrollTo({ top: Math.max(0, card.scrollTop + delta - 8), behavior: 'smooth' });
+      } else {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      el.querySelector<HTMLInputElement>('input.shoot-slider')?.focus({ preventScroll: true });
+    };
+    setTimeout(focusShoot, 50);
   }
 
   function changeSpeed(value: number) {
@@ -1425,7 +1809,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   ) : null;
 
   const shootBlock = focusRow ? (
-    <div className="live-shoot-speed">
+    <div className="live-shoot-speed" ref={shootBlockRef}>
       {isMine ? (
         <>
           <div className="live-shoot-head">
@@ -1568,6 +1952,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       ? `${shortName(focusRow.meta.name)} · relais ${focusRow.meta.leg + 1}/4${focusRow.legs?.find((l: any) => l.meta.leg === focusRow.meta.leg + 1) ? ` → ${shortName(focusRow.legs.find((l: any) => l.meta.leg === focusRow.meta.leg + 1).meta.name)}` : ' (dernier relais)'}`
                       : focusRow.meta.teamName}
                   </span>
+                  <button
+                    className="live-hud-btn live-shoot-btn"
+                    onClick={openShootPanel}
+                    title="Régler la rapidité de tir"
+                  >
+                    🎯 Tir
+                  </button>
                   <button
                     className="live-hud-btn"
                     onClick={() => setShowDetails((v) => !v)}
@@ -1846,6 +2237,19 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     )}
                     {e.type === 'penaltyEnd' && (
                       <span className="feed-text">✅ <strong>{shortName(e.name)}</strong> repart du pas de tir</span>
+                    )}
+                    {e.type === 'rangeEnter' && (
+                      <span className="feed-text feed-range-in">
+                        🟢 <strong>{shortName(e.name)}</strong> entre sur le pas de tir · {e.stage === 'prone' ? 'couché' : 'debout'}
+                        {Number.isFinite(e.lap) ? ` (tour ${e.lap + 1})` : ''}
+                      </span>
+                    )}
+                    {e.type === 'rangeExit' && (
+                      <span className="feed-text feed-range-out">
+                        🟠 <strong>{shortName(e.name)}</strong> sort du pas de tir
+                        {e.afterPenalty ? ' après sa boucle de pénalité' : e.misses > 0 ? ` · ${e.misses} faute${e.misses > 1 ? 's' : ''}` : ' · 5/5'}
+                        {Number.isFinite(e.lap) ? ` (tour ${e.lap + 1})` : ''}
+                      </span>
                     )}
                     {e.type === 'finish' && (
                       <span className="feed-text">🏁 <strong>{shortName(e.name)}</strong> termine en {fmtTime(e.time)}</span>

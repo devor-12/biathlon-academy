@@ -468,6 +468,17 @@ if (pendingRace) {
     const lastRange = [...ranges].sort((a, b) => b.start - a.start)[0];
     const finishGap = course.total - (lastRange.start + lastRange.len);
     assert(finishGap >= 999.99, `${t} : dernier tir à au moins 1 km de l’arrivée (${Math.round(finishGap)} m)`);
+    const loopGapErrors = [];
+    for (const rg of ranges) {
+      const rgIndex = course.segments.indexOf(rg);
+      const after = course.segments[rgIndex + 1];
+      const loopEnd = (rg.lap + 1) * course.lapLen;
+      const gapToLoopEnd = Math.min(course.total, loopEnd) - (rg.start + rg.len);
+      if (!after || after.kind !== 'flat' || after.len < 999.99 || gapToLoopEnd < 999.99) {
+        loopGapErrors.push(`${t}/${rg.lap}: ${Math.round(gapToLoopEnd)} m`);
+      }
+    }
+    assert(loopGapErrors.length === 0, `${t} : chaque pas de tir est à au moins 1 km de la fin de sa boucle${loopGapErrors.length ? ` (${loopGapErrors.join(', ')})` : ''}`);
   }
   const finishGapErrors = [];
   for (const kind of ['montagne', 'rouleur', 'technicien']) {
@@ -522,8 +533,11 @@ if (pendingRace) {
   assert(shootSlow.setShootSpeed('1', 999) && shootSlow.runners[0].shootSpeed === 100, 'rapidité de tir bornée à 100');
   assert(shootFast.setShootSpeed('1', 'auto') && shootFast.runners[0].shootSpeed === null && shootFast.shootRapidity(shootFast.runners[0]) === 50, 'rapidité de tir : retour automatique (50)');
   assert(!shootSlow.setShootSpeed('inconnu', 50), 'rapidité de tir refusée pour un athlète inconnu');
-  const shootSnap = shootSlow.snapshot();
-  assert(shootSnap.shootSpeed && shootSnap.shootSpeed['1:0'] === 100 && shootSnap.r[0].length === 15, 'snapshot expose la rapidité de tir sans casser les 15 champs');
+  const shootSnap = shootSlow.snapshot(false);
+  assert(shootSlow.pendingEvents.length > 0, 'snapshot(false) conserve les événements en attente');
+  assert(shootSnap.ev.length === shootSlow.pendingEvents.length && shootSnap.shootSpeed && shootSnap.shootSpeed['1:0'] === 100 && shootSnap.r[0].length === 15, 'snapshot non destructif expose rapidité de tir et événements sans casser les 15 champs');
+  shootSlow.snapshot();
+  assert(shootSlow.pendingEvents.length === 0, 'snapshot() consomme les événements en attente');
 
   // Pénalité sprint : boucle réelle de 150 m par faute, sans temps ajouté
   const rngMiss = () => 0.99;
@@ -533,6 +547,7 @@ if (pendingRace) {
   const shootEv = penSim.enterRange(penRunner, penSim.stops[0]);
   assert(shootEv.misses === 5 && shootEv.penMode === 'loop' && penRunner.pendingPenalty === 5, 'sprint : fautes converties en boucles de pénalité en attente');
   assert(penRunner.rangeTotal < 60, 'sprint : aucun temps de pénalité fixe ajouté au temps de tir');
+  assert(penSim.pendingEvents.some((e) => e.type === 'rangeEnter' && e.stage === penSim.stops[0].shoot && e.lap === 0), 'sprint : événement d’entrée sur le pas de tir émis');
   penSim.step(25);
   const penaltyEv = penSim.pendingEvents.find((e) => e.type === 'penalty');
   assert(penaltyEv && penaltyEv.distance === 750 && penaltyEv.loops === 5, 'sprint : 5 fautes = 5 boucles de 150 m à skier');
@@ -542,6 +557,13 @@ if (pendingRace) {
   const beforeLeft = penRunner.penaltyLeft;
   penSim.step(10);
   assert(penRunner.penaltyLeft < beforeLeft && penRunner.speed > 0, 'sprint : la boucle de pénalité se skie réellement');
+  let penaltyExitEv = null;
+  for (let i = 0; i < 80 && !penaltyExitEv; i++) {
+    penSim.step(5);
+    const penEvents = penSim.snapshot().ev;
+    penaltyExitEv = penEvents.find((e) => e.type === 'rangeExit' && e.afterPenalty);
+  }
+  assert(penaltyExitEv && penaltyExitEv.misses === 5 && penaltyExitEv.stage === 'prone', 'sprint : événement de sortie du pas de tir émis après la boucle de pénalité');
 
   // Individuel : 60 s ajoutées par faute, pas de boucle de pénalité
   const indivCourse = generateCourse(createRng(9), 'individual', 'rouleur');
@@ -551,6 +573,13 @@ if (pendingRace) {
   const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
   assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
   assert(indivRunner.rangeTotal >= 300, 'individuel : 5 fautes ajoutent bien 300 s au temps de tir');
+  let timeExitEv = null;
+  for (let i = 0; i < 120 && !timeExitEv; i++) {
+    indivSim.step(5);
+    const indivEvents = indivSim.snapshot().ev;
+    timeExitEv = indivEvents.find((e) => e.type === 'rangeExit' && !e.afterPenalty);
+  }
+  assert(timeExitEv && timeExitEv.misses === 5 && timeExitEv.stage === 'prone', 'individuel : événement de sortie du pas de tir émis après le temps de pénalité');
 }
 
 // Moral : variations ralenties, participation aux étapes et classement cohérent

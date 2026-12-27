@@ -66,7 +66,14 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
   useEffect(() => {
     refresh(false);
     const s = getSocket(getToken());
-    s.emit('game:join', { gameId });
+    const joinRoom = () => s.emit('game:join', { gameId });
+    joinRoom();
+    // Après une reconnexion (mobile en arrière-plan, réseau qui change…), rejoindre la room
+    // de la partie : sinon les ticks de course live ne sont plus reçus et l'écran reste figé.
+    const onConnect = () => {
+      joinRoom();
+      scheduleRefresh();
+    };
     const onUpdate = (msg: any) => {
       if (msg?.reason === 'event-auto-advanced' && msg.advancement) {
         notify(autoAdvanceNotice(msg.advancement));
@@ -88,11 +95,13 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
       if (localStorage.getItem('ba_last_game') === gameId) localStorage.removeItem('ba_last_game');
       onLeave();
     };
+    s.on('connect', onConnect);
     s.on('game:update', onUpdate);
     s.on('race:started', onStarted);
     s.on('race:finished', onFinished);
     s.on('game:deleted', onDeleted);
     return () => {
+      s.off('connect', onConnect);
       s.off('game:update', onUpdate);
       s.off('race:started', onStarted);
       s.off('race:finished', onFinished);

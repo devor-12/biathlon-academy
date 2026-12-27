@@ -1196,6 +1196,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
   const liveInfo = RS.getLiveInfo(race.id, myTeamId);
   res.json({
     ...meta,
+    gameId: race.game_id,
     course: JSON.parse(race.course),
     rawResults: liveInfo ? null : race.results ? JSON.parse(race.results) : null,
     liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed } : null,

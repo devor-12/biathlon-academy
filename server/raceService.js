@@ -444,7 +444,9 @@ export function getLiveInfo(raceId, viewerTeamId = null) {
   if (!l) return null;
   return {
     raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: metaOf(l.sim, viewerTeamId),
-    snapshot: l.sim.snapshot(), live: true, speed: l.speed || 1,
+    // Lecture non destructive : les événements en attente seront diffusés au prochain tick
+    // (et ne sont pas volés par une simple synchronisation REST / reprise mobile).
+    snapshot: l.sim.snapshot(false), live: true, speed: l.speed || 1,
   };
 }
 
