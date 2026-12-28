@@ -1,3 +1,4 @@
+import { closeCourse } from '../shared/course.js';
 import 'dotenv/config';
 import express from 'express';
 import http from 'node:http';
@@ -1178,7 +1179,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
   res.json({
     ...meta,
     gameId: race.game_id,
-    course: JSON.parse(race.course),
+    course: closeCourse(JSON.parse(race.course)),
     rawResults: liveInfo ? null : race.results ? JSON.parse(race.results) : null,
     liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed } : null,
     myTeamId,

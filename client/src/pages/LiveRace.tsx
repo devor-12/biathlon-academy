@@ -1,3 +1,4 @@
+import { closeCourse, loopControlPoints, timingPoints } from '../../../shared/course.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { api, getToken } from '../api';
@@ -347,41 +348,44 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     rim.position.set(-110, 60, -90);
     scene.add(rim);
 
-    const segs: any[] = course.segments;
+    const displayCourse = closeCourse(course);
+    const segs: any[] = displayCourse.segments;
     const total: number = course.total;
-    const lapLen: number = course.lapLen || Math.round(total / Math.max(1, course.lapCount || 1));
+    const lapLen: number = displayCourse.lapLen;
     const lapCount: number = course.lapCount || Math.max(1, Math.round(total / lapLen));
     const lapSegs = segs.filter((s) => (s.lap ?? 0) === 0).slice().sort((a, b) => a.start - b.start);
 
     // -----------------------------------------------------------------
-    // Tracé d'un anneau fermé (stade) : toutes les boucles empruntent ce circuit.
-    // -----------------------------------------------------------------
-    const RX = 58;
-    const RZ = 94;
-    const loopPts = [
-      [0, RZ], [RX * 0.55, RZ * 0.92], [RX * 0.95, RZ * 0.55], [RX, 0],
-      [RX * 0.95, -RZ * 0.55], [RX * 0.55, -RZ * 0.92], [0, -RZ],
-      [-RX * 0.55, -RZ * 0.92], [-RX * 0.95, -RZ * 0.55], [-RX, 0],
-      [-RX * 0.95, RZ * 0.55], [-RX * 0.55, RZ * 0.92],
-    ].map(([x, z]) => new THREE.Vector3(x, 0, z));
+    // Circuit sinueux, déterministe par parcours et dimensionné en mètres de course.
+    // La piste représente 90 % de la distance logique, contre environ 15 % auparavant.
+    const loopPts = loopControlPoints(course).map(([x, z]: number[]) => new THREE.Vector3(x, 0, z));
     const loopCurve = new THREE.CatmullRomCurve3(loopPts, true, 'centripetal');
-    loopCurve.arcLengthDivisions = 600;
+    loopCurve.arcLengthDivisions = 2400;
+    const scale = lapLen * 0.9 / loopCurve.getLength();
+    for (const p of loopPts) p.multiplyScalar(scale);
+    loopCurve.updateArcLengths();
+    const RX = Math.max(...loopPts.map((p) => Math.abs(p.x)));
+    const RZ = Math.max(...loopPts.map((p) => Math.abs(p.z)));
+    const extent = Math.max(RX, RZ);
+    scene.fog = new THREE.Fog('#0b1e36', extent * 1.8, extent * 5);
+    camera.far = Math.max(3000, extent * 25);
+    camera.updateProjectionMatrix();
+    container.dataset.trackLength = String(loopCurve.getLength());
 
     const elevLocal = (dist: number) => {
-      const lap = Math.max(0, Math.min(lapCount - 1, Math.floor(Math.max(0, dist) / lapLen)));
-      let local = Math.max(0, dist) - lap * lapLen;
-      if (dist >= total) local = lapLen - 0.001;
+      let local = ((dist % lapLen) + lapLen) % lapLen;
+      // L'extrémité du ruban doit utiliser l'altitude d'arrivée, sans repli artificiel.
+      if (dist > 0 && Math.abs(local) < 1e-7) local = lapLen;
       let lo = 0;
       let hi = lapSegs.length - 1;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        const s = lapSegs[mid];
-        if (local < s.start + s.len) hi = mid;
+        if (local < lapSegs[mid].start + lapSegs[mid].len) hi = mid;
         else lo = mid + 1;
       }
-      const s = lapSegs[lo] || lapSegs[0];
-      const rel = Math.max(0, local - (s.start || 0));
-      return ((s.elev || 0) + (rel * (s.grad || 0)) / 100) * ELEV_SCALE;
+      const segment = lapSegs[lo];
+      const rel = Math.max(0, Math.min(segment.len, local - segment.start));
+      return (segment.elev + rel * segment.grad / 100) * ELEV_SCALE;
     };
     const elevAt = (dist: number) => elevLocal(dist);
 
@@ -416,7 +420,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
     const addLoopRibbon = (segments: any[], halfWidth: number, colorOverride?: string, flatY?: number) => {
       for (const s of segments) {
-        const steps = Math.max(2, Math.ceil((s.len || 1) / 24));
+        const steps = Math.max(2, Math.ceil((s.len || 1) / 12));
         const base = new THREE.Color(colorOverride || KIND_COLORS[s.kind] || '#e2e8f0');
         const dark = base.clone().multiplyScalar(0.5);
         const depth = 2.2;
@@ -665,6 +669,18 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       scene.add(bar);
     };
     addGate(0, '#22d3ee');
+    for (const point of timingPoints(displayCourse)) {
+      const u = point.local / lapLen;
+      addGate(u, '#a78bfa');
+      const p = pointAtU(u);
+      const label = makeLabel(`⏱ INTER ${point.point}/5 · ${Math.round(point.local)} m`, false, {
+        fontSize: 32, bg: 'rgba(46,16,101,0.94)', fg: '#ede9fe', border: '#a78bfa',
+      });
+      label.position.set(p.x, elevLocal(point.local) + 7, p.z);
+      label.scale.set(15, 3.75, 1);
+      scene.add(label);
+    }
+    container.dataset.timingPoints = '5';
 
     // --- Portiques et marquages très visibles d'entrée / de sortie du pas de tir ---
     const rangeGatePulses = { entry: 0, exit: 0 };
@@ -781,8 +797,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const capMat = new THREE.MeshStandardMaterial({ color: '#dbeafe', roughness: 0.9, flatShading: true });
     for (let i = 0; i < 20; i++) {
       const side = i % 2 === 0 ? 1 : -1;
-      const z = -180 + (i / 19) * 360 + (rnd() - 0.5) * 22;
-      const x = side * (150 + rnd() * 110);
+      const z = -RZ * 1.5 + (i / 19) * RZ * 3 + (rnd() - 0.5) * 22;
+      const x = side * (RX + 100 + rnd() * 160);
       const h = 56 + rnd() * 72;
       const r = 36 + rnd() * 36;
       const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), i % 3 === 0 ? mtnMatA : mtnMatB);
@@ -797,7 +813,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const leafGeo = new THREE.ConeGeometry(0.95, 3.4, 7);
     const leafMatA = new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.9, flatShading: true });
     const leafMatB = new THREE.MeshStandardMaterial({ color: '#14532d', roughness: 0.9, flatShading: true });
-    for (let i = 0; i < 95; i++) {
+    for (let i = 0; i < 260; i++) {
       const u = rnd();
       const side = rnd() < 0.5 ? -1 : 1;
       const p = pointAtU(u);
@@ -1099,7 +1115,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           }
         }
       }
-      const smooth = 1 - Math.exp(-dt * 16);
+      const smooth = 1 - Math.exp(-dt * 7);
       ring.visible = false;
       labelOrder.length = 0;
       // Répartit les tireurs présents sur un même pas de tir pour éviter les superpositions
@@ -1296,9 +1312,15 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           camInit = true;
         }
         const onPenalty = !!(follow.flags & 8) && !!penaltyCenter;
+        (scene.fog as THREE.Fog).near = extent * 1.8;
+        (scene.fog as THREE.Fog).far = extent * 5;
         if (view.cameraMode === 'overview') {
-          tmpDesired.set(0, 250, 250);
-          tmpLook.set(0, 0, -8);
+          const radius = Math.hypot(RX, RZ) + 35;
+          const distance = radius / Math.sin(camera.fov * Math.PI / 360) / Math.min(1, camera.aspect);
+          (scene.fog as THREE.Fog).near = distance * 0.75;
+          (scene.fog as THREE.Fog).far = distance * 1.8;
+          tmpDesired.set(0, distance * 0.82, distance * 0.65);
+          tmpLook.set(0, 0, 0);
         } else if (onPenalty && penaltyCenter) {
           // Sur la boucle de pénalité, cadrer toute la boucle (surtout sur mobile en portrait)
           // pour qu'elle reste bien visible pendant que l'athlète tourne.
@@ -1599,8 +1621,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       }
       const snap = {
         t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done,
-        splits: payload.splits || {}, shootSpeed: payload.shootSpeed || {},
-        shooting: payload.shooting || {}, gaps: payload.gaps || {},
+        splits: payload.splits || {}, checkpoints: payload.checkpoints || {}, shootSpeed: payload.shootSpeed || {},
+        shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
         speed: payload.speed || speedRef.current,
       };
       snapshotRef.current = snap;
@@ -1608,9 +1630,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       ingestShootData(snap);
       if (snap.ev.length) {
         const now = performance.now();
-        const items = snap.ev.map((e: any, i: number) => ({
-          id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
+        const items = snap.ev.filter((e: any) => e.type !== 'split').map((e: any, i: number) => ({
           ...e,
+          id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
           name: entrantsRef.current[e.k]?.name || e.fromName || '',
           bib: entrantsRef.current[e.k]?.bib,
           // Le tir est calculé à l'entrée du pas de tir. Attendre la fin
@@ -2018,11 +2040,15 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const draftSavingPct = draftActive ? Math.max(1, Math.round((focusRow?.draft || 0) * (0.08 + 0.24 * (focusAspiration / 100)) * 100)) : 0;
   const podium = board.slice(0, 3);
   const isIntervalStart = race.startMode === 'interval';
-  const focusSplits: any[] = (snapshot?.splits && focusRow ? snapshot.splits[focusRow.key] : null) || [];
+  const focusSplits: any[] = (snapshot?.checkpoints && focusRow ? snapshot.checkpoints[focusRow.key] : null) || [];
   const gapMap: Record<string, number | null> = snapshot?.gaps || {};
   const gapFor = (key: string) => {
     const g = gapMap[key];
     return typeof g === 'number' && g > 0 ? g : null;
+  };
+  const gapLabel = (key: string) => {
+    const point = snapshot?.gapPoints?.[key];
+    return point?.finish ? 'arrivée' : point ? `${isRelay ? `R${point.leg + 1} · ` : ''}T${point.lap} · I${point.point}/5` : '';
   };
   const focusGap = focusRow ? gapFor(focusRow.key) : null;
   const podiumLeaderTime = podium[0]?.finishTime || 0;
@@ -2173,20 +2199,20 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
   const splitsBlock = focusRow ? (
     <div className="live-splits">
-      <div className="live-splits-title">⏱ Temps intermédiaires</div>
+      <div className="live-splits-title">⏱ Temps intermédiaires · 5 par boucle</div>
       {focusSplits.length === 0 ? (
-        <span className="muted tiny">Les temps de passage aux pas de tir s’afficheront ici.</span>
+        <span className="muted tiny">Cinq points par boucle. Les écarts sont mesurés au passage, puis conservés jusqu’au point suivant.</span>
       ) : (
         <div className="live-splits-list">
           {focusSplits.map((sp: any, i: number) => (
             <div key={`${sp.lap}-${sp.stage}-${i}`} className="live-split-row">
-              <span>Tour {sp.lap}/{sp.laps} · {sp.stage === 'prone' ? 'Couché' : 'Debout'}</span>
+              <span>Tour {sp.lap}/{sp.laps} · Inter {sp.point}/5</span>
               <span className="live-split-result">
                 <strong className="mono">{fmtTime(sp.elapsed)}</strong>
                 {sp.rank ? <span className="split-rank">#{sp.rank}</span> : null}
               </span>
               <span className="muted tiny">
-                tour {fmtTime(sp.lapTime)}
+                {Math.round(sp.dist)} m
                 {sp.gap > 0 ? ` · ${fmtGap(sp.gap)}` : sp.rank === 1 ? ' · leader' : ''}
               </span>
             </div>
@@ -2312,7 +2338,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     <div className="live-hud-sub">
                       <span>
                         #{focusRow.rank || '–'}
-                        {focusGap ? ` · ${fmtGap(focusGap)}` : focusRow.rank === 1 ? ' · leader' : ''}
+                        {focusGap ? ` · ${gapLabel(focusRow.key)} : ${fmtGap(focusGap)}` : gapMap[focusRow.key] === 0 ? ` · ${gapLabel(focusRow.key)} : meilleur temps` : ''}
                         {' '}· {focusNotStarted && isIntervalStart
                           ? `Départ dans ${Math.max(0, Math.ceil((focusRow.meta.startAt || 0) - t))} s`
                           : `⏱ ${fmtTime(focusElapsed)}`}
@@ -2365,7 +2391,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     )}
                     {focusSplits.length > 0 && (
                       <div className="live-last-split">
-                        ⏱ Dernier passage : tour {focusSplits[focusSplits.length - 1].lap}/{focusSplits[focusSplits.length - 1].laps}{' '}
+                        ⏱ Dernier passage : inter {focusSplits[focusSplits.length - 1].point}/5 · tour {focusSplits[focusSplits.length - 1].lap}/{focusSplits[focusSplits.length - 1].laps}{' '}
                         en <strong>{fmtTime(focusSplits[focusSplits.length - 1].elapsed)}</strong>
                         {focusSplits[focusSplits.length - 1].rank ? ` (#${focusSplits[focusSplits.length - 1].rank})` : ''}
                         {focusSplits[focusSplits.length - 1].gap > 0 ? ` · ${fmtGap(focusSplits[focusSplits.length - 1].gap)}` : ''}
@@ -2448,7 +2474,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         <aside className={`live-panel ${showBoard ? '' : 'board-hidden'}`}>
           <div className="live-panel-head">
             <div className="live-panel-head-row">
-              <strong className="live-panel-title">🏁 Classement</strong>
+              <strong className="live-panel-title" title="Écarts mesurés aux cinq intermédiaires de chaque boucle">🏁 Classement · écarts aux pointages</strong>
               <button
                 className="icon-btn live-panel-toggle"
                 onClick={() => setShowBoard((v) => !v)}
@@ -2505,7 +2531,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                           ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4${r.legs?.find((l: any) => l.meta.leg === r.meta.leg + 1) ? ` · prochain : ${shortName(r.legs.find((l: any) => l.meta.leg === r.meta.leg + 1).meta.name)}` : ' · dernier relais'}`
                           : r.meta.teamName}
                         {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
-                        {rowGap ? ` · ${fmtGap(rowGap)}` : (r.rank === 1 && r.started ? ' · leader' : '')}
+                        {rowGap ? ` · ${gapLabel(r.key)} : ${fmtGap(rowGap)}` : (gapMap[r.key] === 0 ? ` · ${gapLabel(r.key)} : meilleur temps` : '')}
                       </small>
                     </span>
                     <span className="live-state">
@@ -2554,12 +2580,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     {e.type === 'start' && (
                       <span className="feed-text">🚩 <strong>{shortName(e.name)}</strong> s’élance</span>
                     )}
-                    {e.type === 'split' && (
+                    {e.type === 'checkpoint' && (
                       <span className="feed-text">
-                        ⏱ <strong>{shortName(e.name)}</strong> — tour {e.lap}/{e.laps} · {e.stage === 'prone' ? 'couché' : 'debout'} :{' '}
+                        ⏱ <strong>{shortName(e.name)}</strong> — tour {e.lap}/{e.laps} · inter {e.point}/5 :{' '}
                         <strong className="mono">{fmtTime(e.elapsed)}</strong>{' '}
                         {e.rank ? <span className="split-rank">#{e.rank}</span> : null}{' '}
-                        <span className="muted">(tour en {fmtTime(e.lapTime)}{e.gap > 0 ? ` · ${fmtGap(e.gap)}` : ''})</span>
+                        <span className="muted">({Math.round(e.dist)} m{e.gap > 0 ? ` · ${fmtGap(e.gap)}` : ''})</span>
                       </span>
                     )}
                     {e.type === 'shoot' && (

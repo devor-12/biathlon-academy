@@ -1,3 +1,4 @@
+import { closeCourse } from '../../shared/course.js';
 import { RACE_TYPES, COURSE_KINDS } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 
@@ -201,7 +202,7 @@ export function generateCourse(rng, type, kind) {
     snow: rng.pick(SNOW_TYPES),
     segments,
   };
-  return course;
+  return closeCourse(course);
 }
 
 export function windInfo(wind) {

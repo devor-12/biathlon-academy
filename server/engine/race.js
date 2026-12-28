@@ -1,3 +1,4 @@
+import { timingPoints } from '../../shared/course.js';
 import { RACE_TYPES } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 import { effectiveAttrs, isPreferredVenue } from './athletes.js';
@@ -84,6 +85,9 @@ export class RaceSim {
     this.stops = course.segments
       .filter((s) => s.kind === 'range')
       .map((s) => ({ start: s.start, end: s.start + s.len, shoot: s.shoot, lap: s.lap }));
+    this.timingStops = Array.from({ length: this.lapCount }, (_, lap) =>
+      timingPoints(course).map((p) => ({ ...p, lap, id: lap * 5 + p.point, dist: lap * this.lapLen + p.local })),
+    ).flat();
     this.runners = entrants.map((e, i) => this.makeRunner(e, i));
     this.teamRunners = new Map();
     for (const r of this.runners) {
@@ -193,6 +197,8 @@ export class RaceSim {
       shootStartT: null,
       shootSchedule: null,
       splits: [],
+      timingPassages: [],
+      nextTimingIndex: leg * this.lapsPerLeg * 5,
       started: leg === 0 && startAt <= 0,
       startAt: leg === 0 ? startAt : Infinity,
       legDone: false,
@@ -668,6 +674,7 @@ export class RaceSim {
           r.skied += v * dtMove;
           r.skiTime += dtMove;
           r.avgSpeed = r.skiTime > 0 ? r.skied / r.skiTime : v;
+          this.recordTimingPassages(r, r.dist, r.dist + v * dtMove, curT, dtMove);
           curT += dtMove;
           if (stopFirst) {
             r.dist = stop.start;
@@ -682,6 +689,7 @@ export class RaceSim {
         }
         const move = v * avail;
         r.energy = clamp(r.energy - drain * avail, 0, 100);
+        this.recordTimingPassages(r, r.dist, r.dist + move, curT, avail);
         r.dist += move;
         r.skied += move;
         r.skiTime += avail;
@@ -861,58 +869,70 @@ export class RaceSim {
     return rankByKey;
   }
 
-  // Écarts au leader en secondes (précision 0,1 s) pour l'affichage live.
-  computeGaps(rankByKey = this.computeRanks()) {
-    const gaps = {};
-    if (this.isRelay) {
-      let leaderTeam = null;
-      let leaderProjection = Infinity;
-      const projByTeam = new Map();
-      for (const [teamId, arr] of this.teamRunners.entries()) {
-        const last = arr[arr.length - 1];
-        let projected;
-        if (last.finished) projected = last.finishTime;
-        else {
-          projected = this.t;
-          for (const x of arr) {
-            if (x.finished || x.legDone) continue;
-            if (x.inRange) {
-              projected += Math.max(0, x.rangeLeft);
-              projected += Math.max(0, x.legEnd - x.dist) / Math.max(3.4, x.speed || 4.8);
-            } else if (x.inPenalty) {
-              if (x.penaltyLeft > 0) projected += x.penaltyLeft / Math.max(3.4, this.penaltySpeed(x));
-              projected += Math.max(0, x.legEnd - x.dist) / 4.8;
-            } else {
-              const from = x.started ? x.dist : x.legStart;
-              projected += Math.max(0, x.legEnd - from) / Math.max(3.2, x.speed || 4.8);
-            }
-          }
-        }
-        projByTeam.set(teamId, projected);
-        if (rankByKey.get(arr[0].key) === 1) {
-          leaderTeam = teamId;
-          leaderProjection = projected;
-        }
-      }
-      for (const [teamId, arr] of this.teamRunners.entries()) {
-        const gap = teamId === leaderTeam ? 0 : round1(Math.max(0, projByTeam.get(teamId) - leaderProjection));
-        for (const x of arr) gaps[x.key] = gap;
-      }
-      return gaps;
+  // Passages chronométrés par interpolation au franchissement, indépendants du tick.
+  recordTimingPassages(r, from, to, startT, duration) {
+    while (r.nextTimingIndex < this.timingStops.length) {
+      const point = this.timingStops[r.nextTimingIndex];
+      if (point.dist > to + 1e-8 || point.dist > r.legEnd) break;
+      r.nextTimingIndex++;
+      if (point.dist < from - 1e-8) continue;
+      const at = startT + duration * clamp((point.dist - from) / Math.max(1e-9, to - from), 0, 1);
+      const elapsed = round1(this.intervalStart ? at - r.startAt : at);
+      const passage = {
+        id: point.id, point: point.point, lap: point.lap % this.lapsPerLeg + 1,
+        laps: this.lapsPerLeg, leg: r.leg, dist: round1(point.dist), elapsed,
+      };
+      r.timingPassages.push(passage);
+      this.pendingEvents.push({ ...passage, k: r.key, type: 'checkpoint', t: round1(at) });
     }
-    const leader = this.runners.find((r) => rankByKey.get(r.key) === 1);
-    if (!leader) return gaps;
-    const leaderProj = this.projection(leader);
-    for (const r of this.runners) {
-      if (!r.started && !r.finished) {
-        gaps[r.key] = null;
-        continue;
+  }
+
+  rankTimingPassages() {
+    const groups = new Map();
+    for (const r of this.runners) for (const passage of r.timingPassages) {
+      if (!groups.has(passage.id)) groups.set(passage.id, []);
+      groups.get(passage.id).push({ r, passage });
+    }
+    for (const group of groups.values()) {
+      group.sort((a, b) => a.passage.elapsed - b.passage.elapsed || a.r.index - b.r.index);
+      group.forEach(({ passage }, i) => {
+        passage.rank = i + 1;
+        passage.gap = round1(passage.elapsed - group[0].passage.elapsed);
+      });
+    }
+    for (const event of this.pendingEvents) {
+      if (event.type !== 'checkpoint') continue;
+      const passage = this.runners.find((r) => r.key === event.k)?.timingPassages.find((p) => p.id === event.id);
+      if (passage) Object.assign(event, { rank: passage.rank, gap: passage.gap });
+    }
+  }
+
+  // Aucun écart projeté : comparer chaque passage au meilleur temps au même point.
+  // Entre deux cellules, la dernière mesure reste affichée.
+  computeGaps() {
+    this.rankTimingPassages();
+    const gaps = {};
+    this.gapPoints = {};
+    if (this.isRelay) {
+      const finished = [...this.teamRunners.values()].map((arr) => arr.at(-1)).filter((r) => r.finished);
+      const bestFinish = Math.min(...finished.map((r) => r.finishTime));
+      for (const arr of this.teamRunners.values()) {
+        const last = arr.at(-1);
+        const passage = arr.flatMap((r) => r.timingPassages).at(-1);
+        const gap = last.finished ? round1(last.finishTime - bestFinish) : passage?.gap ?? null;
+        for (const r of arr) {
+          gaps[r.key] = gap;
+          this.gapPoints[r.key] = last.finished ? { finish: true } : passage ? { point: passage.point, lap: passage.lap, leg: passage.leg } : null;
+        }
       }
-      if (r.key === leader.key) {
-        gaps[r.key] = 0;
-        continue;
+    } else {
+      const finished = this.runners.filter((r) => r.finished);
+      const bestFinish = Math.min(...finished.map((r) => this.displayTime(r)));
+      for (const r of this.runners) {
+        const passage = r.timingPassages.at(-1);
+        gaps[r.key] = r.finished ? round1(this.displayTime(r) - bestFinish) : passage?.gap ?? null;
+        this.gapPoints[r.key] = r.finished ? { finish: true } : passage ? { point: passage.point, lap: passage.lap, leg: passage.leg } : null;
       }
-      gaps[r.key] = round1(Math.max(0, this.projection(r) - leaderProj));
     }
     return gaps;
   }
@@ -986,13 +1006,16 @@ export class RaceSim {
           startT: round2(r.shootStartT ?? this.t),
         }]),
     );
-    snap.gaps = this.computeGaps(rankByKey);
+    snap.gaps = this.computeGaps();
+    snap.gapPoints = this.gapPoints;
+    snap.checkpoints = Object.fromEntries(this.runners.map((r) => [r.key, r.timingPassages]));
     if (consumeEvents) this.pendingEvents = [];
     return snap;
   }
 
   results() {
     this.rankSplits();
+    this.rankTimingPassages();
     if (this.isRelay) {
       const teams = [];
       for (const [teamId, arr] of this.teamRunners.entries()) {
@@ -1010,6 +1033,7 @@ export class RaceSim {
             misses: x.misses,
             time: round1(x.finishTime ?? x.legFinishTime ?? this.t),
             splits: x.splits || [],
+            checkpoints: x.timingPassages || [],
           })),
         });
       }
@@ -1044,6 +1068,7 @@ export class RaceSim {
           leg: 0,
           startAt: round1(r.startAt || 0),
           splits: r.splits || [],
+          checkpoints: r.timingPassages || [],
         };
       }),
     };
