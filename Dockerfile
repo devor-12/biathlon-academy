@@ -8,6 +8,7 @@ WORKDIR /app/client
 COPY client/package*.json ./
 RUN npm ci
 COPY client/ ./
+COPY shared/ /app/shared/
 RUN npm run build
 
 # ---------------------------------------------------------------------------
@@ -33,6 +34,7 @@ ENV NODE_ENV=production \
 COPY package*.json ./
 COPY --from=server-deps /app/node_modules ./node_modules
 COPY server ./server
+COPY shared ./shared
 COPY --from=client-build /app/client/dist ./server/public
 
 RUN mkdir -p /data && chown -R node:node /data /app
