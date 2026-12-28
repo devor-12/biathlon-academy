@@ -550,12 +550,30 @@ if (pendingRace) {
   const fastEv = shootFast.enterRange(shootFast.runners[0], shootFast.stops[0]);
   assert(slowEv.misses < fastEv.misses, `rapidité de tir : ralentir améliore la précision (${slowEv.misses} vs ${fastEv.misses} fautes)`);
   assert(shootSlow.runners[0].rangeTotal > shootFast.runners[0].rangeTotal + 10, 'rapidité de tir : tir rapide nettement plus court que tir lent');
+  // Plan de tir réaliste : installation, 4 intervalles entre balles, sortie.
+  const shotsAt = slowEv.shotsAt;
+  assert(Array.isArray(shotsAt) && shotsAt.length === 5 && shotsAt.every((x, i) => i === 0 || x > shotsAt[i - 1]), 'tir : 5 horaires de balles strictement croissants');
+  const shotIntervals = shotsAt.slice(1).map((x, i) => x - shotsAt[i]);
+  assert(shotIntervals.every((iv) => iv >= 1.6 && iv <= 7.4), `tir : intervalles entre balles réalistes (${shotIntervals.map((v) => v.toFixed(1)).join(', ')} s)`);
+  assert(slowEv.shootDur > shotsAt[4] && slowEv.shootDur >= 10 && slowEv.shootDur <= 55, 'tir : durée de passage cohérente entre installation, tirs et sortie');
+  assert(fastEv.shootDur < slowEv.shootDur && fastEv.shotsAt.length === 5, 'tir : passage plus rapide avec une rapidité élevée');
+  // Les attributs de vitesse de tir couché/debout accélèrent le passage.
+  const shootSkilled = new RaceSim({ race: { id: 'unit-shoot-attr', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
+  const shootSlowAttr = new RaceSim({ race: { id: 'unit-shoot-attr2', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
+  shootSkilled.rng = () => 0.2; shootSlowAttr.rng = () => 0.2;
+  shootSkilled.runners[0].attrs.proneSpeed = 95; shootSkilled.runners[0].attrs.standingSpeed = 95;
+  shootSlowAttr.runners[0].attrs.proneSpeed = 10; shootSlowAttr.runners[0].attrs.standingSpeed = 10;
+  const evSkilled = shootSkilled.enterRange(shootSkilled.runners[0], shootSkilled.stops[0]);
+  const evSlowAttr = shootSlowAttr.enterRange(shootSlowAttr.runners[0], shootSlowAttr.stops[0]);
+  assert(evSkilled.shootDur < evSlowAttr.shootDur - 4, `tir : vitesse de tir de l’athlète prise en compte (${evSkilled.shootDur} s vs ${evSlowAttr.shootDur} s)`);
   assert(shootSlow.setShootSpeed('1', 999) && shootSlow.runners[0].shootSpeed === 100, 'rapidité de tir bornée à 100');
   assert(shootFast.setShootSpeed('1', 'auto') && shootFast.runners[0].shootSpeed === null && shootFast.shootRapidity(shootFast.runners[0]) === 50, 'rapidité de tir : retour automatique (50)');
   assert(!shootSlow.setShootSpeed('inconnu', 50), 'rapidité de tir refusée pour un athlète inconnu');
   const shootSnap = shootSlow.snapshot(false);
   assert(shootSlow.pendingEvents.length > 0, 'snapshot(false) conserve les événements en attente');
   assert(shootSnap.ev.length === shootSlow.pendingEvents.length && shootSnap.shootSpeed && shootSnap.shootSpeed['1:0'] === 100 && shootSnap.r[0].length === 15, 'snapshot non destructif expose rapidité de tir et événements sans casser les 15 champs');
+  const shootingInfo = shootSnap.shooting && shootSnap.shooting['1:0'];
+  assert(shootingInfo && shootingInfo.shotsAt.length === 5 && shootingInfo.hits.length === 5 && shootingInfo.shootDur > 0 && Number.isFinite(shootingInfo.startT), 'snapshot exposé : plan de tir en cours (cibles et horaires) hors des 15 champs coureur');
   shootSlow.snapshot();
   assert(shootSlow.pendingEvents.length === 0, 'snapshot() consomme les événements en attente');
 
@@ -952,15 +970,20 @@ if (pendingRace) {
   const t0Live = RS.getLiveInfo(speedRace.id).snapshot.t;
   await sleep(260);
   const t1Live = RS.getLiveInfo(speedRace.id).snapshot.t;
-  assert(t1Live > t0Live && t1Live - t0Live >= 5 && t1Live - t0Live <= 10, `vitesse ×1 : un pas de 5 s par tick de 200 ms (${t0Live} → ${t1Live})`);
+  assert(t1Live > t0Live && t1Live - t0Live >= 0.5 && t1Live - t0Live <= 1.0, `vitesse ×1 : un pas de course subdivisé de 0,5 s par tick de 200 ms (${t0Live} → ${t1Live})`);
   const set4 = RS.applySpeed({ raceId: speedRace.id, userId: 'u1', multiplier: 4 });
   assert(set4.ok === true && set4.speed === 4, 'passage en ×4 accepté');
   assert(ioEvents.some((e) => e.ev === 'race:speed' && e.payload.raceId === speedRace.id && e.payload.speed === 4), 'événement race:speed diffusé lors du changement de vitesse');
   assert(RS.getLiveInfo(speedRace.id).speed === 4, 'liveInfo reflète la vitesse ×4');
   await sleep(260);
   const t2Live = RS.getLiveInfo(speedRace.id).snapshot.t;
-  assert(t2Live - t1Live >= 15 && (t2Live - t1Live) % 5 === 0, `vitesse ×4 : pas de simulation multipliés par 4 par tick (${t1Live} → ${t2Live})`);
+  const d24 = t2Live - t1Live;
+  assert(d24 >= 2 && d24 <= 4 && Math.abs(d24 * 2 - Math.round(d24 * 2)) < 1e-6, `vitesse ×4 : pas de 0,5 s multipliés par 4 par tick (${t1Live} → ${t2Live})`);
   assert(ioEvents.some((e) => e.ev === 'race:tick' && e.payload.raceId === speedRace.id && e.payload.speed === 4), 'les ticks live diffusent la vitesse ×4');
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 8 }).ok === true, 'passage en ×8 accepté');
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 16 }).ok === true, 'passage en ×16 accepté');
+  assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 32 }).ok === false, 'vitesse ×32 refusée');
+  assert(ioEvents.some((e) => e.ev === 'race:speed' && e.payload.raceId === speedRace.id && e.payload.speed === 16), 'événement race:speed diffusé en ×16');
   assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 2 }).speed === 2, 'retour en ×2 accepté');
   RS.discardLiveRaces(advGame.id);
   assert(RS.isRaceLive(speedRace.id) === false, 'courses live de test arrêtées proprement');
@@ -1004,8 +1027,8 @@ if (pendingRace) {
 // Vérifications complémentaires
 {
   assert(RACE_TYPES.mass.pack && RACE_TYPES.pursuit.pack && RACE_TYPES.relay.pack, 'poursuite, mass start et relais = courses de peloton');
-  assert(formatTime(3725) === '01:02:05', 'formatTime gère les longues durées au format hh:mm:ss');
-  assert(formatGap(0) === '—' && formatGap(0.4) === '+1 s' && formatGap(1.4) === '+1 s' && formatGap(12.6) === '+13 s' && formatGap(65) === '+1:05' && formatGap(3725) === '+1:02:05', 'formatGap : écarts à la seconde (minimum +1 s) puis mm:ss/hh:mm:ss');
+  assert(formatTime(3725) === '01:02:05.0' && formatTime(3725.4) === '01:02:05.4' && formatTime(65.07) === '00:01:05.1', 'formatTime gère les longues durées au 1/10 de seconde (hh:mm:ss.d)');
+  assert(formatGap(0) === '—' && formatGap(0.04) === '+0.1 s' && formatGap(0.4) === '+0.4 s' && formatGap(1.4) === '+1.4 s' && formatGap(12.6) === '+12.6 s' && formatGap(65) === '+1:05.0' && formatGap(3725) === '+1:02:05.0', 'formatGap : écarts au 1/10 de seconde (minimum +0,1 s) puis mm:ss.d/hh:mm:ss.d');
   assert(Object.keys(CATEGORIES).length === 3, '3 catégories d’étapes');
   assert(SALARY_MONTHS_EVENTS.join(',') === '9,19,29', 'salaires versés après les étapes 10, 20 et 30');
   assert(PURE_ATTRS.includes('recovery'), 'Récupération dans les caractéristiques pures');

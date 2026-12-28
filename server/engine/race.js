@@ -12,28 +12,30 @@ const DRAFT_FULL_GAP = 5;
 const PACK_FOLLOW_RANGE = 100;
 const PACK_TARGET_GAP = 5;
 
+// Chronos de course affichés au 1/10 de seconde : hh:mm:ss.d
 export function formatTime(sec) {
   if (sec == null || !isFinite(sec)) return '—';
-  const s = Math.max(0, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  const tenths = Math.max(0, Math.round(Number(sec) * 10));
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const s = Math.floor((tenths % 600) / 10);
+  const d = tenths % 10;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
 }
 
-// Écart lisible à la seconde près (ou en minutes/secondes au-delà d'une minute).
-// Un écart positif inférieur à la demi-seconde reste affiché +1 s plutôt que 0.
+// Écart lisible au 1/10 de seconde près (minimum +0,1 s), puis mm:ss.d / hh:mm:ss.d.
 export function formatGap(sec) {
   if (sec == null || !isFinite(sec)) return '—';
   const raw = Math.max(0, Number(sec));
   if (raw <= 0) return '—';
-  const s = Math.max(1, Math.round(raw));
-  if (s < 60) return `+${s} s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-  return `+${m}:${String(r).padStart(2, '0')}`;
+  const tenths = Math.max(1, Math.round(raw * 10));
+  if (tenths < 600) return `+${(tenths / 10).toFixed(1)} s`;
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const s = Math.floor((tenths % 600) / 10);
+  const d = tenths % 10;
+  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+  return `+${m}:${String(s).padStart(2, '0')}.${d}`;
 }
 
 const POINTS = [90, 75, 60, 50, 45, 40, 36, 32, 29, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
@@ -187,6 +189,9 @@ export class RaceSim {
       pendingPenalty: 0,
       rangeLeft: 0,
       rangeTotal: 0,
+      shootTime: 0,
+      shootStartT: null,
+      shootSchedule: null,
       splits: [],
       started: leg === 0 && startAt <= 0,
       startAt: leg === 0 ? startAt : Infinity,
@@ -381,10 +386,50 @@ export class RaceSim {
       shots.push(hit ? 1 : 0);
       if (!hit) misses++;
     }
-    let shootTime = (isProne ? 20 : 24) - (spd - 50) * 0.07 + r.fatigue * 0.035 + (this.rng() - 0.5) * 3 - rapidityDelta * 9;
-    shootTime = clamp(shootTime, 6, 60);
+
+    // Temps de tir réaliste : installation au poste, puis 4 intervalles entre
+    // les 5 balles, puis départ du pas de tir. Les attributs de vitesse de tir
+    // (couché/debout), la rapidité choisie, la fatigue et un léger bruit propre
+    // à chaque athlète déterminent chaque intervalle (≈ 3 à 5 s entre deux tirs).
+    const speedDelta = (50 - clamp(spd, 0, 100)) / 50; // -1 (rapide) .. +1 (lent)
+    const setup = clamp(
+      (isProne ? 5.8 : 6.8) + speedDelta * 1.6 - rapidityDelta * 2.2 + r.fatigue * 0.006 + (this.rng() - 0.5) * 0.7,
+      3.0, 11.0,
+    );
+    const baseInterval = clamp(
+      (isProne ? 3.4 : 3.9) + speedDelta * 1.15 - rapidityDelta * 1.15 + r.fatigue * 0.0025 + (this.rng() - 0.5) * 0.5,
+      1.8, 7.0,
+    );
+    const exitDelay = clamp(
+      (isProne ? 2.0 : 1.7) + speedDelta * 0.55 - rapidityDelta * 0.55 + (this.rng() - 0.5) * 0.4,
+      1.0, 3.6,
+    );
+    const shotsAt = [];
+    let clock = setup;
+    for (let s = 0; s < 5; s++) {
+      if (s > 0) {
+        const jitter = (this.rng() - 0.5) * 0.45;
+        clock += clamp(baseInterval + jitter, 1.6, 7.4);
+      }
+      shotsAt.push(round2(clock));
+    }
+    const shootTime = clamp(clock + exitDelay, 10, 55);
+    // Si le bornage global a raccourci/allongé le passage, on garde des tirs
+    // ordonnés dans la durée réelle de tir.
+    const scale = shootTime > 0 ? shootTime / Math.max(0.001, clock + exitDelay) : 1;
+    const finalShotsAt = shotsAt.map((x) => round2(Math.min(shootTime - 0.2, Math.max(0.1, x * scale))));
     const loopPenalty = this.penaltyMode === 'loop';
     const penValue = loopPenalty ? this.penaltyLoop : this.penaltySeconds;
+    r.shootTime = round1(shootTime);
+    r.shootStartT = round2(runT);
+    r.shootSchedule = {
+      stage: stop.shoot,
+      prone: isProne,
+      hits: shots.slice(),
+      misses,
+      shotsAt: finalShotsAt,
+      shootDur: r.shootTime,
+    };
     r.rangeTotal = round1(loopPenalty ? shootTime : shootTime + misses * this.penaltySeconds);
     r.rangeLeft = r.rangeTotal;
     r.misses += misses;
@@ -411,7 +456,8 @@ export class RaceSim {
     });
     return {
       k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses,
-      pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, t: round1(runT),
+      pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, shootDur: r.shootTime,
+      shotsAt: finalShotsAt, t: round1(runT),
       lap: rangeStageIndex, lapIndex: rangeStageIndex, leg: r.leg,
     };
   }
@@ -521,6 +567,8 @@ export class RaceSim {
           if (r.rangeLeft <= 1e-9) {
             r.inRange = false;
             r.stage = null;
+            r.shootSchedule = null;
+            r.shootStartT = null;
             const misses = r.pendingPenalty || 0;
             r.pendingPenalty = 0;
             if (misses > 0 && this.penaltyMode === 'loop') {
@@ -657,6 +705,8 @@ export class RaceSim {
         r.finished = true;
         r.finishTime = round1(this.t + extra);
         r.inRange = false;
+        r.shootSchedule = null;
+        r.shootStartT = null;
         r.speed = 0;
         if (this.isRelay && r.leg < this.legCount - 1) r.legDone = true;
       }
@@ -920,6 +970,22 @@ export class RaceSim {
     };
     snap.splits = Object.fromEntries(this.runners.map((r) => [r.key, r.splits]));
     snap.shootSpeed = Object.fromEntries(this.runners.map((r) => [r.key, r.shootSpeed]));
+    // Tirs en cours : plan des 5 cibles (touché/manqué) et horaires des balles,
+    // exprimés dans le temps de simulation depuis l'entrée au pas de tir.
+    snap.shooting = Object.fromEntries(
+      this.runners
+        .filter((r) => r.inRange && r.shootSchedule)
+        .map((r) => [r.key, {
+          stage: r.shootSchedule.stage,
+          prone: !!r.shootSchedule.prone,
+          hits: r.shootSchedule.hits.slice(),
+          misses: r.shootSchedule.misses,
+          shotsAt: r.shootSchedule.shotsAt.slice(),
+          shootDur: r.shootSchedule.shootDur,
+          dur: r.rangeTotal,
+          startT: round2(r.shootStartT ?? this.t),
+        }]),
+    );
     snap.gaps = this.computeGaps(rankByKey);
     if (consumeEvents) this.pendingEvents = [];
     return snap;

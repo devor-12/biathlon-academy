@@ -13,26 +13,30 @@ export function euroShort(n: number | undefined | null): string {
   return `${Math.round(n)} €`;
 }
 
+// Chronos affichés au 1/10 de seconde : hh:mm:ss.d
 export function fmtTime(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !isFinite(sec)) return '—';
-  const s = Math.max(0, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  const tenths = Math.max(0, Math.round(Number(sec) * 10));
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const s = Math.floor((tenths % 600) / 10);
+  const d = tenths % 10;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
 }
 
+// Écart au 1/10 de seconde (minimum +0,1 s), puis mm:ss.d / hh:mm:ss.d.
 export function fmtGap(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !isFinite(sec)) return '—';
   const raw = Math.max(0, Number(sec));
   if (raw <= 0) return '—';
-  const s = Math.max(1, Math.round(raw));
-  if (s < 60) return `+${s} s`;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-  return `+${m}:${String(r).padStart(2, '0')}`;
+  const tenths = Math.max(1, Math.round(raw * 10));
+  if (tenths < 600) return `+${(tenths / 10).toFixed(1)} s`;
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const s = Math.floor((tenths % 600) / 10);
+  const d = tenths % 10;
+  if (h > 0) return `+${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+  return `+${m}:${String(s).padStart(2, '0')}.${d}`;
 }
 
 export const RACE_ICONS: Record<string, string> = {

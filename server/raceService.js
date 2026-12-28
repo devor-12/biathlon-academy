@@ -16,7 +16,12 @@ import {
 } from './engine/athletes.js';
 
 const TICK_MS = 200;
-const SIM_DT = 5; // 25x temps réel
+const SIM_DT = 5; // simulation instantanée / avancement des autres ligues
+// Temps de course subdivisé au 1/10 : en direct, un pas de 5 s est découpé en
+// pas de 0,5 s. En ×1, 0,5 s de course s'écoule toutes les 200 ms (2,5× temps
+// réel), ce qui laisse largement le temps de voir les cibles au pas de tir.
+const LIVE_DT = SIM_DT / 10;
+export const LIVE_SPEEDS = [1, 2, 4, 8, 16];
 const FATIGUE_COST = { sprint: 6, pursuit: 7.5, individual: 11, mass: 8.5, relay: 5 };
 
 // Coût de fatigue d'une course. En relais, la fatigue est adaptée à la longueur
@@ -567,10 +572,10 @@ export function startRace({ raceId, mode }) {
   }
   entry.timer = setInterval(() => {
     try {
-      // Contrat de timing : tick fixe de 200 ms et pas de simulation de 5 s.
-      // x2/x4 enchaînent simplement 2/4 pas de 5 s par tick.
+      // Contrat de timing : tick fixe de 200 ms et pas de course subdivisé de
+      // 0,5 s (1/10 de 5 s). x2/x4/x8/x16 enchaînent 2/4/8/16 pas de 0,5 s.
       const steps = entry.speed || 1;
-      for (let i = 0; i < steps && !sim.done; i++) sim.step(SIM_DT);
+      for (let i = 0; i < steps && !sim.done; i++) sim.step(LIVE_DT);
       const snap = sim.snapshot();
       if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...snap, speed: entry.speed || 1 });
       if (sim.done) {
@@ -598,7 +603,7 @@ export function startRace({ raceId, mode }) {
   return { live: true, alreadyLive: false, meta, course, type: race.type, speed: entry.speed };
 }
 
-// Vitesse de diffusion d'une course en direct : x1 / x2 / x4 (contrôle serveur).
+// Vitesse de diffusion d'une course en direct : x1 / x2 / x4 / x8 / x16 (contrôle serveur).
 export function applySpeed({ raceId, userId, speed, multiplier }) {
   const entry = live.get(raceId);
   if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };
@@ -606,7 +611,7 @@ export function applySpeed({ raceId, userId, speed, multiplier }) {
   if (!member) return { ok: false, error: 'Vous n’êtes pas membre de cette partie.' };
   const raw = speed !== undefined ? speed : multiplier;
   const value = Number(raw);
-  if (![1, 2, 4].includes(value)) return { ok: false, error: 'Vitesse invalide (x1, x2 ou x4).' };
+  if (!LIVE_SPEEDS.includes(value)) return { ok: false, error: 'Vitesse invalide (x1, x2, x4, x8 ou x16).' };
   entry.speed = value;
   if (ioRef) ioRef.to(`game:${entry.gameId}`).emit('race:speed', { raceId, speed: value });
   return { ok: true, speed: value };
