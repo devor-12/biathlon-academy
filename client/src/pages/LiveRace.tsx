@@ -58,6 +58,7 @@ const LIVE_RATE = 2.5;
 const SHOOT_ANIM_MIN_MS = 1600;
 const SHOOT_ANIM_MAX_MS = 20000;
 const SHOOT_HOLD_MS = 900;
+const RANGE_APPROACH_MS = 650;
 
 function clampNumber(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -81,7 +82,7 @@ function normalizeShotPlan(rawHits: any, rawShotsAt: any, shootDur: number): { h
 function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: number) {
   const { hits, shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
   const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, speed || 1)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
-  const fireAt = shotsAt.map((off) => now + clampNumber(off / shootDur, 0, 1.05) * animMs);
+  const fireAt = shotsAt.map((off) => now + RANGE_APPROACH_MS + clampNumber(off / shootDur, 0, 1.05) * animMs);
   const lastFire = Math.max(...fireAt);
   const name = meta?.name || '';
   return {
@@ -99,7 +100,7 @@ function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: numb
     totalDur: Number(ev.dur) || shootDur,
     startT: Number(ev.t) || 0,
     startedAt: now,
-    completedAt: now + animMs,
+    completedAt: now + RANGE_APPROACH_MS + animMs,
     fireAt,
     expiresAt: lastFire + SHOOT_HOLD_MS,
     synthetic: false,
@@ -478,6 +479,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     let penaltyMat: THREE.MeshStandardMaterial | null = null;
     const penaltyLen = course.penalty?.mode === 'loop' ? (course.penalty.loop || 150) : 0;
     container.dataset.penaltyLoop = penaltyLen > 0 ? '1' : '0';
+    const addRangePath = (curve: THREE.CatmullRomCurve3) => {
+      const positions: number[] = [];
+      for (let i = 0; i < 48; i++) {
+        const edges = [i / 48, (i + 1) / 48].map((u) => {
+          const p = curve.getPointAt(u);
+          const n = normalOf(curve.getTangentAt(u));
+          return [-1, 1].map((side) => [p.x + n.x * side * 2.8, p.y, p.z + n.z * side * 2.8]);
+        });
+        for (const p of [edges[0][0], edges[0][1], edges[1][1], edges[0][0], edges[1][1], edges[1][0]]) positions.push(...p);
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.computeVertexNormals();
+      scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#fce7d6', roughness: 0.9, side: THREE.DoubleSide })));
+    };
     const rangeStations: any[] = [];
     const rangeStationMats: { index: number; padMat: THREE.MeshStandardMaterial; flagMat: THREE.MeshStandardMaterial; targetMats: THREE.MeshStandardMaterial[]; baseColor: THREE.Color }[] = [];
     if (rangePrimary) {
@@ -556,29 +572,40 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         label.scale.set(6.8, 1.7, 1);
         label.position.set(cx, baseY + 3.85 + row * 0.45, cz);
         scene.add(label);
+        const entry = pointAtU(rangeU0).clone();
+        entry.y = elevLocal(rangePrimary.start) + 0.08;
+        const exit = pointAtU(rangeU1).clone();
+        exit.y = elevLocal(rangePrimary.start + rangePrimary.len) + 0.08;
+        const mat = new THREE.Vector3(cx - nm.x * 0.2, baseY + 0.08, cz - nm.z * 0.2);
+        const approach = new THREE.CatmullRomCurve3([
+          entry, entry.clone().addScaledVector(tangentAtU(rangeU0), 8), mat.clone().addScaledVector(tm, -5), mat,
+        ], false, 'centripetal');
+        const departure = new THREE.CatmullRomCurve3([
+          mat, mat.clone().addScaledVector(tm, 5), exit.clone().addScaledVector(tangentAtU(rangeU1), -8), exit,
+        ], false, 'centripetal');
+        addRangePath(approach);
+        addRangePath(departure);
         rangeStations.push({
           index: idx, pad, padMat, flagMat, targetMats, targetMeshes, baseColor,
-          prone, cx, cz, baseY, tm: tm.clone(), nm: nm.clone(), label, flag,
+          prone, cx, cz, baseY, tm: tm.clone(), nm: nm.clone(), label, flag, approach, departure,
         });
         rangeStationMats.push({ index: idx, padMat, flagMat, targetMats, baseColor });
       });
 
       // --- Boucle de pénalité (150 m) accolée au pas de tir, sauf en individuel ---
       if (penaltyLen > 0) {
-        const pStart = pointAtU(rangeU0);
-        const nStart = normalOf(tangentAtU(rangeU0));
-        const inward = new THREE.Vector3(-pStart.x, 0, -pStart.z).normalize();
-        const centre = new THREE.Vector3(
-          pStart.x + inward.x * 33 + nStart.x * 13,
-          0,
-          pStart.z + inward.z * 33 + nStart.z * 13,
-        );
+        // La boucle part et revient exactement au portique de sortie, dans son axe.
+        const pExit = pointAtU(rangeU1);
+        const tExit = tangentAtU(rangeU1);
+        const nExit = normalOf(tExit);
+        if (nExit.dot(new THREE.Vector3(-pExit.x, 0, -pExit.z)) < 0) nExit.multiplyScalar(-1);
+        const centre = pExit.clone().addScaledVector(nExit, 22);
         penaltyCenter = centre.clone();
-        penaltyY = elevLocal(rangePrimary.start) + 0.32;
+        penaltyY = elevLocal(rangePrimary.start + rangePrimary.len) + 0.08;
         const pPts = [];
-        for (let i = 0; i < 16; i++) {
-          const a = (i / 16) * Math.PI * 2;
-          pPts.push(new THREE.Vector3(centre.x + Math.cos(a) * 11, 0, centre.z + Math.sin(a) * 17));
+        for (let i = 0; i < 24; i++) {
+          const a = i / 24 * Math.PI * 2;
+          pPts.push(pExit.clone().addScaledVector(tExit, Math.sin(a) * 22).addScaledVector(nExit, (1 - Math.cos(a)) * 22));
         }
         penaltyCurve = new THREE.CatmullRomCurve3(pPts, true, 'centripetal');
         penaltyCurve.arcLengthDivisions = 240;
@@ -615,10 +642,10 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           return { mesh, mat };
         };
         // Liseré sombre + ruban orange vif + ligne centrale claire pour une boucle bien lisible
-        buildPenaltyRibbon(3.35, 0.16, '#431407', 1, 0.05);
-        const mainRibbon = buildPenaltyRibbon(2.75, 0.25, '#fb923c', 1, 0.7);
+        buildPenaltyRibbon(3.35, -0.02, '#431407', 1, 0.05);
+        const mainRibbon = buildPenaltyRibbon(2.75, 0, '#fb923c', 1, 0.7);
         penaltyMat = mainRibbon.mat;
-        buildPenaltyRibbon(0.28, 0.3, '#fff7ed', 0.9, 0.25);
+        buildPenaltyRibbon(0.28, 0.02, '#fff7ed', 0.9, 0.25);
         // Balises lumineuses autour de la boucle
         const postGeo = new THREE.CylinderGeometry(0.12, 0.14, 3.2, 6);
         const flagGeo = new THREE.PlaneGeometry(1.5, 0.85);
@@ -895,7 +922,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         pose: 'ski', yaw: 0, inRangePrev: false, shootStageIndex: 0, visualRangeUntil: 0,
         rangeStartAt: 0, shotIndex: -1, shotsPlan: null as number[] | null, shotsLap: null as number | null,
         shotTimes: null as number[] | null, visualDone: false,
-        recoil: 0, flashUntil: 0,
+        recoil: 0, flashUntil: 0, routeStage: -1, stationLane: 0,
+        approachFrom: 0, approachStart: 0, approachUntil: 0, departureStart: 0, departureUntil: 0, visualPenalty: null,
       });
     }
 
@@ -971,6 +999,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.started = !!row[11];
           st.rangeTotal = row[12] || 0;
           if (st.flags & 8) anyPenalty = true;
+          if (st.flags & 9) st.shootStageIndex = Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)));
           if (st.rank !== st.labelRank) {
             const txt = st.rank && st.rank < 99 ? `#${st.rank} · ${shortName(st.name)}` : shortName(st.name);
             st.label.setLabel(txt, st.isMine);
@@ -1006,14 +1035,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.rangeStartAt = now;
               evRunner.inRangePrev = false;
               evRunner.visualDone = false;
+              evRunner.departureUntil = 0;
               const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
               const spd = Number(snap.speed) || 1;
               const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, spd)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
               // Horaires réels des 5 balles : à ×8/×16 le passage simulé peut tenir
               // dans un seul tick, l'animation garde donc une durée minimale lisible.
-              evRunner.shotTimes = shotsAt.map((off) => now + clampNumber(off / shootDur, 0, 1.05) * animMs);
+              const approachMs = RANGE_APPROACH_MS;
+              evRunner.approachFrom = evRunner.displayDist;
+              evRunner.approachStart = now;
+              evRunner.approachUntil = now + approachMs;
+              evRunner.shotTimes = shotsAt.map((off) => now + approachMs + clampNumber(off / shootDur, 0, 1.05) * animMs);
               evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
+            } else if (ev.type === 'penalty' && evRunner) {
+              evRunner.visualPenalty = { total: ev.distance, done: 0, start: null };
             } else if (ev.type === 'rangeEnter') {
               rangeGatePulses.entry = now;
               if (evRunner) evRunner.rangeStartAt = now;
@@ -1123,9 +1159,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const shootersByStage = new Map<number, string[]>();
       for (const [key, st] of runners) {
         if (!st.started || !rangeStations.length) continue;
-        const inShoot = (st.flags & 1) || now < st.visualRangeUntil;
+        const localDist = ((st.target || 0) % lapLen + lapLen) % lapLen;
+        const inZone = rangePrimary && localDist >= rangePrimary.start && localDist <= rangePrimary.start + rangePrimary.len;
+        const inShoot = (st.flags & 1) || now < st.visualRangeUntil || inZone;
         if (!inShoot) continue;
-        const stage = (st.flags & 1)
+        const stage = ((st.flags & 1) || inZone)
           ? Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)))
           : st.shootStageIndex;
         let list = shootersByStage.get(stage);
@@ -1138,14 +1176,26 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         const span = Math.min(3.8, Math.max(0, (n - 1) * 0.78));
         keys.forEach((key, i) => {
           const lane = n === 1 ? 0 : (i / (n - 1) - 0.5) * span;
-          shooterLanes.set(key, { stage, lane });
+          const st = runners.get(key);
+          if (st.routeStage !== stage) {
+            st.routeStage = stage;
+            st.stationLane = lane;
+          }
+          shooterLanes.set(key, { stage, lane: st.stationLane });
         });
       }
       container.dataset.shooters = String(shooterLanes.size);
       for (const [key, st] of runners) {
         if (st.target === undefined) continue;
-        const diff = st.target - st.displayDist;
-        if (Math.abs(diff) > 900) st.displayDist = st.target;
+        const holdingShot = (st.flags & 1) || now < st.visualRangeUntil;
+        const matDist = st.shootStageIndex * lapLen + (rangePrimary?.start || 0) + (rangePrimary?.len || 0) / 2;
+        const visualTarget = holdingShot ? matDist : st.target;
+        const diff = visualTarget - st.displayDist;
+        if (st.approachUntil > now) {
+          const progress = clampNumber((now - st.approachStart) / Math.max(1, st.approachUntil - st.approachStart), 0, 1);
+          st.displayDist = st.approachFrom + (matDist - st.approachFrom) * progress;
+        } else if (holdingShot) st.displayDist = matDist;
+        else if (Math.abs(diff) > 900) st.displayDist = visualTarget;
         else st.displayDist += diff * smooth;
         const visible = st.started && !(st.flags & 4);
         st.group.visible = visible;
@@ -1158,7 +1208,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         let z = 0;
         // Pendant l'animation d'un passage éclair (×8/×16), on garde le tireur à
         // son poste jusqu'à ce que ses 5 cibles aient été montrées.
-        const laneInfo = ((st.flags & 1) || now < st.visualRangeUntil) ? shooterLanes.get(key) : null;
+        const laneInfo = holdingShot && now >= st.approachUntil ? shooterLanes.get(key) : null;
+        if (!laneInfo && st.inRangePrev) {
+          st.departureStart = now;
+          st.departureUntil = now + clampNumber((rangePrimary?.len || 100) / 2 / Math.max(1, st.speed || 5) / (LIVE_RATE * (Number(snap?.speed) || 1)) * 1000, 350, 6000);
+        }
+        const departing = now < st.departureUntil && rangeStations[st.shootStageIndex];
         if (laneInfo && rangeStations[laneInfo.stage]) {
           // Animation de tir : l'athlète est positionné à son poste, couché ou debout, et vise vers les cibles.
           const station = rangeStations[laneInfo.stage];
@@ -1204,17 +1259,46 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.pose = station.prone ? 'prone' : 'standing';
           st.yaw = Math.atan2(station.nm.x, station.nm.z);
           st.inRangePrev = true;
-        } else if (st.flags & 8 && penaltyCurve) {
+        } else if (departing) {
+          const station = rangeStations[st.shootStageIndex];
+          const progress = clampNumber((now - st.departureStart) / Math.max(1, st.departureUntil - st.departureStart), 0, 1);
+          const p = station.departure.getPointAt(progress);
+          const t = station.departure.getTangentAt(progress);
+          const n = normalOf(t).lerp(station.tm, 1 - progress).normalize();
+          const lane = st.stationLane * (1 - progress) + st.lane * progress;
+          x = p.x + n.x * lane;
+          z = p.z + n.z * lane;
+          y = p.y;
+          st.tX = t.x; st.tZ = t.z; st.nX = n.x; st.nZ = n.z;
+          st.pose = 'ski';
+          st.inRangePrev = false;
+          st.displayDist = matDist + (rangePrimary?.len || 0) / 2 * progress;
+        } else if (((st.flags & 8) || st.visualPenalty) && penaltyCurve) {
           // Boucle de pénalité : progression réelle autour de l'anneau orange.
           const loopLen = Math.max(1, penaltyLen || 150);
-          const donePen = Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0));
-          const u = (donePen % loopLen) / loopLen;
+          if (!st.visualPenalty) st.visualPenalty = {
+            total: st.rangeTotal || loopLen,
+            done: Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0)), start: null,
+          };
+          const visual = st.visualPenalty;
+          if (visual.start == null) {
+            visual.start = now;
+            const remaining = Math.max(0, visual.total - visual.done);
+            visual.duration = Math.max(remaining / 4.8 / (LIVE_RATE * (Number(snap?.speed) || 1)) * 1000, remaining / loopLen * 1000);
+          }
+          const progress = clampNumber((now - visual.start) / Math.max(1, visual.duration), 0, 1);
+          const donePen = visual.done + (visual.total - visual.done) * progress;
+          const u = progress >= 1 ? 0 : (donePen % loopLen) / loopLen;
           const p = penaltyCurve.getPointAt(u);
           const t = penaltyCurve.getTangentAt(u);
           const n = new THREE.Vector3(t.z, 0, -t.x).normalize();
-          x = p.x + n.x * st.lane * 0.24;
-          z = p.z + n.z * st.lane * 0.24;
-          y = penaltyY + 0.22;
+          const blend = Math.sin(Math.PI * u) ** 2;
+          const lane = st.lane * (1 - 0.76 * blend);
+          x = p.x + n.x * lane;
+          z = p.z + n.z * lane;
+          y = penaltyY;
+          st.displayDist = (st.shootStageIndex * lapLen) + (rangePrimary?.start || 0) + (rangePrimary?.len || 0);
+          if (progress >= 1 && !(st.flags & 8)) st.visualPenalty = null;
           st.tX = t.x;
           st.tZ = t.z;
           st.nX = n.x;
@@ -1229,7 +1313,27 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const n = normalOf(t);
           x = p.x + n.x * st.lane;
           z = p.z + n.z * st.lane;
-          y = elevAt(d);
+          y = elevAt(d) + 0.08;
+          const local = ((d % lapLen) + lapLen) % lapLen;
+          const stage = Math.min(rangeStations.length - 1, Math.max(0, Math.floor(d / lapLen)));
+          const station = rangeStations[stage];
+          if (rangePrimary && station && local >= rangePrimary.start && local <= rangePrimary.start + rangePrimary.len) {
+            const progress = (local - rangePrimary.start) / rangePrimary.len;
+            const arriving = progress <= 0.5;
+            const path = arriving ? station.approach : station.departure;
+            const pathU = arriving ? progress * 2 : (progress - 0.5) * 2;
+            const q = path.getPointAt(pathU);
+            t.copy(path.getTangentAt(pathU));
+            // La même place sur le tapis est utilisée à l'approche, pendant le tir et au départ.
+            const blend = arriving ? pathU : 1 - pathU;
+            const lane = st.lane * (1 - blend) + st.stationLane * blend;
+            const pathNormal = normalOf(t);
+            const laneDirection = pathNormal.clone().lerp(station.tm, blend).normalize();
+            x = q.x + laneDirection.x * lane;
+            z = q.z + laneDirection.z * lane;
+            y = q.y;
+            n.copy(laneDirection);
+          }
           st.tX = t.x;
           st.tZ = t.z;
           st.nX = n.x;

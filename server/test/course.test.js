@@ -91,4 +91,40 @@ for (const type of Object.keys(RACE_TYPES)) {
     for (const runners of race.teamRunners.values()) assert(runners.every((r) => gaps[r.key] === gaps[runners[0].key]));
   }
 }
-console.log('✓ Raccord altimétrique, anciens profils, cinq pointages, écarts mesurés et tous les formats');
+// Le tir se déroule au milieu de la zone ; aucune pénalité ne commence avant sa sortie.
+for (const miss of [false, true]) {
+  const c = generateCourse(createRng(5), 'sprint', 'rouleur');
+  const race = new RaceSim({ race: { type: 'sprint' }, course: c, entrants: [entrant('range')], rng: createRng(6) });
+  race.rng = () => miss ? 0.99 : 0;
+  const runner = race.runners[0];
+  const stop = race.stops[0];
+  runner.dist = stop.entry - 1;
+  const events = [];
+  let approached = false, shooting = false, departed = false, exited = false;
+  for (let guard = 0; guard < 3000 && !exited; guard++) {
+    race.step(0.1);
+    const snap = race.snapshot();
+    events.push(...snap.ev);
+    if (runner.dist > stop.entry && runner.dist < stop.start && !runner.inRange) approached = true;
+    if (runner.inRange) {
+      shooting = true;
+      assert(Math.abs(runner.dist - stop.start) < 1e-8, 'tir sur le tapis');
+      assert(!runner.inPenalty);
+    }
+    if (shooting && !runner.inRange && runner.dist > stop.start && runner.dist < stop.end) {
+      departed = true;
+      assert(!runner.inPenalty, 'trajet depuis le tapis avant la boucle de pénalité');
+    }
+    if (runner.inPenalty) assert(Math.abs(runner.dist - stop.end) < 1e-8, 'boucle raccordée à la sortie');
+    exited = snap.ev.some((e) => e.type === 'rangeExit' && !e.afterPenalty);
+  }
+  assert(approached && shooting && departed && exited);
+  assert.equal(events.filter((e) => e.type === 'rangeEnter').length, 1);
+  const entry = events.find((e) => e.type === 'rangeEnter');
+  const shot = events.find((e) => e.type === 'shoot');
+  const exit = events.find((e) => e.type === 'rangeExit');
+  assert(entry.t < shot.t && exit.t > shot.t + shot.shootDur);
+  assert.equal(runner.inPenalty, miss);
+  if (miss) assert(events.find((e) => e.type === 'penalty').t >= exit.t);
+}
+console.log('✓ Profils, pointages et séquence entrée → tapis → tir → sortie → pénalité');

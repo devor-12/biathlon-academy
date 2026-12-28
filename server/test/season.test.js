@@ -582,11 +582,13 @@ if (pendingRace) {
   const penSim = new RaceSim({ race: { id: 'unit-pen', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(3) });
   penSim.rng = rngMiss;
   const penRunner = penSim.runners[0];
+  penRunner.dist = penSim.stops[0].start;
+  penRunner.nextStopIdx = 1;
   const shootEv = penSim.enterRange(penRunner, penSim.stops[0]);
   assert(shootEv.misses === 5 && shootEv.penMode === 'loop' && penRunner.pendingPenalty === 5, 'sprint : fautes converties en boucles de pénalité en attente');
   assert(penRunner.rangeTotal < 60, 'sprint : aucun temps de pénalité fixe ajouté au temps de tir');
   assert(penSim.pendingEvents.some((e) => e.type === 'rangeEnter' && e.stage === penSim.stops[0].shoot && e.lap === 0), 'sprint : événement d’entrée sur le pas de tir émis');
-  penSim.step(25);
+  for (let i = 0; i < 100 && !penRunner.inPenalty; i++) penSim.step(1);
   const penaltyEv = penSim.pendingEvents.find((e) => e.type === 'penalty');
   assert(penaltyEv && penaltyEv.distance === 750 && penaltyEv.loops === 5, 'sprint : 5 fautes = 5 boucles de 150 m à skier');
   assert(penRunner.inPenalty && penRunner.penaltyTotal === 750 && penRunner.rangeLeft > 0, 'sprint : skieur en boucle de pénalité');
@@ -608,6 +610,8 @@ if (pendingRace) {
   const indivSim = new RaceSim({ race: { id: 'unit-indiv', type: 'individual', weight: 1 }, course: indivCourse, entrants: [mkE('1', 0)], rng: createRng(5) });
   indivSim.rng = rngMiss;
   const indivRunner = indivSim.runners[0];
+  indivRunner.dist = indivSim.stops[0].start;
+  indivRunner.nextStopIdx = 1;
   const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
   assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
   assert(indivRunner.rangeTotal >= 300, 'individuel : 5 fautes ajoutent bien 300 s au temps de tir');
