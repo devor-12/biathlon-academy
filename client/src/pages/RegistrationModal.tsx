@@ -105,18 +105,19 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
               const isSel = selected.includes(a.id);
               const full = !isSel && selected.length >= maxAthletes;
               const prefVenue = (a.hidden?.preferredCourse || a.hidden?.preferredVenue) === venue;
+              const blocked = !!a.transferListed;
               return (
                 <button
                   key={a.id}
                   type="button"
-                  className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${full || locked ? 'full' : ''}`}
+                  className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${full || locked || blocked ? 'full' : ''}`}
                   onClick={() => {
                     // Même inscription complète ou close, la fiche complète reste consultable.
                     setDetailId(a.id);
-                    if (!locked && !full) toggle(a.id);
+                    if (!locked && !full && !blocked) toggle(a.id);
                   }}
-                  aria-disabled={locked || full}
-                  title={locked ? 'Inscriptions closes · consultation de la fiche' : full ? 'Effectif complet · consultation de la fiche' : 'Cliquer pour inscrire ou retirer et afficher la fiche'}
+                  aria-disabled={locked || full || blocked}
+                  title={blocked ? 'Sur la liste des transferts : indisponible pour courir' : locked ? 'Inscriptions closes · consultation de la fiche' : full ? 'Effectif complet · consultation de la fiche' : 'Cliquer pour inscrire ou retirer et afficher la fiche'}
                 >
                   <span className="lineup-top">
                     <span className="lineup-check">{isSel ? '✓' : ''}</span>
@@ -126,6 +127,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
                       <strong>
                         {a.name}
                         {prefVenue && <span className="pref-badge" title="Site préféré : bonus de confiance et de moral sur cette étape"> ⭐ site préféré</span>}
+                        {a.transferListed && <span className="tag tag-amber tiny">📋 Liste transferts</span>}
                       </strong>
                       <span className="muted small">
                         {a.age} ans · {a.statusInfo?.name || '—'} · {traitSummary(a.traitLabels)}

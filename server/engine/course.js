@@ -29,6 +29,10 @@ const TERRAIN_PATTERNS = {
   ],
 };
 
+// Zones neutres imposées en début et fin de boucle : pas de montée/descente.
+const START_FLAT_MIN = 150;
+const FINISH_FLAT_MIN = 150;
+
 // Plafonds de pente (en %) par profil, respectés y compris après fermeture
 // altimétrique de la boucle.
 const SLOPE_LIMITS = {
@@ -64,15 +68,22 @@ export function generateCourse(rng, type, kind) {
   // puis une portion de piste d'au moins 1 km après le pas de tir (approche de l'arrivée).
   const rangeLen = Math.min(RANGE_MAX, Math.max(RANGE_MIN, Math.round(lapLen * 0.035)));
   const terrainLen = lapLen - rangeLen;
-  const finishLen = Math.min(FINISH_APPROACH_MIN, terrainLen);
+  const finishLen = Math.min(Math.max(FINISH_APPROACH_MIN, FINISH_FLAT_MIN), terrainLen - START_FLAT_MIN);
   const preRangeLen = terrainLen - finishLen;
   const template = [];
   let used = 0;
   let local = 0;
+  // Les 150 premiers mètres de chaque boucle sont strictement plats (0 %).
+  const startFlat = Math.min(START_FLAT_MIN, Math.max(0, preRangeLen - 200));
+  if (startFlat > 0) {
+    template.push({ len: startFlat, grad: 0, kind: 'flat', shoot: null, localStart: local, lo: 0, hi: 0, adjustable: false });
+    local += startFlat;
+  }
+  const middleLen = preRangeLen - startFlat;
   for (let i = 0; i < pattern.length; i++) {
     const [segKind, frac, gMin, gMax] = pattern[i];
-    let len = i === pattern.length - 1 ? preRangeLen - used : Math.round(preRangeLen * frac);
-    len = Math.max(0, Math.min(preRangeLen - used, len));
+    let len = i === pattern.length - 1 ? middleLen - used : Math.round(middleLen * frac);
+    len = Math.max(0, Math.min(middleLen - used, len));
     const variation = 1 + (rng() - 0.5) * 0.12;
     let grad = rng.range(gMin, gMax) * (Math.abs(gMin + gMax) < 0.1 ? 1 : variation);
     grad = round1(grad);
@@ -83,7 +94,7 @@ export function generateCourse(rng, type, kind) {
     const isClimb = segKind === 'climb';
     const isDescent = segKind === 'descent';
     const lo = isClimb ? Math.max(0.4, gMin * 0.35) : isDescent ? Math.max(slopeLimits.descent, gMin * 1.3) : 0;
-    const hi = isClimb ? Math.min(slopeLimits.climb, gMax * 1.2) : isDescent ? -0.5 : Math.max(0.8, gMax * 1.3);
+    const hi = isClimb ? Math.min(slopeLimits.climb, gMax * 1.2) : isDescent ? -0.5 : Math.min(1.5, Math.max(0.8, gMax * 1.3));
     template.push({ len, grad, kind: segKind, shoot: null, localStart: local, lo, hi, adjustable: true });
     local += len;
   }
@@ -98,47 +109,56 @@ export function generateCourse(rng, type, kind) {
     adjustable: false,
   });
   local += rangeLen;
-  const finishGrad = round1(rng.range(0, 1.2));
+  // Approche de l'arrivée : portion plate (grad 0) d'au moins 1 km après le pas de tir,
+  // donc en particulier strictement plate sur les 150 derniers mètres.
   template.push({
     len: finishLen,
-    grad: finishGrad,
+    grad: 0,
     kind: 'flat',
     shoot: null,
     localStart: local,
     lo: 0,
-    hi: 1.5,
-    adjustable: true,
+    hi: 0,
+    adjustable: false,
   });
 
   // Boucle fermée : le dénivelé cumulé sur un tour doit être nul pour que
-  // l'arrivée (et le début du tour suivant) soit exactement à l'altitude du départ.
-  const elevationDelta = template.reduce((acc, sg) => acc + (sg.len * sg.grad) / 100, 0);
-  const need = -elevationDelta * 100; // en longueur × pente
-  if (need > 0) {
-    const cap = template.reduce((acc, sg) => acc + (sg.adjustable ? sg.len * Math.max(0, sg.hi - sg.grad) : 0), 0);
-    if (cap > 0) {
-      const t = Math.min(1, need / cap);
-      for (const sg of template) if (sg.adjustable) sg.grad += Math.max(0, sg.hi - sg.grad) * t;
+  // l'arrivée soit exactement à l'altitude du départ. On ajuste uniquement les
+  // segments marqués ajustables (départ 150 m, pas de tir et arrivée ≥ 1 km restent fixes).
+  const adjustables = template.filter((sg) => sg.adjustable && sg.len > 0);
+  const closeLoop = (targetNeed = null) => {
+    const need = targetNeed != null
+      ? targetNeed
+      : -template.reduce((acc, sg) => acc + sg.len * sg.grad, 0); // en longueur × pente
+    if (Math.abs(need) < 1e-12) return;
+    if (need > 0) {
+      const cap = adjustables.reduce((acc, sg) => acc + sg.len * Math.max(0, sg.hi - sg.grad), 0);
+      if (cap > 0) {
+        const t = Math.min(1, need / cap);
+        for (const sg of adjustables) sg.grad += Math.max(0, sg.hi - sg.grad) * t;
+      }
+    } else {
+      const cap = adjustables.reduce((acc, sg) => acc + sg.len * Math.max(0, sg.grad - sg.lo), 0);
+      if (cap > 0) {
+        const t = Math.min(1, -need / cap);
+        for (const sg of adjustables) sg.grad -= Math.max(0, sg.grad - sg.lo) * t;
+      }
     }
-  } else if (need < 0) {
-    const cap = template.reduce((acc, sg) => acc + (sg.adjustable ? sg.len * Math.max(0, sg.grad - sg.lo) : 0), 0);
-    if (cap > 0) {
-      const t = Math.min(1, -need / cap);
-      for (const sg of template) if (sg.adjustable) sg.grad -= Math.max(0, sg.grad - sg.lo) * t;
-    }
-  }
-  // Arrondi des pentes puis ajustement exact de la dernière portion (approche
-  // de l'arrivée) pour annuler le reliquat d'arrondi.
+  };
+  closeLoop();
+  // Arrondi lisible des pentes puis correction exacte du reliquat d'arrondi
+  // (réparti sans nouvel arrondi pour une fermeture altimétrique exacte à 1e-12 m près).
   for (const sg of template) sg.grad = round2(sg.grad);
-  const lastSeg = template[template.length - 1];
-  const beforeLast = template.slice(0, -1).reduce((acc, sg) => acc + sg.len * sg.grad, 0);
-  lastSeg.grad = -beforeLast / lastSeg.len;
+  const residual = -template.reduce((acc, sg) => acc + sg.len * sg.grad, 0);
+  closeLoop(residual);
 
   let elev = 0;
   for (const sg of template) {
     sg.elev = elev;
     elev += (sg.len * sg.grad) / 100;
   }
+  // Supprime un éventuel -0 côté JS pour un affichage propre.
+  for (const sg of template) if (Object.is(sg.elev, -0)) sg.elev = 0;
 
   // Répète la boucle de base pour obtenir le parcours complet de la course.
   const segments = [];

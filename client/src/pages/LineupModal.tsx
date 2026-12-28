@@ -29,6 +29,7 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
     if (!registeredIds.size) return [];
     return seniors.filter((a: any) => {
       if (!registeredIds.has(a.id)) return false;
+      if (a.transferListed) return false;
       if (race.type === 'pursuit') return !!sprintEligible?.has(a.id);
       return true;
     });

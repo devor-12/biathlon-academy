@@ -98,6 +98,7 @@ function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: numb
     totalDur: Number(ev.dur) || shootDur,
     startT: Number(ev.t) || 0,
     startedAt: now,
+    completedAt: now + animMs,
     fireAt,
     expiresAt: lastFire + SHOOT_HOLD_MS,
     synthetic: false,
@@ -131,6 +132,7 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     totalDur: Number(info.dur) || shootDur,
     startT: Number(info.startT) || 0,
     startedAt: now,
+    completedAt: now + realRemMs,
     fireAt,
     expiresAt: Math.max(now + SHOOT_HOLD_MS, lastFire + SHOOT_HOLD_MS),
     synthetic: true,
@@ -1494,6 +1496,17 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
   useEffect(() => {
     let cancelled = false;
+    const pendingFeed: any[] = [];
+    const flushFeed = () => {
+      const now = performance.now();
+      const ready = pendingFeed.filter((item) => item.revealAt <= now);
+      if (!ready.length) return;
+      for (let i = pendingFeed.length - 1; i >= 0; i--) {
+        if (pendingFeed[i].revealAt <= now) pendingFeed.splice(i, 1);
+      }
+      setFeed((prev) => [...ready, ...prev].sort((a, b) => b.t - a.t).slice(0, 40));
+    };
+    const feedTimer = window.setInterval(flushFeed, 50);
     const ingestShootData = (snap: any) => {
       if (!snap) return;
       const now = performance.now();
@@ -1594,13 +1607,20 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       setSnapshot(snap);
       ingestShootData(snap);
       if (snap.ev.length) {
+        const now = performance.now();
         const items = snap.ev.map((e: any, i: number) => ({
           id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
           ...e,
           name: entrantsRef.current[e.k]?.name || e.fromName || '',
           bib: entrantsRef.current[e.k]?.bib,
+          // Le tir est calculé à l'entrée du pas de tir. Attendre la fin
+          // de son animation, y compris à vitesse élevée, avant tout bilan.
+          revealAt: ['shoot', 'penalty', 'rangeExit', 'penaltyEnd'].includes(e.type)
+            ? Math.max(now, shootSessionsRef.current[e.k]?.completedAt || 0)
+            : now,
         }));
-        setFeed((prev) => [...items.reverse(), ...prev].slice(0, 40));
+        pendingFeed.push(...items.reverse());
+        flushFeed();
         const ho = [...snap.ev].reverse().find((e: any) => e.type === 'handoff');
         if (ho) {
           const seq = ++handoffSeq.current;
@@ -1678,6 +1698,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     socket.on('race:speed:ack', onSpeedAck);
     return () => {
       cancelled = true;
+      window.clearInterval(feedTimer);
       clearTimeout(handoffTimer.current);
       document.removeEventListener('visibilitychange', onVisible);
       socket.off('connect', onConnect);

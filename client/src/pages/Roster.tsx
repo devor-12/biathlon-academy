@@ -127,16 +127,18 @@ export default function Roster({ ctx }: { ctx: any }) {
                     <strong>📋 Liste des transferts</strong>
                     <span className="muted small">
                       {selected.transferListed
-                        ? 'Cet athlète est listé : sa place active est libérée et les clubs peuvent faire des offres.'
-                        : 'Le mettre sur la liste libère une place active pour un jeune de l’academy ou un autre athlète listé.'}
+                        ? 'Cet athlète est listé : il ne peut pas disputer de course, sa place active est libérée et les clubs peuvent faire des offres.'
+                        : selected.transferLocked
+                          ? `Mise sur la liste bloquée : délai de 2 mois après achat, promotion ou retrait de la liste (${selected.transferLockLabel || '2 mois'} restants, en temps de jeu). Il peut toujours courir.`
+                          : 'Le mettre sur la liste libère une place active, mais cet athlète ne pourra plus courir tant qu’il est listé.'}
                     </span>
                   </div>
                   <button
                     className={`btn btn-sm ${selected.transferListed ? 'btn-secondary' : 'btn-primary'}`}
-                    disabled={listBusy === selected.id}
+                    disabled={listBusy === selected.id || (!selected.transferListed && selected.transferLocked)}
                     onClick={() => toggleListed(selected)}
                   >
-                    {listBusy === selected.id ? '…' : selected.transferListed ? 'Retirer de la liste' : 'Mettre sur la liste des transferts'}
+                    {listBusy === selected.id ? '…' : selected.transferListed ? 'Retirer de la liste' : selected.transferLocked ? `Bloqué (${selected.transferLockLabel || '2 mois'})` : 'Mettre sur la liste des transferts'}
                   </button>
                 </div>
               ) : undefined}

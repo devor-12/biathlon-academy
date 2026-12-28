@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS teams (
   intensity INTEGER DEFAULT 1,
   reputation INTEGER DEFAULT 40,
   season_points REAL DEFAULT 0,
-  last_points REAL DEFAULT 0
+  last_points REAL DEFAULT 0,
+  academy_pool INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS athletes (
   id TEXT PRIMARY KEY,
@@ -84,7 +85,8 @@ CREATE TABLE IF NOT EXISTS athletes (
   academy INTEGER DEFAULT 0,
   retained INTEGER DEFAULT 0,
   retired INTEGER DEFAULT 0,
-  transfer_listed INTEGER DEFAULT 0
+  transfer_listed INTEGER DEFAULT 0,
+  transfer_locked_until INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS standings (
   game_id TEXT,
@@ -163,7 +165,10 @@ CREATE TABLE IF NOT EXISTS offers (
   status TEXT DEFAULT 'pending',
   season INTEGER,
   created_at INTEGER,
-  kind TEXT DEFAULT 'transfer'
+  kind TEXT DEFAULT 'transfer',
+  last_proposer TEXT DEFAULT 'buyer',
+  updated_at INTEGER,
+  counter_count INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS news (
   id TEXT PRIMARY KEY,
@@ -213,6 +218,12 @@ ensureColumn('races', 'category', 'INTEGER');
 ensureColumn('races', 'race_date', 'TEXT');
 ensureColumn('races', 'venue', 'TEXT');
 ensureColumn('athletes', 'transfer_listed', 'INTEGER DEFAULT 0');
+ensureColumn('athletes', 'transfer_locked_until', 'INTEGER DEFAULT 0');
+ensureColumn('teams', 'academy_pool', 'INTEGER DEFAULT 0');
+ensureColumn('offers', 'last_proposer', "TEXT DEFAULT 'buyer'");
+ensureColumn('offers', 'updated_at', 'INTEGER');
+ensureColumn('offers', 'counter_count', 'INTEGER DEFAULT 0');
+db.exec('UPDATE offers SET updated_at = created_at WHERE updated_at IS NULL');
 
 export const get = (sql, ...params) => db.prepare(sql).get(...params);
 export const all = (sql, ...params) => db.prepare(sql).all(...params);

@@ -78,19 +78,20 @@ export function athleteFromRow(row) {
     retained: row.retained,
     retired: row.retired,
     transferListed: !!row.transfer_listed,
+    transferLockedUntil: row.transfer_locked_until || 0,
   };
 }
 
 export function insertAthlete(gameId, teamId, a, id = randomUUID()) {
   const morale = round1(a.morale ?? a.teamConf ?? 50);
   run(
-    `INSERT INTO athletes (id, game_id, team_id, country, first_name, last_name, age, attrs, potentials, hidden, character, form, fatigue, conf_long, conf_short, team_conf, morale, training, value, salary, season_points, career_points, career_races, season_races, academy, retained, retired, transfer_listed)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO athletes (id, game_id, team_id, country, first_name, last_name, age, attrs, potentials, hidden, character, form, fatigue, conf_long, conf_short, team_conf, morale, training, value, salary, season_points, career_points, career_races, season_races, academy, retained, retired, transfer_listed, transfer_locked_until)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id, gameId, teamId, a.country, a.firstName, a.lastName, a.age, JSON.stringify(a.attrs), JSON.stringify(a.potentials),
     JSON.stringify(a.hidden), JSON.stringify(a.character), round1(a.form), round1(a.fatigue), round1(a.confLong), round1(a.confShort),
     morale, morale, JSON.stringify(normalizeTraining(a.training, 1)), a.value, a.salary,
     round1(a.seasonPoints || 0), round1(a.careerPoints || 0), a.careerRaces || 0, a.seasonRaces || 0, a.academy ? 1 : 0, a.retained ? 1 : 0, a.retired ? 1 : 0,
-    a.transferListed ? 1 : 0,
+    a.transferListed ? 1 : 0, a.transferLockedUntil || 0,
   );
   return id;
 }
@@ -100,12 +101,12 @@ export function saveAthleteState(a) {
   a.morale = morale;
   a.teamConf = morale;
   run(
-    `UPDATE athletes SET team_id=?, age=?, attrs=?, potentials=?, hidden=?, character=?, form=?, fatigue=?, conf_long=?, conf_short=?, team_conf=?, morale=?, training=?, value=?, salary=?, season_points=?, career_points=?, career_races=?, season_races=?, academy=?, retained=?, retired=?, transfer_listed=? WHERE id=?`,
+    `UPDATE athletes SET team_id=?, age=?, attrs=?, potentials=?, hidden=?, character=?, form=?, fatigue=?, conf_long=?, conf_short=?, team_conf=?, morale=?, training=?, value=?, salary=?, season_points=?, career_points=?, career_races=?, season_races=?, academy=?, retained=?, retired=?, transfer_listed=?, transfer_locked_until=? WHERE id=?`,
     a.teamId, a.age, JSON.stringify(a.attrs), JSON.stringify(a.potentials), JSON.stringify(a.hidden), JSON.stringify(a.character),
     round1(a.form), round1(a.fatigue), round1(a.confLong), round1(a.confShort), morale, morale,
     JSON.stringify(normalizeTraining(a.training, 1)), a.value, a.salary,
     round1(a.seasonPoints || 0), round1(a.careerPoints || 0), a.careerRaces || 0, a.seasonRaces || 0, a.academy ? 1 : 0,
-    a.retained ? 1 : 0, a.retired ? 1 : 0, a.transferListed ? 1 : 0, a.id,
+    a.retained ? 1 : 0, a.retired ? 1 : 0, a.transferListed ? 1 : 0, a.transferLockedUntil || 0, a.id,
   );
 }
 
@@ -143,6 +144,7 @@ export function teamFromRow(row) {
     reputation: row.reputation,
     seasonPoints: row.season_points,
     lastPoints: row.last_points,
+    academyPool: row.academy_pool ?? 0,
   };
 }
 
@@ -163,6 +165,35 @@ export function humanTeamIds(gameId) {
 // ---------------------------------------------------------------------------
 const SEASON_START_MS = Date.UTC(2026, 10, 30); // lundi 30 novembre 2026
 const DAY_MS = 86400000;
+
+// Horloge virtuelle du jeu (en ms depuis l'époque Unix), utilisée pour les délais
+// sportifs comme le verrou de 2 mois de la liste des transferts. Les horodatages
+// techniques (created_at, updated_at, news) restent sur l'horloge réelle `now()`.
+export function gameClockMs(game) {
+  const g = game || {};
+  const season = Number(g.season) || 1;
+  const seasonOffset = Math.max(0, season - 1) * 364 * DAY_MS;
+  const world = typeof g.world === 'string' ? parseJson(g.world, {}) : (g.world || {});
+  const calendar = world.calendar || [];
+  const parseDay = (s) => {
+    const t = s ? Date.parse(`${s}T00:00:00Z`) : NaN;
+    return Number.isFinite(t) ? t : null;
+  };
+  if (g.phase === 'season') {
+    const idx = Math.max(0, Math.min(Math.max(0, calendar.length - 1), Number(g.current_event) || 0));
+    const ev = calendar[idx];
+    const fallback = SEASON_START_MS + idx * 4 * DAY_MS;
+    return (ev ? (parseDay(ev.date || ev.dates?.[0]) ?? fallback) : fallback) + seasonOffset;
+  }
+  if (g.phase === 'offseason') {
+    const last = calendar[calendar.length - 1];
+    const endDay = last?.endDate || last?.dates?.[last.dates.length - 1] || last?.date || last?.dates?.[0];
+    const base = parseDay(endDay) ?? (SEASON_START_MS + 105 * DAY_MS);
+    return base + seasonOffset;
+  }
+  // Pré-saison : 30 jours avant le premier départ de la saison.
+  return SEASON_START_MS + seasonOffset - 30 * DAY_MS;
+}
 
 function isoDate(ms) {
   return new Date(ms).toISOString().slice(0, 10);
@@ -279,10 +310,10 @@ function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
   const budget = Math.round((BUDGET_BY_DIVISION[div] + rng.int(-15, 25) * 1000) / 1000) * 1000;
   const reputation = clamp(22 + (3 - div) * 12 + rng.int(0, 14) + (slot < 6 ? 6 : 0), 15, 85);
   run(
-    `INSERT INTO teams (id, game_id, country, division, slot, name, short_name, city, budget, sponsor_id, sponsor, is_ai, infra, intensity, reputation, season_points, last_points)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO teams (id, game_id, country, division, slot, name, short_name, city, budget, sponsor_id, sponsor, is_ai, infra, intensity, reputation, season_points, last_points, academy_pool)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     teamId, gameId, c.code, div, slot, nameInfo.name, nameInfo.shortName, nameInfo.city, budget, null, null, 1,
-    JSON.stringify(infra), 1, reputation, 0, 0,
+    JSON.stringify(infra), 1, reputation, 0, 0, 0,
   );
   run(`INSERT INTO standings (game_id, team_id, division, country, played, points, wins, podiums) VALUES (?,?,?,?,?,?,?,?)`, gameId, teamId, div, c.code, 0, 0, 0, 0);
 
@@ -393,7 +424,7 @@ function aiRegistrationScore(a, event, kind, status, venue) {
 
 function aiRegistrationForTeam(game, season, event, team) {
   const roster = all(
-    `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`,
+    `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`,
     game.id, team.id,
   ).map(athleteFromRow);
   if (!roster.length) return [];
@@ -582,17 +613,83 @@ export function rosterInfo(gameId, team) {
   return { count: active.length, total: seniors.length, listed: seniors.length - active.length, foreign, ok: !msg, msg };
 }
 
+export const TRANSFER_LOCK_MS = 60 * 24 * 60 * 60 * 1000; // 2 mois (horloge de jeu)
+export const MAX_OFFER_COUNTERS = 4;
+
+export function transferLockRemainingMs(a, at = now()) {
+  return Math.max(0, (a?.transferLockedUntil || 0) - at);
+}
+
+export function transferLockLabel(a, at = now()) {
+  const ms = transferLockRemainingMs(a, at);
+  if (ms <= 0) return null;
+  const days = Math.ceil(ms / DAY_MS);
+  if (days >= 45) return '2 mois';
+  if (days >= 30) return `${Math.ceil(days / 30)} mois`;
+  return `${days} jour${days > 1 ? 's' : ''}`;
+}
+
+export function applyTransferLock(a, at = now()) {
+  a.transferLockedUntil = Math.max(a.transferLockedUntil || 0, at + TRANSFER_LOCK_MS);
+  return a.transferLockedUntil;
+}
+
+// Retire un athlète des inscriptions et compositions des étapes à venir.
+// Schéma réel : stage_registrations (PK game_id, season, event_index, team_id, sans id),
+// lineups (PK race_id, team_id, joint à races pour game_id/season/event_index).
+export function clearAthleteFromFutureRaces(gameId, athleteId, fromEventIndex, teamId = null, season = null) {
+  const regParams = [gameId, fromEventIndex];
+  let regWhere = 'game_id=? AND event_index>=?';
+  if (season != null) { regWhere += ' AND season=?'; regParams.push(season); }
+  if (teamId != null) { regWhere += ' AND team_id=?'; regParams.push(teamId); }
+  const regs = all(`SELECT rowid AS rid, athlete_ids FROM stage_registrations WHERE ${regWhere}`, ...regParams);
+  for (const reg of regs) {
+    const orig = parseJson(reg.athlete_ids, []);
+    const ids = orig.filter((id) => id !== athleteId);
+    if (ids.length !== orig.length) {
+      run(`UPDATE stage_registrations SET athlete_ids=? WHERE rowid=?`, JSON.stringify(ids), reg.rid);
+    }
+  }
+
+  const lParams = [gameId, fromEventIndex];
+  let lWhere = 'r.game_id=? AND r.event_index>=?';
+  if (season != null) { lWhere += ' AND r.season=?'; lParams.push(season); }
+  if (teamId != null) { lWhere += ' AND l.team_id=?'; lParams.push(teamId); }
+  const lineups = all(
+    `SELECT l.race_id, l.team_id, l.athlete_ids FROM lineups l JOIN races r ON r.id=l.race_id WHERE ${lWhere}`,
+    ...lParams,
+  );
+  for (const l of lineups) {
+    const orig = parseJson(l.athlete_ids, []);
+    const ids = orig.filter((id) => id !== athleteId);
+    if (ids.length !== orig.length) {
+      run(`UPDATE lineups SET athlete_ids=?, updated_at=? WHERE race_id=? AND team_id=?`, JSON.stringify(ids), now(), l.race_id, l.team_id);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Liste des transferts (accessible aussi en cours de saison)
 // ---------------------------------------------------------------------------
-export function setAthleteTransferListed(gameId, team, athleteId, listed) {
+export function setAthleteTransferListed(gameId, team, athleteId, listed, options = {}) {
   const row = get(
     `SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`,
     athleteId, gameId, team.id,
   );
   if (!row) throw new Error('Athlète introuvable dans votre effectif professionnel.');
   const a = athleteFromRow(row);
-  if (!listed) {
+  if (a.transferListed === !!listed) return a;
+  const game = options.game || getGame(gameId);
+  const at = options.at ?? gameClockMs(game);
+  if (listed) {
+    if (get(`SELECT 1 FROM races WHERE game_id=? AND season=? AND country=? AND division=? AND status='live' LIMIT 1`, gameId, game.season, team.country, team.division)) {
+      throw new Error('Attendez la fin de la course en direct avant de mettre un athlète sur la liste des transferts.');
+    }
+    const remaining = transferLockRemainingMs(a, at);
+    if (remaining > 0) {
+      throw new Error(`Impossible de lister ${a.firstName} ${a.lastName} pour l’instant : délai de 2 mois après achat/promotion/retrait (${transferLockLabel(a, at)} restant).`);
+    }
+  } else {
     const activeCount = get(
       `SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`,
       gameId, team.id,
@@ -601,11 +698,15 @@ export function setAthleteTransferListed(gameId, team, athleteId, listed) {
     if (activeCount >= rules.max) {
       throw new Error(`Effectif professionnel plein (${activeCount}/${rules.max}) : vendez ou libérez un athlète avant de retirer ${a.firstName} ${a.lastName} de la liste des transferts.`);
     }
+    // Retirer un athlète de la liste déclenche aussi un délai de 2 mois avant remise en vente.
+    applyTransferLock(a, at);
   }
   a.transferListed = !!listed;
   tx(() => {
     saveAthleteState(a);
-    if (!listed) {
+    if (listed) {
+      clearAthleteFromFutureRaces(gameId, athleteId, game?.current_event ?? 0, team.id, game?.season ?? null);
+    } else {
       run(
         `UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND from_team_id=? AND status='pending'`,
         gameId, athleteId, team.id,
@@ -615,10 +716,14 @@ export function setAthleteTransferListed(gameId, team, athleteId, listed) {
   return a;
 }
 
-// Les clubs IA placent quelques athlètes sur la liste des transferts au début de la saison
-// pour alimenter le marché de mi-saison.
+// Les clubs IA placent sur la liste les athlètes qui ne leur servent pas
+// (en dehors du noyau sportif), sans jamais passer sous le minimum de leur division
+// ni +1 de marge, et en respectant le délai de 2 mois depuis leur acquisition.
 export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(gameId)))) {
   const humans = humanTeamIds(gameId);
+  const game = getGame(gameId);
+  if (!game) return 0;
+  const clock = gameClockMs(game);
   const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
   let listed = 0;
   tx(() => {
@@ -626,15 +731,23 @@ export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(
       if (humans.has(team.id)) continue;
       const rules = DIVISION_RULES[team.division];
       const roster = all(
-        `SELECT id, value FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`,
+        `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0 ORDER BY value DESC`,
         gameId, team.id,
-      );
-      if (roster.length <= rules.min) continue;
-      if (rng() > 0.5) continue;
-      const candidates = roster.length > 2 ? roster.slice(2) : roster;
-      const pick = rng.pick(candidates);
-      run(`UPDATE athletes SET transfer_listed=1 WHERE id=?`, pick.id);
-      listed++;
+      ).map(athleteFromRow);
+      const activeCount = roster.length;
+      if (activeCount <= rules.min + 1) continue;
+      // Noyau conservé : au moins rules.min + 1 actifs, 65 % de l'effectif et 4 joueurs.
+      const keep = Math.max(rules.min + 1, Math.ceil(activeCount * 0.65), 4);
+      const candidates = roster.slice(keep).filter((a) => (a.transferLockedUntil || 0) <= clock);
+      if (!candidates.length) continue;
+      const maxToList = Math.min(2, activeCount - (rules.min + 1), candidates.length);
+      if (maxToList <= 0) continue;
+      const picks = rng.shuffle(candidates).slice(0, maxToList);
+      for (const pick of picks) {
+        run(`UPDATE athletes SET transfer_listed=1 WHERE id=?`, pick.id);
+        clearAthleteFromFutureRaces(gameId, pick.id, game.current_event ?? 0, team.id, game.season ?? null);
+        listed++;
+      }
     }
   });
   return listed;
@@ -684,13 +797,275 @@ export function generateAiTransferOffers(gameId, sellerTeam, athlete, rng = null
     if (existing) continue;
     const offerId = randomUUID();
     run(
-      `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind)
-       VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
-      offerId, gameId, athlete.id, sellerTeam.id, buyer.id, amount, game.season, now(),
+      `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind, last_proposer, updated_at, counter_count)
+       VALUES (?,?,?,?,?,?,'pending',?,?,'transfer','buyer',?,0)`,
+      offerId, gameId, athlete.id, sellerTeam.id, buyer.id, amount, game.season, now(), now(),
     );
     created.push({ id: offerId, buyerId: buyer.id, buyerName: buyer.name, amount });
   }
   return created;
+}
+
+// ---------------------------------------------------------------------------
+// Négociation des offres de transfert (humain <-> humain et humain <-> IA)
+// ---------------------------------------------------------------------------
+export function isHumanTeam(gameId, teamId) {
+  if (!teamId) return false;
+  return !!get(`SELECT 1 AS x FROM members WHERE game_id=? AND team_id=? LIMIT 1`, gameId, teamId);
+}
+
+export function createTransferOffer(game, buyer, seller, athlete, amount) {
+  const amt = Math.round(Number(amount));
+  if (!Number.isFinite(amt) || amt <= 0) throw new Error('Montant invalide.');
+  if (seller.id === buyer.id) throw new Error('Impossible de faire une offre à votre propre club.');
+  const existing = get(
+    `SELECT id FROM offers WHERE game_id=? AND athlete_id=? AND to_team_id=? AND status='pending'`,
+    game.id, athlete.id, buyer.id,
+  );
+  if (existing) throw new Error('Vous avez déjà une offre en attente pour cet athlète.');
+  const id = randomUUID();
+  run(
+    `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind, last_proposer, updated_at, counter_count)
+     VALUES (?,?,?,?,?,?,'pending',?,?,'transfer','buyer',?,0)`,
+    id, game.id, athlete.id, seller.id, buyer.id, amt, game.season, now(), now(),
+  );
+  return get(`SELECT * FROM offers WHERE id=?`, id);
+}
+
+export function applyAcceptedTransferOffer(gameArg, offer) {
+  const game = getGame(gameArg.id) || gameArg;
+  const clock = gameClockMs(game);
+  const athleteRow = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND retired=0 AND academy=0`, offer.athlete_id, game.id);
+  if (!athleteRow) throw new Error('L’athlète n’existe plus.');
+  if (offer.from_team_id && athleteRow.team_id !== offer.from_team_id) throw new Error('L’athlète n’appartient plus au club vendeur.');
+  if (game.phase === 'season' && !athleteRow.transfer_listed) throw new Error('Cet athlète n’est plus sur la liste des transferts.');
+  const a = athleteFromRow(athleteRow);
+  const buyer = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.to_team_id));
+  const seller = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.from_team_id));
+  if (!buyer || !seller) throw new Error('Club acheteur ou vendeur introuvable.');
+  if (buyer.budget < offer.amount) throw new Error(`${buyer.name} n’a plus les moyens de payer ${offer.amount.toLocaleString('fr-FR')} €.`);
+  const buyerRoster = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, buyer.id);
+  const buyerActive = buyerRoster.filter((x) => !x.transfer_listed);
+  if (buyerActive.length >= DIVISION_RULES[buyer.division].max) throw new Error(`${buyer.name} a un effectif plein.`);
+  const foreign = buyerRoster.filter((x) => x.country !== buyer.country).length;
+  if (a.country !== buyer.country && foreign >= MAX_FOREIGN) throw new Error(`${buyer.name} a atteint sa limite de joueurs étrangers.`);
+  const sellerRoster = all(`SELECT transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id);
+  if (sellerRoster.length - 1 < DIVISION_RULES[seller.division].min) {
+    throw new Error(`Vendre ${fullName(a)} ferait passer l’effectif sous le minimum de ${DIVISION_RULES[seller.division].min} athlètes.`);
+  }
+  tx(() => {
+    // Nettoyage des inscriptions et compositions futures du club vendeur.
+    clearAthleteFromFutureRaces(game.id, a.id, game.phase === 'season' ? (game.current_event || 0) : 0, seller.id, game.season ?? null);
+    run(`UPDATE offers SET status='accepted', updated_at=? WHERE id=?`, now(), offer.id);
+    run(`UPDATE teams SET budget=budget+? WHERE id=?`, offer.amount, seller.id);
+    run(`UPDATE teams SET budget=budget-? WHERE id=?`, offer.amount, buyer.id);
+    a.teamId = buyer.id;
+    a.retained = 1;
+    a.transferListed = false;
+    applyTransferLock(a, clock);
+    saveAthleteState(a);
+    addNews(game.id, seller.id, `💰 ${fullName(a)} vendu à ${buyer.name} pour ${offer.amount.toLocaleString('fr-FR')} €.`);
+    if (isHumanTeam(game.id, buyer.id)) {
+      addNews(game.id, buyer.id, `✍️ ${fullName(a)} vous rejoint depuis ${seller.name} pour ${offer.amount.toLocaleString('fr-FR')} €.`);
+    }
+    run(`UPDATE offers SET status='expired', updated_at=? WHERE game_id=? AND athlete_id=? AND status='pending' AND id<>?`, now(), game.id, a.id, offer.id);
+  });
+  return { athlete: a, buyer, seller };
+}
+
+// Réponse immédiate d'un club IA à une proposition adverse (offre ou contre-offre).
+export function aiRespondToTransferOffer(gameArg, offerId, rng = null) {
+  const game = getGame(gameArg.id) || gameArg;
+  const offer = get(`SELECT * FROM offers WHERE id=? AND game_id=?`, offerId, game.id);
+  if (!offer || offer.status !== 'pending') {
+    return { ok: false, accepted: false, rejected: false, countered: false, message: 'Offre déjà traitée.' };
+  }
+  const random = rng || createRng(hashStr(`${offer.id}:${offer.counter_count || 0}:${offer.amount}:${offer.last_proposer}`));
+  const lastProposer = offer.last_proposer || 'buyer';
+
+  // IA vendeuse : répond à l'offre ou à la contre-proposition de l'acheteur.
+  if (lastProposer === 'buyer' && !isHumanTeam(game.id, offer.from_team_id)) {
+    const seller = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.from_team_id));
+    const buyer = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.to_team_id));
+    const aRow = get(`SELECT * FROM athletes WHERE id=? AND game_id=?`, offer.athlete_id, game.id);
+    if (!seller || !buyer || !aRow || aRow.team_id !== seller.id || aRow.academy || aRow.retired) {
+      run(`UPDATE offers SET status='expired', updated_at=? WHERE id=?`, now(), offer.id);
+      return { ok: true, expired: true, accepted: false, rejected: false, countered: false, message: 'Cet athlète n’est plus disponible à la vente.' };
+    }
+    if (game.phase === 'season' && !aRow.transfer_listed) {
+      run(`UPDATE offers SET status='expired', updated_at=? WHERE id=?`, now(), offer.id);
+      return { ok: true, expired: true, accepted: false, rejected: false, countered: false, message: 'Cet athlète n’est plus sur la liste des transferts : offre expirée.' };
+    }
+    const a = athleteFromRow(aRow);
+    const sellerRules = DIVISION_RULES[seller.division];
+    const sellerCount = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id).c;
+    if (sellerCount - 1 < sellerRules.min) {
+      run(`UPDATE offers SET status='rejected', updated_at=? WHERE id=?`, now(), offer.id);
+      return { ok: true, accepted: false, rejected: true, countered: false, amount: offer.amount, message: `${seller.name} refuse de vendre : son effectif passerait sous le minimum de ${sellerRules.min} athlètes.` };
+    }
+    const topValues = all(`SELECT value FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC LIMIT 2`, game.id, seller.id).map((r) => r.value);
+    const isStar = topValues.includes(a.value) && sellerCount >= 3;
+    const counterCount = offer.counter_count || 0;
+    const floor = Math.round(a.value * (isStar ? (counterCount >= 1 ? 1.06 : 1.1) : (counterCount >= 1 ? 0.96 : 0.98)));
+    const ask = Math.round(a.value * (isStar ? 1.2 : 1.0));
+
+    if (offer.amount >= floor) {
+      applyAcceptedTransferOffer(game, offer);
+      return { ok: true, accepted: true, rejected: false, countered: false, amount: offer.amount, message: `${seller.name} accepte ! ${fullName(a)} rejoint ${buyer.name} pour ${offer.amount.toLocaleString('fr-FR')} €.` };
+    }
+    if (counterCount < MAX_OFFER_COUNTERS) {
+      const target = Math.round((ask * (counterCount >= 1 ? 0.98 : 1)) / 1000) * 1000;
+      const counterAmount = Math.max(offer.amount + 1000, target);
+      run(`UPDATE offers SET amount=?, last_proposer='seller', counter_count=?, updated_at=? WHERE id=?`, counterAmount, counterCount + 1, now(), offer.id);
+      if (isHumanTeam(game.id, buyer.id)) {
+        addNews(game.id, buyer.id, `📨 ${seller.name} vous fait une contre-proposition à ${counterAmount.toLocaleString('fr-FR')} € pour ${fullName(a)}.`);
+      }
+      return {
+        ok: true, accepted: false, rejected: false, countered: true, aiCountered: true, amount: counterAmount,
+        message: `${seller.name} juge l’offre trop basse et contre-propose ${counterAmount.toLocaleString('fr-FR')} € pour ${fullName(a)}.`,
+      };
+    }
+    run(`UPDATE offers SET status='rejected', updated_at=? WHERE id=?`, now(), offer.id);
+    return {
+      ok: true, accepted: false, rejected: true, countered: false, amount: offer.amount,
+      message: `${seller.name} refuse de descendre davantage pour ${fullName(a)} (minimum exigé ${floor.toLocaleString('fr-FR')} €).`,
+    };
+  }
+
+  // IA acheteuse : répond à la contre-proposition du vendeur humain.
+  if (lastProposer === 'seller' && !isHumanTeam(game.id, offer.to_team_id)) {
+    const buyer = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.to_team_id));
+    const seller = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.from_team_id));
+    const aRow = get(`SELECT * FROM athletes WHERE id=? AND game_id=?`, offer.athlete_id, game.id);
+    if (!buyer || !seller || !aRow || aRow.team_id !== seller.id) {
+      run(`UPDATE offers SET status='expired', updated_at=? WHERE id=?`, now(), offer.id);
+      return { ok: true, expired: true, accepted: false, rejected: false, countered: false, message: 'Cet athlète n’est plus disponible.' };
+    }
+    const a = athleteFromRow(aRow);
+    const counterCount = offer.counter_count || 0;
+    const topValues = all(`SELECT value FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC LIMIT 2`, game.id, seller.id).map((r) => r.value);
+    const isStar = topValues.includes(a.value);
+    const buyerRoster = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, buyer.id);
+    const buyerActive = buyerRoster.filter((x) => !x.transfer_listed).length;
+    const foreign = buyerRoster.filter((x) => x.country !== buyer.country).length;
+    const sellerCount = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id).c;
+    const sellerRules = DIVISION_RULES[seller.division];
+    const rules = DIVISION_RULES[buyer.division];
+    const inSeasonOk = game.phase !== 'season' || aRow.transfer_listed;
+    const rosterOk = buyerActive < rules.max && sellerCount - 1 >= sellerRules.min && (a.country === buyer.country || foreign < MAX_FOREIGN) && inSeasonOk;
+
+    const rejectWith = (message) => {
+      run(`UPDATE offers SET status='rejected', updated_at=? WHERE id=?`, now(), offer.id);
+      if (isHumanTeam(game.id, seller.id)) addNews(game.id, seller.id, `❌ ${buyer.name} a refusé votre contre-proposition pour ${fullName(a)}.`);
+      return { ok: true, accepted: false, rejected: true, countered: false, amount: offer.amount, message };
+    };
+
+    if (!rosterOk) {
+      const msg = !inSeasonOk
+        ? `${fullName(a)} n’est plus sur la liste des transferts : ${buyer.name} retire son offre.`
+        : `${buyer.name} retire son offre (effectif, quota d’étrangers ou minimum du vendeur atteint).`;
+      return rejectWith(msg);
+    }
+    if (buyer.budget < offer.amount) {
+      return rejectWith(`${buyer.name} ne peut pas s’aligner sur ${offer.amount.toLocaleString('fr-FR')} € : offre retirée.`);
+    }
+
+    const ceiling = Math.round(a.value * (isStar ? 1.22 : 1.12) * (0.95 + random() * 0.2));
+    if (offer.amount <= ceiling) {
+      applyAcceptedTransferOffer(game, offer);
+      return {
+        ok: true, accepted: true, rejected: false, countered: false, amount: offer.amount,
+        message: `${buyer.name} accepte votre contre-proposition ! ${fullName(a)} rejoint ${buyer.name} pour ${offer.amount.toLocaleString('fr-FR')} €.`,
+      };
+    }
+    if (offer.amount <= ceiling * 1.45 && counterCount < MAX_OFFER_COUNTERS) {
+      const mid = (offer.amount + ceiling) / 2;
+      const nextAmount = Math.max(1000, Math.min(Math.round(ceiling / 1000) * 1000, Math.round(mid / 1000) * 1000, buyer.budget, offer.amount - 1000));
+      run(`UPDATE offers SET amount=?, last_proposer='buyer', counter_count=?, updated_at=? WHERE id=?`, nextAmount, counterCount + 1, now(), offer.id);
+      if (isHumanTeam(game.id, seller.id)) {
+        addNews(game.id, seller.id, `📨 ${buyer.name} propose ${nextAmount.toLocaleString('fr-FR')} € pour ${fullName(a)} (contre-offre).`);
+      }
+      return {
+        ok: true, accepted: false, rejected: false, countered: true, aiCountered: true, amount: nextAmount,
+        message: `${buyer.name} ne peut pas monter aussi haut : nouvelle proposition à ${nextAmount.toLocaleString('fr-FR')} €.`,
+      };
+    }
+    return rejectWith(`${buyer.name} refuse de payer ${offer.amount.toLocaleString('fr-FR')} € pour ${fullName(a)} et retire son offre.`);
+  }
+
+  return { ok: true, waiting: true, accepted: false, rejected: false, countered: false, message: 'En attente de la réponse du club partenaire.' };
+}
+
+export function respondToTransferOffer(gameArg, team, offerId, decision, amount = null, rng = null) {
+  const game = getGame(gameArg.id) || gameArg;
+  const offer = get(`SELECT * FROM offers WHERE id=? AND game_id=?`, offerId, game.id);
+  if (!offer || offer.status !== 'pending') throw new Error('Offre introuvable ou déjà traitée.');
+  const isSeller = offer.from_team_id === team.id;
+  const isBuyer = offer.to_team_id === team.id;
+  if (!isSeller && !isBuyer) throw new Error('Vous ne pouvez pas répondre à cette offre.');
+
+  const lastProposer = offer.last_proposer || 'buyer';
+  const myTurn = (isSeller && lastProposer === 'buyer') || (isBuyer && lastProposer === 'seller');
+  if (!myTurn) {
+    throw new Error(isSeller
+      ? 'Votre contre-proposition est en attente de réponse de l’acheteur.'
+      : 'Votre dernière offre est en attente de réponse du club vendeur.');
+  }
+
+  let action = String(decision || '').toLowerCase();
+  if (decision === true || action === 'accepted') action = 'accept';
+  if (action === 'refuse' || action === 'refused' || action === 'rejected') action = 'reject';
+  if (action === 'negotiate') action = 'counter';
+  if (!['accept', 'reject', 'counter'].includes(action)) throw new Error('Décision invalide (accept, reject ou counter).');
+
+  const partnerId = isSeller ? offer.to_team_id : offer.from_team_id;
+  const partner = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, partnerId));
+  const partnerIsHuman = isHumanTeam(game.id, partnerId);
+
+  if (action === 'reject') {
+    run(`UPDATE offers SET status='rejected', updated_at=? WHERE id=?`, now(), offer.id);
+    if (partnerIsHuman) addNews(game.id, partnerId, `❌ ${team.name} a refusé votre ${isSeller ? 'offre' : 'contre-proposition'}.`);
+    return {
+      ok: true, accepted: false, rejected: true, countered: false, amount: offer.amount,
+      message: isSeller ? 'Offre refusée.' : 'Contre-proposition refusée : la négociation est terminée.',
+    };
+  }
+
+  if (action === 'counter') {
+    const counterCount = offer.counter_count || 0;
+    if (counterCount >= MAX_OFFER_COUNTERS) {
+      throw new Error(`Nombre maximal de contre-propositions atteint (${MAX_OFFER_COUNTERS}) : acceptez ou refusez l’offre.`);
+    }
+    const amt = Math.round(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('Montant de contre-proposition invalide.');
+    if (isSeller && amt < offer.amount + 1000) {
+      throw new Error(`La contre-proposition doit être supérieure à l’offre actuelle (minimum ${(offer.amount + 1000).toLocaleString('fr-FR')} €).`);
+    }
+    if (isBuyer) {
+      if (amt >= offer.amount) throw new Error('Votre nouvelle proposition doit être inférieure à la demande actuelle du vendeur.');
+      const freshBudget = get(`SELECT budget FROM teams WHERE id=?`, team.id)?.budget ?? 0;
+      if (amt > freshBudget) throw new Error('Budget insuffisant pour cette contre-proposition.');
+    }
+    run(
+      `UPDATE offers SET amount=?, last_proposer=?, counter_count=?, updated_at=? WHERE id=?`,
+      amt, isSeller ? 'seller' : 'buyer', counterCount + 1, now(), offer.id,
+    );
+    if (partnerIsHuman) {
+      addNews(game.id, partnerId, `📨 ${team.name} vous fait une ${isSeller ? 'contre-proposition' : 'nouvelle proposition'} à ${amt.toLocaleString('fr-FR')} €.`);
+      return {
+        ok: true, accepted: false, rejected: false, countered: true, amount: amt,
+        message: `Contre-proposition de ${amt.toLocaleString('fr-FR')} € envoyée à ${partner?.name || 'l’autre club'}.`,
+      };
+    }
+    // Partenaire IA : répond immédiatement (accepte, re-contre-propose ou refuse).
+    return aiRespondToTransferOffer(game, offer.id, rng);
+  }
+
+  applyAcceptedTransferOffer(game, offer);
+  return {
+    ok: true, accepted: true, rejected: false, countered: false, amount: offer.amount,
+    message: `Transfert conclu pour ${offer.amount.toLocaleString('fr-FR')} € !`,
+  };
 }
 
 // Supprime définitivement une partie et toutes ses données liées.
@@ -716,7 +1091,7 @@ export function deleteGameData(gameId) {
 export function autoSelectAthletes(athletes, race, count, course, opts = {}) {
   const c = course || JSON.parse(race.course);
   const venue = opts.venue || race.venue || null;
-  let pool = athletes.filter((a) => !a.academy && !a.retired);
+  let pool = athletes.filter((a) => !a.academy && !a.retired && !a.transferListed);
   const fresh = pool.filter((a) => (a.fatigue ?? 0) < 92);
   if (fresh.length >= Math.min(count, pool.length)) pool = fresh;
   const scored = pool
@@ -817,8 +1192,9 @@ export function endSeason(gameId) {
         });
         if (!buyer) continue;
         run(
-          `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind) VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
-          randomUUID(), gameId, a.id, t.id, buyer.id, amount, nextSeason, now(),
+          `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind, last_proposer, updated_at, counter_count)
+           VALUES (?,?,?,?,?,?,'pending',?,?,'transfer','buyer',?,0)`,
+          randomUUID(), gameId, a.id, t.id, buyer.id, amount, nextSeason, now(), now(),
         );
       }
     }
@@ -888,8 +1264,11 @@ function finalizeHumanRosters(gameId, rng, phase) {
         }
         if (y.age >= 20) {
           const cnt = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`, gameId, teamId).c;
-          if (cnt < rules.max) {
+          const foreign = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND country<>?`, gameId, teamId, team.country).c;
+          const foreignOk = y.country === team.country || foreign < MAX_FOREIGN;
+          if (cnt < rules.max && foreignOk) {
             y.academy = 0;
+            applyTransferLock(y, gameClockMs(getGame(gameId)));
             saveAthleteState(y);
             addNews(gameId, teamId, `🎓 ${y.firstName} ${y.lastName} sort de l’academy et intègre l’équipe première !`);
           }
@@ -905,6 +1284,7 @@ function finalizeHumanRosters(gameId, rng, phase) {
 }
 
 function aiOffseason(gameId, rng) {
+  const clock = gameClockMs(getGame(gameId));
   const humans = humanTeamIds(gameId);
   const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
   // 1) Conservation des joueurs par l'IA (prime de 6 % de la valeur)
@@ -952,7 +1332,8 @@ function aiOffseason(gameId, rng) {
       const remainingBudget = budget - spent;
       const mustFill = roster.length + count < rules.min;
       if (remainingBudget < a.value * 0.55 && !mustFill) continue;
-      run(`UPDATE athletes SET team_id=? WHERE id=?`, t.id, a.id);
+      const lockUntil = Math.max(a.transferLockedUntil || 0, clock + TRANSFER_LOCK_MS);
+      run(`UPDATE athletes SET team_id=?, transfer_locked_until=? WHERE id=?`, t.id, lockUntil, a.id);
       spent += Math.min(a.value, Math.max(0, remainingBudget));
       count++;
       if (a.country !== t.country) foreignLeft--;
@@ -979,6 +1360,27 @@ function resetForNewSeason(gameId) {
   run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, gameId);
 }
 
+export function seedAcademyPools(gameId, rng = null) {
+  const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
+  tx(() => {
+    for (const team of teams) {
+      const level = team.infra?.academy || 0;
+      // Au démarrage de la saison, quelques talents sont déjà détectés (en pool de
+      // recrutement, sans créer gratuitement de jeunes dans l'academy) ; les autres
+      // arrivent au fil des semaines via refreshAcademyPools.
+      const initial = level >= 1 ? Math.min(academyPoolCap(level), Math.max(2, level)) : 0;
+      setAcademyPool(gameId, team.id, initial);
+    }
+    const game = getGame(gameId);
+    if (game) {
+      const world = parseJson(game.world, {});
+      if (!world.academyPoolSeeded) {
+        run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, academyPoolSeeded: true }), gameId);
+      }
+    }
+  });
+}
+
 export function startPreseason(gameId) {
   tx(() => {
     const game = getGame(gameId);
@@ -986,21 +1388,23 @@ export function startPreseason(gameId) {
     const rng = createRng(game.seed + 555);
     finalizeHumanRosters(gameId, rng, 'preseason');
     run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, gameId);
-    ensureAiTransferListings(gameId, rng);
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
     const humans = humanTeamIds(gameId);
     for (const t of teams) {
       if (!humans.has(t.id)) autoSignBestSponsor(gameId, t, 1);
     }
-    run(`UPDATE games SET phase='season', current_event=0 WHERE id=?`, gameId);
+    const world = { ...parseJson(game.world, {}), academyPoolSeeded: true };
+    run(`UPDATE games SET phase='season', current_event=0, world=? WHERE id=?`, JSON.stringify(world), gameId);
     ensureStageRegistrations(gameId, 1, 0);
-    for (const teamId of humans) {
-      addNews(gameId, teamId, `🚀 La saison 1 démarre ! Bonne chance à tous les clubs.`);
-      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
-        recordAthleteHistory(gameId, athleteFromRow(row), { season: 1, eventIndex: 0, week: 0, label: 'Début de saison 1', reason: 'season-start' });
-      }
-    }
+    ensureAiTransferListings(gameId, rng);
   });
+  seedAcademyPools(gameId);
+  for (const teamId of humanTeamIds(gameId)) {
+    addNews(gameId, teamId, `🚀 La saison 1 démarre ! Bonne chance à tous les clubs.`);
+    for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
+      recordAthleteHistory(gameId, athleteFromRow(row), { season: 1, eventIndex: 0, week: 0, label: 'Début de saison 1', reason: 'season-start' });
+    }
+  }
 }
 
 export function startNextSeason(gameId) {
@@ -1018,19 +1422,21 @@ export function startNextSeason(gameId) {
     const calendar = generateCalendar(rng);
     prepareSeasonRaces(gameId, nextSeason, calendar);
     resetForNewSeason(gameId);
-    ensureAiTransferListings(gameId, rng);
     run(
       `UPDATE games SET season=?, phase='season', current_event=0, world=? WHERE id=?`,
-      nextSeason, JSON.stringify({ ...worldOf(game), calendar }), gameId,
+      nextSeason, JSON.stringify({ ...worldOf(game), calendar, academyPoolSeeded: true }), gameId,
     );
     ensureStageRegistrations(gameId, nextSeason, 0);
-    for (const teamId of humanTeamIds(gameId)) {
-      addNews(gameId, teamId, `🏁 La saison ${nextSeason} démarre ! Consultez le calendrier et composez vos alignements.`);
-      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
-        recordAthleteHistory(gameId, athleteFromRow(row), { season: nextSeason, eventIndex: 0, week: 0, label: `Début de saison ${nextSeason}`, reason: 'season-start' });
-      }
-    }
+    ensureAiTransferListings(gameId, rng);
   });
+  seedAcademyPools(gameId);
+  const game = getGame(gameId);
+  for (const teamId of humanTeamIds(gameId)) {
+    addNews(gameId, teamId, `🏁 La saison ${game.season} démarre ! Consultez le calendrier et composez vos alignements.`);
+    for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0`, gameId, teamId)) {
+      recordAthleteHistory(gameId, athleteFromRow(row), { season: game.season, eventIndex: 0, week: 0, label: `Début de saison ${game.season}`, reason: 'season-start' });
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,8 +1446,52 @@ export function academyCapacity(level) {
   return level <= 0 ? 0 : 2 + level * 2;
 }
 
+// Taille maximale du bassin de talents détectés disponibles au recrutement.
+export function academyPoolCap(level) {
+  const cap = academyCapacity(level);
+  return level <= 0 ? 0 : Math.max(2, Math.min(8, cap));
+}
+
 export function academyProspectCount(gameId, teamId) {
   return get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=1 AND retired=0`, gameId, teamId).c;
+}
+
+export function getAcademyPool(gameId, teamId) {
+  const row = get(`SELECT academy_pool FROM teams WHERE id=? AND game_id=?`, teamId, gameId);
+  return Math.max(0, row?.academy_pool ?? 0);
+}
+
+export function setAcademyPool(gameId, teamId, value) {
+  run(`UPDATE teams SET academy_pool=? WHERE id=? AND game_id=?`, Math.max(0, Math.round(value)), teamId, gameId);
+}
+
+// Les talents de l'academy sont détectés au fur et à mesure de la saison (appelé
+// une fois par semaine en fin de semaine sportive, soit au plus 15 vagues/saison).
+// Le pool compte les jeunes détectés disponibles au recrutement, indépendamment du
+// nombre de jeunes déjà formés dans l'academy (plafonné à poolCap).
+export function refreshAcademyPools(gameId, rng = createRng(hashStr(`${gameId}:${Date.now()}`))) {
+  const game = getGame(gameId);
+  if (!game || game.phase !== 'season') return 0;
+  const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
+  let added = 0;
+  tx(() => {
+    for (const team of teams) {
+      const level = team.infra?.academy || 0;
+      if (level < 1) continue;
+      const poolCap = academyPoolCap(level);
+      const pool = getAcademyPool(gameId, team.id);
+      const room = Math.max(0, poolCap - pool);
+      if (room <= 0) continue;
+      const chance = 0.75 + level * 0.03;
+      let incoming = rng() < chance ? 1 : 0;
+      if (level >= 3 && rng() < 0.12 * (level - 2)) incoming += 1;
+      incoming = Math.min(incoming, room, 2);
+      if (incoming <= 0) continue;
+      setAcademyPool(gameId, team.id, pool + incoming);
+      added += incoming;
+    }
+  });
+  return added;
 }
 
 // Migration douce des parties existantes : remplace les prénoms féminins générés
@@ -1080,7 +1530,8 @@ export function generateProspects(gameId, team, rng, count) {
 
 // Migrations douces des données des parties existantes : caractéristique récupération,
 // nouveaux traits de personnalité, sites préférés (au lieu des profils de parcours),
-// moral et plans d'entraînement individuels.
+// moral et plans d'entraînement individuels, initialisation unique du pool academy.
+// Idempotente : ne re-remplit jamais un pool déjà initialisé à chaque démarrage serveur.
 export function migrateLegacyData() {
   const rows = all(`SELECT * FROM athletes`);
   let changed = 0;
@@ -1100,6 +1551,20 @@ export function migrateLegacyData() {
       if (rawPot.recovery == null) a.potentials.recovery = Math.min(99, a.attrs.recovery + 8);
       saveAthleteState(a);
       changed++;
+    }
+    for (const g of all(`SELECT id, world, phase FROM games`)) {
+      const world = parseJson(g.world, {});
+      if (world.academyPoolSeeded) continue;
+      const teams = all(`SELECT * FROM teams WHERE game_id=?`, g.id).map(teamFromRow);
+      for (const team of teams) {
+        const level = team.infra?.academy || 0;
+        const initial = level >= 1 ? Math.min(academyPoolCap(level), Math.max(2, level)) : 0;
+        if (getAcademyPool(g.id, team.id) === 0 && initial > 0) {
+          setAcademyPool(g.id, team.id, initial);
+          changed++;
+        }
+      }
+      run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, academyPoolSeeded: true }), g.id);
     }
   });
   return changed;

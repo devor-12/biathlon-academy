@@ -149,9 +149,9 @@ export const POINTS_TABLE = [
 ];
 
 export const DIVISION_RULES = {
-  1: { min: 8, max: 10, starters: 5, label: 'Division 1' },
-  2: { min: 6, max: 8, starters: 4, label: 'Division 2' },
-  3: { min: 4, max: 6, starters: 3, label: 'Division 3' },
+  1: { min: 8, max: 20, starters: 5, label: 'Division 1' },
+  2: { min: 6, max: 10, starters: 4, label: 'Division 2' },
+  3: { min: 4, max: 8, starters: 3, label: 'Division 3' },
 };
 
 export const DIVISIONS = [1, 2, 3];

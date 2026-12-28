@@ -28,6 +28,8 @@ export default function Market({ ctx }: { ctx: any }) {
   const [detail, setDetail] = useState<any>(null);
   const [busyOfferId, setBusyOfferId] = useState('');
   const [listBusy, setListBusy] = useState('');
+  const [counterOffer, setCounterOffer] = useState<any>(null);
+  const [counterAmount, setCounterAmount] = useState('');
   const reqSeq = useRef(0);
 
   const canTransfer = metaInfo?.canTransfer ?? false;
@@ -105,7 +107,8 @@ export default function Market({ ctx }: { ctx: any }) {
       notify(res.message || 'Offre envoyée.');
       await ctx.refresh();
       await load(page);
-      if (res.accepted) setOfferAthlete(null);
+      if (res.accepted || res.countered) setOfferAthlete(null);
+      else if (res.rejected) setAmount(String(Math.max(val, Math.round((offerAthlete.value * 1.15) / 1000) * 1000)));
     } catch (err: any) {
       setOfferMsg({ kind: 'error', text: err.message });
     } finally {
@@ -113,13 +116,21 @@ export default function Market({ ctx }: { ctx: any }) {
     }
   }
 
-  async function respond(offer: any, accept: boolean) {
-    const label = accept ? `Accepter ${euro(offer.amount)} pour ${offer.athlete.name}` : `Refuser l’offre pour ${offer.athlete.name}`;
+
+  const budget = metaInfo?.myTeam?.budget ?? team.budget;
+  async function respondOffer(offer: any, decision: 'accept' | 'reject' | 'counter', amountValue?: number) {
+    const label = decision === 'accept'
+      ? `Accepter l'offre de ${euro(offer.amount)} pour ${offer.athlete.name}`
+      : decision === 'counter'
+        ? `Envoyer une contre-proposition de ${euro(Math.round(Number(amountValue || 0)))} pour ${offer.athlete.name}`
+        : `Refuser l'offre pour ${offer.athlete.name}`;
     if (!confirm(`${label} ?`)) return;
     setBusyOfferId(offer.id);
     try {
-      await api(`/games/${gameId}/offers/${offer.id}/respond`, { method: 'POST', body: { accept } });
-      notify(accept ? `${offer.athlete.name} vendu à ${offer.toTeamName} pour ${euro(offer.amount)}.` : 'Offre refusée.');
+      const res = await api(`/games/${gameId}/offers/${offer.id}/respond`, { method: 'POST', body: { decision, amount: amountValue } });
+      notify(res.message || (decision === 'accept' ? `${offer.athlete.name} transféré.` : decision === 'counter' ? 'Contre-proposition envoyée.' : 'Offre refusée.'), res.rejected && decision === 'counter' ? 'error' : undefined);
+      setCounterOffer(null);
+      setCounterAmount('');
       await ctx.refresh();
       await load(page);
     } catch (e: any) {
@@ -129,11 +140,10 @@ export default function Market({ ctx }: { ctx: any }) {
     }
   }
 
-  const budget = metaInfo?.myTeam?.budget ?? team.budget;
   async function toggleListed(a: any, listed: boolean) {
     const question = listed
-      ? `Mettre ${a.name} sur la liste des transferts ? Il ne comptera aussitôt plus dans l’effectif actif et pourra recevoir des offres.`
-      : `Retirer ${a.name} de la liste des transferts ?`;
+      ? `Mettre ${a.name} sur la liste des transferts ? Il ne pourra plus disputer de course tant qu'il sera listé, mais sa place active sera libérée.`
+      : `Retirer ${a.name} de la liste des transferts ? Vous ne pourrez pas le remettre sur la liste avant 2 mois de temps de jeu (il pourra continuer à courir).`;
     if (!confirm(question)) return;
     setListBusy(a.id);
     try {
@@ -169,7 +179,8 @@ export default function Market({ ctx }: { ctx: any }) {
             À l’intersaison et en pré-saison, tout le marché est ouvert au prix minimum de la valeur de l’athlète.
             Pendant la saison, seuls les athlètes inscrits sur la liste des transferts sont recrutables : placez l’un des vôtres sur la liste
             pour libérer une place (promotion d’un jeune de l’academy, recrutement d’un autre athlète listé) ou provoquer des offres.
-            Les clubs IA acceptent au prix demandé (prime pour leurs cadres) ; les clubs humains répondent à votre offre.
+            Négociez avec les clubs : chaque club peut accepter, refuser ou faire une contre-proposition (4 contre-propositions maximum par offre).
+            Délai de 2 mois en temps de jeu avant de mettre un athlète sur la liste après un achat, une promotion ou un retrait de la liste.
           </p>
         </div>
         <div className="market-summary">
@@ -199,8 +210,8 @@ export default function Market({ ctx }: { ctx: any }) {
             <div>
               <h3>📋 Ma liste des transferts ({myListed.length})</h3>
               <span className="muted small">
-                Un athlète listé reste dans votre effectif mais ne compte plus dans l’effectif actif : sa place est libérée immédiatement.
-                Pendant la saison, les clubs IA peuvent vous transmettre des offres dès sa mise sur la liste.
+                Un athlète listé ne peut disputer aucune course tant qu’il est listé et ne compte plus dans l’effectif actif : sa place est libérée immédiatement.
+                Retirer un athlète de la liste (ou l’acheter / le promouvoir) déclenche un délai de 2 mois en temps de jeu avant de pouvoir le (re)mettre sur la liste.
               </span>
             </div>
           </div>
@@ -215,10 +226,11 @@ export default function Market({ ctx }: { ctx: any }) {
                 {a.transferListed && <span className="tag tag-amber">Sur la liste</span>}
                 <button
                   className={`btn btn-sm ${a.transferListed ? 'btn-secondary' : 'btn-primary'}`}
-                  disabled={listBusy === a.id}
+                  disabled={listBusy === a.id || (!a.transferListed && a.transferLocked)}
+                  title={!a.transferListed && a.transferLocked ? `Délai de 2 mois après achat/promotion/retrait : ${a.transferLockLabel || '2 mois'} restants (temps de jeu)` : undefined}
                   onClick={() => toggleListed(a, !a.transferListed)}
                 >
-                  {listBusy === a.id ? '…' : a.transferListed ? 'Retirer' : 'Mettre sur la liste'}
+                  {listBusy === a.id ? '…' : a.transferListed ? 'Retirer' : a.transferLocked ? `Bloqué (${a.transferLockLabel || '2 mois'})` : 'Mettre sur la liste'}
                 </button>
               </div>
             ))}
@@ -231,8 +243,8 @@ export default function Market({ ctx }: { ctx: any }) {
           {incoming.length > 0 && (
             <section className="panel offers-panel">
               <div className="panel-head">
-                <h3>📥 Offres reçues ({incoming.length})</h3>
-                <span className="muted small">Des clubs veulent acheter vos athlètes</span>
+                <h3>📥 Offres & négociations ({incoming.length})</h3>
+                <span className="muted small">Offres reçues et contre-propositions à traiter</span>
               </div>
               <div className="offer-list">
                 {incoming.map((o: any) => (
@@ -242,16 +254,25 @@ export default function Market({ ctx }: { ctx: any }) {
                       <div>
                         <strong>{o.athlete.flag} {o.athlete.name}</strong>
                         <div className="muted small">{o.athlete.age} ans · {o.athlete.countryName} · valeur {euro(o.athlete.value)}</div>
+                        {o.iAmSeller && o.lastProposer === 'buyer' && <div className="muted small">Offre de {o.toTeamName} à votre tour de répondre.</div>}
+                        {o.iAmSeller && o.lastProposer === 'seller' && <div className="muted small">Votre contre-proposition est en attente de réponse de {o.toTeamName}.</div>}
+                        {o.counterCount > 0 && <div className="muted tiny">Contre-propositions : {o.counterCount}/{o.maxCounters || 4}</div>}
                       </div>
                     </div>
                     <div className="offer-side">
                       <div className="offer-amount">
-                        <span className="muted small">Offre de {o.toTeamName}</span>
+                        <span className="muted small">{o.iAmSeller ? `Offre de ${o.toTeamName}` : `À ${o.fromTeamName}`}</span>
                         <strong>{euro(o.amount)}</strong>
                       </div>
                       <div className="row gap-sm">
-                        <button className="btn btn-sm btn-primary" disabled={busyOfferId === o.id || !canTransfer} onClick={() => respond(o, true)}>Accepter</button>
-                        <button className="btn btn-sm btn-secondary" disabled={busyOfferId === o.id || !canTransfer} onClick={() => respond(o, false)}>Refuser</button>
+                        {o.canRespond && (
+                          <>
+                            <button className="btn btn-sm btn-primary" disabled={busyOfferId === o.id} onClick={() => respondOffer(o, 'accept')}>Accepter</button>
+                            <button className="btn btn-sm btn-secondary" disabled={busyOfferId === o.id || !o.canCounter} title={!o.canCounter ? 'Nombre maximal de contre-propositions atteint' : undefined} onClick={() => { setCounterOffer(o); setCounterAmount(String(Math.max(o.amount + 1000, Math.round(o.athlete.value)))); }}>Négocier</button>
+                            <button className="btn btn-sm btn-ghost" disabled={busyOfferId === o.id} onClick={() => respondOffer(o, 'reject')}>Refuser</button>
+                          </>
+                        )}
+                        {!o.canRespond && <span className="tag tag-amber">En attente de réponse du club</span>}
                       </div>
                     </div>
                   </div>
@@ -263,7 +284,7 @@ export default function Market({ ctx }: { ctx: any }) {
             <section className="panel offers-panel">
               <div className="panel-head">
                 <h3>📤 Offres envoyées ({outgoing.length})</h3>
-                <span className="muted small">En attente de réponse des clubs vendeurs</span>
+                <span className="muted small">Vos offres et négociations en cours</span>
               </div>
               <div className="offer-list">
                 {outgoing.map((o: any) => (
@@ -272,10 +293,25 @@ export default function Market({ ctx }: { ctx: any }) {
                       <OverallBadge value={o.athlete.overall} small />
                       <div>
                         <strong>{o.athlete.flag} {o.athlete.name}</strong>
-                        <div className="muted small">depuis {o.fromTeamName} · offre de {euro(o.amount)}</div>
+                        <div className="muted small">depuis {o.fromTeamName} · valeur {euro(o.athlete.value)}</div>
+                        {o.canAcceptCounter && <div className="muted small">Contre-proposition du vendeur : {o.fromTeamName} demande {euro(o.amount)}.</div>}
+                        {o.counterCount > 0 && <div className="muted tiny">Contre-propositions : {o.counterCount}/{o.maxCounters || 4}</div>}
                       </div>
                     </div>
-                    <span className="tag tag-amber">En attente</span>
+                    <div className="row gap-sm">
+                      <div className="offer-amount" style={{ marginRight: 8 }}>
+                        <strong>{euro(o.amount)}</strong>
+                      </div>
+                      {o.canAcceptCounter ? (
+                        <>
+                          <button className="btn btn-sm btn-primary" disabled={busyOfferId === o.id} onClick={() => respondOffer(o, 'accept')}>Accepter</button>
+                          <button className="btn btn-sm btn-secondary" disabled={busyOfferId === o.id || !o.canCounter} title={!o.canCounter ? 'Nombre maximal de contre-propositions atteint' : undefined} onClick={() => { setCounterOffer(o); setCounterAmount(String(Math.max(1000, Math.round(o.amount * 0.95 / 1000) * 1000))); }}>Contre-proposer</button>
+                          <button className="btn btn-sm btn-ghost" disabled={busyOfferId === o.id} onClick={() => respondOffer(o, 'reject')}>Refuser</button>
+                        </>
+                      ) : (
+                        <span className="tag tag-amber">En attente de réponse du club</span>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -403,11 +439,43 @@ export default function Market({ ctx }: { ctx: any }) {
               />
             </label>
             {offerAthlete.isFree && <p className="muted small">Agent libre : la signature est immédiate au montant indiqué (minimum sa valeur).</p>}
-            {!offerAthlete.isFree && <p className="muted small">Si le club vendeur est humain, l’offre reste en attente jusqu’à sa réponse. S’il est dirigé par l’IA, elle est acceptée immédiatement si le montant est suffisant (un club IA demande une prime de 20 % pour ses deux meilleurs athlètes).</p>}
+            {!offerAthlete.isFree && <p className="muted small">Le club vendeur peut accepter, refuser ou négocier (contre-proposition). Un club IA répond immédiatement : il demande généralement une prime pour ses meilleurs joueurs (jusqu’à +20 %), mais vous pouvez ensuite accepter, refuser ou contre-proposer dans « Offres envoyées ».</p>}
             {offerMsg && <div className={`alert ${offerMsg.kind === 'ok' ? 'alert-ok' : 'alert-error'}`}>{offerMsg.text}</div>}
           </form>
         </Modal>
       )}
+
+      {counterOffer && (() => {
+        const asSeller = !!counterOffer.iAmSeller;
+        const parsed = Math.round(Number(counterAmount));
+        const minAllowed = asSeller ? counterOffer.amount + 1000 : 1000;
+        const maxAllowed = asSeller ? Number.MAX_SAFE_INTEGER : Math.min(counterOffer.amount - 1000, budget);
+        const valid = Number.isFinite(parsed) && parsed >= minAllowed && parsed <= maxAllowed;
+        return (
+          <Modal title={`Négocier : ${counterOffer.athlete?.name || 'offre'}`} onClose={() => !busyOfferId && setCounterOffer(null)} footer={
+            <div className="row gap end">
+              <button className="btn btn-secondary" onClick={() => setCounterOffer(null)} disabled={!!busyOfferId}>Annuler</button>
+              <button className="btn btn-primary" disabled={!!busyOfferId || !valid} onClick={() => respondOffer(counterOffer, 'counter', parsed)}>
+                Envoyer la contre-proposition
+              </button>
+            </div>
+          }>
+            <div className="offer-form">
+              <div className="muted small">Montant actuellement sur la table : <strong>{euro(counterOffer.amount)}</strong></div>
+              <p className="muted small">
+                {asSeller
+                  ? `En tant que vendeur, vous devez demander plus que l’offre reçue (minimum ${euro(counterOffer.amount + 1000)}). L’acheteur pourra accepter, refuser ou proposer un montant inférieur.`
+                  : `Votre nouvelle proposition doit être inférieure à la demande du vendeur (maximum ${euro(counterOffer.amount - 1000)}) et ne pas dépasser votre budget (${euro(budget)}).`}
+              </p>
+              <label className="field">
+                <span>Votre contre-proposition (contre-offre {Math.min((counterOffer.counterCount || 0) + 1, counterOffer.maxCounters || 4)}/{counterOffer.maxCounters || 4})</span>
+                <input className="input" type="number" min={minAllowed} max={asSeller ? undefined : maxAllowed} step={1000} value={counterAmount} onChange={(e) => setCounterAmount(e.target.value)} autoFocus />
+              </label>
+              {!valid && <p className="neg small">Montant invalide pour cette étape de la négociation{!asSeller ? ` (entre ${euro(1000)} et ${euro(Math.min(maxAllowed, budget))} max)` : ''}.</p>}
+            </div>
+          </Modal>
+        );
+      })()}
 
       {detail && (
         <Modal title={`${detail.flag} ${detail.name}`} onClose={() => setDetail(null)} wide>

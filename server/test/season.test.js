@@ -885,18 +885,17 @@ if (pendingRace) {
     if (!massMid && snap.t >= 150) massMid = snap;
   }
   assert(guardM < 3000 && massMid != null, 'mass start synthétique terminé avec instantané intermédiaire');
+  // Comparaison sur l'état figé du snapshot (et non sur les runners après la fin de course).
   const massRows = [...massMid.r].sort((a, b) => a[8] - b[8]);
-  const massByKey = new Map(liveMass.runners.map((r) => [r.key, r]));
   const massOrderErrors = massRows.filter((row, i) => {
     if (i === 0) return false;
     const prev = massRows[i - 1];
-    const a = massByKey.get(prev[0]);
-    const b = massByKey.get(row[0]);
-    if (!a || !b) return true;
-    if (a.finished && b.finished) return (a.finishTime ?? 0) > (b.finishTime ?? 0) + 1e-6;
-    if (a.finished !== b.finished) return !a.finished;
-    if (a.started !== b.started) return !a.started;
-    return (a.dist ?? 0) + 1e-6 < (b.dist ?? 0);
+    const aFin = !!(prev[5] & 2), bFin = !!(row[5] & 2);
+    const aStart = !!prev[11], bStart = !!row[11];
+    if (aFin && bFin) return prev[9] > row[9] + 1e-6;
+    if (aFin !== bFin) return !aFin;
+    if (aStart !== bStart) return !aStart;
+    return (prev[1] ?? 0) + 0.11 < (row[1] ?? 0);
   });
   assert(massOrderErrors.length === 0, 'mass start live : rang affiché = arrivés puis avancement réel sur la piste');
   const finalSnapMass = liveMass.snapshot();

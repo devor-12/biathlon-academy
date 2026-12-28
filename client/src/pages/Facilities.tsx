@@ -44,8 +44,8 @@ export default function Facilities({ ctx }: { ctx: any }) {
     }
     setBusy('recruit');
     try {
-      await api(`/games/${gameId}/academy/recruit`, { method: 'POST', body: {} });
-      notify('🎓 Un nouveau jeune rejoint votre academy.');
+      const res = await api(`/games/${gameId}/academy/recruit`, { method: 'POST', body: {} });
+      notify(res.message || '🎓 Un nouveau jeune rejoint votre academy.');
       await ctx.refresh();
     } catch (e: any) {
       notify(e.message, 'error');
@@ -55,11 +55,15 @@ export default function Facilities({ ctx }: { ctx: any }) {
   }
 
   async function promote(y: any) {
-    if (!confirm(`Promouvoir ${y.name} (${y.age} ans) en équipe professionnelle ?`)) return;
+    if (youths.length === 0) {
+      notify('Aucun jeune disponible à la promotion dans votre academy. Recrutez d’abord un jeune talent détecté.', 'error');
+      return;
+    }
+    if (!confirm(`Promouvoir ${y.name} (${y.age} ans) en équipe professionnelle ? Il ne pourra pas être mis sur la liste des transferts avant 2 mois de temps de jeu.`)) return;
     setBusy('promote-' + y.id);
     try {
-      await api(`/games/${gameId}/academy/promote`, { method: 'POST', body: { athleteId: y.id } });
-      notify(`🎓 ${y.name} intègre l’équipe première !`);
+      const res = await api(`/games/${gameId}/academy/promote`, { method: 'POST', body: { athleteId: y.id } });
+      notify(res.message || `🎓 ${y.name} intègre l’équipe première !`);
       await ctx.refresh();
     } catch (e: any) {
       notify(e.message, 'error');
@@ -120,14 +124,16 @@ export default function Facilities({ ctx }: { ctx: any }) {
           <div>
             <h3>🎓 Academy — détection et formation des jeunes</h3>
             <p className="muted small">
-              L’academy accueille de jeunes athlètes (16–18 ans) qui progressent chaque semaine. À 20 ans, ils intègrent l’équipe première s’il reste une place ;
-              à 21 ans, ceux qui n’ont pas été promus quittent le club. Un niveau d’academy plus élevé améliore la qualité des pépites et la capacité d’accueil.
-              Astuce : placer un professionnel sur la liste des transferts libère immédiatement une place dans l’effectif actif pour promouvoir un jeune.
+              Les talents sont détectés au fur et à mesure de la saison : de nouveaux jeunes deviennent disponibles au recrutement chaque semaine.
+              Recruter un jeune détecté coûte {euro(academy.recruitCost)} et l’accueille dans votre academy ; promouvoir un jeune le fait passer en équipe professionnelle
+              (impossible s’il n’y a aucun jeune dans l’academy). Un jeune promu ne peut pas être mis sur la liste des transferts avant 2 mois de temps de jeu.
+              Astuce : placer un professionnel sur la liste des transferts libère immédiatement une place active, mais cet athlète ne pourra plus courir tant qu’il est listé.
             </p>
           </div>
           <div className="academy-stats">
             <div><span>Niveau</span><strong>{academy.level}/5</strong></div>
-            <div><span>Capacité</span><strong>{academy.count}/{academy.capacity}</strong></div>
+            <div><span>Talents à recruter</span><strong>{academy.pool ?? 0}</strong></div>
+            <div><span>En formation</span><strong>{academy.count}/{academy.capacity}</strong></div>
             <div><span>Places pro</span><strong>{seniorsCount}/{team.rules.max}</strong></div>
             {listedCount > 0 && <div><span>Sur liste</span><strong>{listedCount}</strong></div>}
           </div>
@@ -139,11 +145,14 @@ export default function Facilities({ ctx }: { ctx: any }) {
           </div>
         ) : (
           <div className="row gap wrap academy-actions">
-            <button className="btn btn-primary" onClick={recruit} disabled={busy === 'recruit' || academy.count >= academy.capacity || team.budget < academy.recruitCost}>
-              {busy === 'recruit' ? 'Recrutement…' : `🔍 Recruter un jeune (${euro(academy.recruitCost)})`}
+            <button className="btn btn-primary" onClick={recruit} disabled={busy === 'recruit' || academy.count >= academy.capacity || (academy.pool ?? 0) <= 0 || team.budget < academy.recruitCost}>
+              {busy === 'recruit' ? 'Recrutement…' : (academy.pool ?? 0) <= 0 ? 'Aucun jeune disponible au recrutement' : `🔍 Recruter un jeune (${academy.pool} dispo · ${euro(academy.recruitCost)})`}
             </button>
+            {(academy.pool ?? 0) <= 0 && academy.count < academy.capacity && (
+              <span className="muted small">Plus aucun jeune disponible au recrutement pour le moment : de nouveaux talents sont détectés chaque semaine de la saison.</span>
+            )}
             {academy.count >= academy.capacity && <span className="muted small">Capacité atteinte : améliorez l’academy pour accueillir plus de jeunes.</span>}
-            {team.budget < academy.recruitCost && academy.count < academy.capacity && <span className="neg small">Budget insuffisant.</span>}
+            {team.budget < academy.recruitCost && academy.count < academy.capacity && (academy.pool ?? 0) > 0 && <span className="neg small">Budget insuffisant.</span>}
           </div>
         )}
 
@@ -165,7 +174,7 @@ export default function Facilities({ ctx }: { ctx: any }) {
                     className="btn btn-sm btn-secondary"
                     disabled={busy === 'promote-' + y.id || seniorsCount >= team.rules.max || (y.foreign && team.foreignCount >= team.foreignMax)}
                     onClick={(e) => { e.stopPropagation(); promote(y); }}
-                    title={seniorsCount >= team.rules.max ? 'Effectif professionnel plein' : ''}
+                    title={seniorsCount >= team.rules.max ? 'Effectif professionnel plein (placez un athlète sur la liste des transferts pour libérer une place)' : y.foreign && team.foreignCount >= team.foreignMax ? `Limite de ${team.foreignMax} coureurs étrangers atteinte` : 'Promouvoir en équipe première (verrou transfert de 2 mois de temps de jeu)'}
                   >
                     ⬆ Promouvoir
                   </button>
@@ -174,7 +183,17 @@ export default function Facilities({ ctx }: { ctx: any }) {
             ))}
           </div>
         ) : (
-          academy.level >= 1 && <div className="empty">Aucun jeune à l’academy pour l’instant.</div>
+          academy.level >= 1 && (
+            <div className="empty">
+              <strong>Aucun jeune disponible à la promotion dans votre academy.</strong>
+              <div className="muted small" style={{ marginTop: 4 }}>
+                Promotion impossible tant qu’aucun jeune n’a été recruté en formation.
+                {(academy.pool ?? 0) > 0
+                  ? ` Vous avez ${academy.pool} talent(s) détecté(s) disponible(s) : cliquez sur « Recruter un jeune » ci-dessus pour le faire entrer à l’academy, puis vous pourrez le promouvoir.`
+                  : ' De nouveaux talents arrivent chaque semaine de la saison : recrutez-les dès qu’ils sont détectés.'}
+              </div>
+            </div>
+          )
         )}
 
         {selectedYouth && (

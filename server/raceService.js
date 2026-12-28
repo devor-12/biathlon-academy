@@ -8,7 +8,7 @@ import { createRng, clamp, round1, round2, hashStr } from './engine/rng.js';
 import {
   athleteFromRow, saveAthleteState, teamFromRow, addNews, getGame, worldOf, endSeason, autoSelectAthletes,
   humanTeamIds, autoSignBestSponsor, ensureStageRegistrations, getStageRegistration, aiTrainingPlan,
-  recordAthleteHistory,
+  recordAthleteHistory, refreshAcademyPools, ensureAiTransferListings,
 } from './engine/world.js';
 import { RaceSim, racePoints, racePrize, formatTime, formatGap } from './engine/race.js';
 import {
@@ -148,7 +148,7 @@ export function buildEntrants(race, course) {
   for (const team of teams) {
     const regIds = getStageRegistration(race.game_id, race.season, race.event_index, team.id);
     if (!regIds || !regIds.length) continue;
-    const athletes = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, race.game_id, team.id).map(athleteFromRow);
+    const athletes = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`, race.game_id, team.id).map(athleteFromRow);
     if (!athletes.length) continue;
     const byId = new Map(athletes.map((a) => [a.id, a]));
     let pool = regIds.map((id) => byId.get(id)).filter(Boolean);
@@ -829,6 +829,13 @@ export function simulateEvent(gameId, opts = {}) {
       const weekEvents = calendar.filter((e) => e.week === event.week && e.index <= eventIndex).map((e) => e.index);
       const placeholders = weekEvents.map(() => '?').join(',');
       const racedIds = new Set();
+      const traveledIds = new Set();
+      for (const registration of all(
+        `SELECT athlete_ids FROM stage_registrations WHERE game_id=? AND season=? AND event_index IN (${placeholders})`,
+        gameId, season, ...weekEvents,
+      )) {
+        for (const id of JSON.parse(registration.athlete_ids || '[]')) traveledIds.add(id);
+      }
       const races = all(
         `SELECT results, type FROM races WHERE game_id=? AND season=? AND event_index IN (${placeholders}) AND status='finished'`,
         gameId, season, ...weekEvents,
@@ -875,7 +882,7 @@ export function simulateEvent(gameId, opts = {}) {
           } else {
             weeklyMoraleUpdate(a, { raced: false, status: null, teamMaxRaces: 0, offseason: false });
           }
-          developWeekly(a, { rng, plan: a.training, infra: team.infra, raced });
+          developWeekly(a, { rng, plan: a.training, infra: team.infra, raced, traveled: raced || traveledIds.has(a.id) });
         } else {
           weeklyMoraleUpdate(a, { raced: false, status: null, teamMaxRaces: 0, offseason: false });
           developWeekly(a, { rng, plan: a.training, infra: {}, raced: false });
@@ -892,6 +899,10 @@ export function simulateEvent(gameId, opts = {}) {
         }
       }
     });
+    // Arrivée progressive des jeunes talents détectés (1 fois par semaine max)
+    // et placement par l'IA de coureurs inutiles sur la liste des transferts.
+    refreshAcademyPools(gameId, createRng(game.seed + season * 1009 + eventIndex * 17 + 31));
+    ensureAiTransferListings(gameId, createRng(game.seed + season * 777 + eventIndex * 19 + 7));
     weeklyDeveloped = true;
   }
 

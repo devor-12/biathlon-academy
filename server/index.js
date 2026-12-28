@@ -131,6 +131,9 @@ function serializeAthlete(a, opts = {}) {
     careerPoints: round1(a.careerPoints || 0),
     retained: !!a.retained,
     transferListed: !!a.transferListed,
+    transferLockedUntil: a.transferLockedUntil || 0,
+    transferLocked: opts.clockMs != null ? W.transferLockRemainingMs(a, opts.clockMs) > 0 : undefined,
+    transferLockLabel: opts.clockMs != null ? W.transferLockLabel(a, opts.clockMs) || null : undefined,
     foreign: opts.teamCountry ? a.country !== opts.teamCountry : undefined,
     hidden: opts.own ? a.hidden : undefined,
     retentionFee: opts.retentionFee,
@@ -319,6 +322,7 @@ function stateFor(game, user) {
       const t = W.teamFromRow(tRow);
       myTeamId = t.id;
       const rules = DIVISION_RULES[t.division];
+      const clockMs = W.gameClockMs(game);
       const athRows = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND retired=0 ORDER BY academy ASC, value DESC`, game.id, t.id);
       const allAth = athRows.map(W.athleteFromRow);
       const seniors = allAth.filter((a) => !a.academy);
@@ -341,7 +345,7 @@ function stateFor(game, user) {
         canClaimPhase: ['preseason', 'offseason'].includes(game.phase) || (game.phase === 'season' && game.season === 1 && game.current_event === 0),
       };
       roster = allAth.map((a) => ({
-        ...serializeAthlete(a, { own: true, teamCountry: t.country, retentionFee: Math.round(a.value * RETENTION_RATE), status: statusMap.get(a.id) }),
+        ...serializeAthlete(a, { own: true, teamCountry: t.country, retentionFee: Math.round(a.value * RETENTION_RATE), status: statusMap.get(a.id), clockMs }),
         salary: a.salary,
       }));
       for (const a of allAth) trainingHistory[a.id] = athleteTrainingHistory(game.id, a.id, 40);
@@ -411,11 +415,11 @@ function stateFor(game, user) {
           id: s.id, name: s.name, tier: s.tier, fixed: s.fixed, bonusWin: s.bonus_win, bonusPodium: s.bonus_podium, bonusPoint: s.bonus_point, signed: s.signed,
         }));
       const offerRows = all(
-        `SELECT o.*, a.first_name, a.last_name, a.country, a.age, a.value, a.salary, a.attrs, a.hidden, a.character, a.potentials, a.academy, a.form, a.fatigue, a.conf_short, a.conf_long, a.team_conf, a.season_points, a.season_races, a.career_races, a.career_points, a.retained, a.retired,
+        `SELECT o.*, a.first_name, a.last_name, a.country, a.age, a.value, a.salary, a.attrs, a.hidden, a.character, a.potentials, a.academy, a.form, a.fatigue, a.conf_short, a.conf_long, a.team_conf, a.morale, a.season_points, a.season_races, a.career_races, a.career_points, a.retained, a.retired, a.transfer_listed, a.transfer_locked_until,
                 ft.name AS from_name, tt.name AS to_name
          FROM offers o JOIN athletes a ON a.id=o.athlete_id
          LEFT JOIN teams ft ON ft.id=o.from_team_id LEFT JOIN teams tt ON tt.id=o.to_team_id
-         WHERE o.game_id=? AND o.status='pending' AND (o.from_team_id=? OR o.to_team_id=?) ORDER BY o.created_at DESC`,
+         WHERE o.game_id=? AND o.status='pending' AND (o.from_team_id=? OR o.to_team_id=?) ORDER BY o.updated_at DESC, o.created_at DESC`,
         game.id, t.id, t.id,
       );
       const mapOffer = (o) => {
@@ -423,18 +427,32 @@ function stateFor(game, user) {
         return {
           id: o.id, athleteId: o.athlete_id, athlete: serializeAthlete(ath, { own: false, teamCountry: t.country }),
           fromTeamId: o.from_team_id, fromTeamName: o.from_name, toTeamId: o.to_team_id, toTeamName: o.to_name,
-          amount: o.amount, season: o.season, createdAt: o.created_at, kind: o.kind,
+          amount: o.amount, season: o.season, createdAt: o.created_at, updatedAt: o.updated_at || o.created_at, kind: o.kind,
+          status: o.status,
+          lastProposer: o.last_proposer || 'buyer',
+          counterCount: o.counter_count || 0,
+          maxCounters: W.MAX_OFFER_COUNTERS,
           iAmSeller: o.from_team_id === t.id, iAmBuyer: o.to_team_id === t.id,
+          canRespond: o.from_team_id === t.id && (o.last_proposer || 'buyer') === 'buyer',
+          canAcceptCounter: o.to_team_id === t.id && o.last_proposer === 'seller',
+          canCounter:
+            ((o.from_team_id === t.id && (o.last_proposer || 'buyer') === 'buyer') || (o.to_team_id === t.id && o.last_proposer === 'seller'))
+            && (o.counter_count || 0) < W.MAX_OFFER_COUNTERS,
         };
       };
       const mapped = offerRows.map(mapOffer);
-      offers = { incoming: mapped.filter((o) => o.iAmSeller), outgoing: mapped.filter((o) => o.iAmBuyer) };
+      offers = {
+        incoming: mapped.filter((o) => o.iAmSeller),
+        outgoing: mapped.filter((o) => o.iAmBuyer),
+      };
       news = all(`SELECT * FROM news WHERE game_id=? AND team_id=? ORDER BY created_at DESC LIMIT 40`, game.id, t.id);
+      const pool = W.getAcademyPool(game.id, t.id);
       academy = {
         level: t.infra.academy,
         capacity: W.academyCapacity(t.infra.academy),
         count: W.academyProspectCount(game.id, t.id),
         recruitCost: 30000,
+        pool,
         prospects: roster.filter((a) => a.academy),
       };
     }
@@ -449,7 +467,7 @@ function stateFor(game, user) {
     game: {
       id: game.id, code: game.code, name: game.name, ownerId: game.owner_id, isOwner: game.owner_id === user.id,
       season: game.season, phase: game.phase, currentEvent: game.current_event, eventCount: calendar.length,
-      createdAt: game.created_at, isMember: !!member,
+      createdAt: game.created_at, isMember: !!member, clockMs: W.gameClockMs(game),
     },
     team,
     roster,
@@ -757,8 +775,9 @@ app.post('/api/games/:id/lineup', auth, wrap((req, res) => {
   if (race.type === 'mass') throw new Error('Le mass start est composé automatiquement des 30 meilleurs de l’étape.');
   const regIds = W.getStageRegistration(game.id, game.season, race.event_index, team.id) || [];
   for (const id of ids) {
-    const ok = get(`SELECT id FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
-    if (!ok) throw new Error('Athlète invalide dans votre sélection.');
+    const row = get(`SELECT id, first_name, last_name, transfer_listed FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
+    if (!row) throw new Error('Athlète invalide dans votre sélection.');
+    if (row.transfer_listed) throw new Error(`${row.first_name} ${row.last_name} est sur la liste des transferts et ne peut pas être aligné.`);
     if (!regIds.includes(id)) throw new Error('Cet athlète n’est pas inscrit à cette étape. Inscrivez-le d’abord auprès de l’étape.');
   }
   if (race.type === 'pursuit') {
@@ -791,7 +810,7 @@ app.post('/api/games/:id/lineup/auto', auth, wrap((req, res) => {
   W.ensureStageRegistrations(game.id, game.season, race.event_index);
   const regIds = W.getStageRegistration(game.id, game.season, race.event_index, team.id) || [];
   if (!regIds.length) throw new Error('Inscrivez d’abord votre équipe et vos athlètes à l’étape.');
-  const allAth = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id).map(W.athleteFromRow);
+  const allAth = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`, game.id, team.id).map(W.athleteFromRow);
   const byId = new Map(allAth.map((a) => [a.id, a]));
   let pool = regIds.map((id) => byId.get(id)).filter(Boolean);
   const required = race.type === 'relay' ? 4 : DIVISION_RULES[team.division].starters;
@@ -831,8 +850,9 @@ app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   const rules = DIVISION_RULES[team.division];
   if (ids.length > rules.max) throw new Error(`Vous pouvez inscrire au maximum ${rules.max} athlètes à une étape.`);
   for (const id of ids) {
-    const ok = get(`SELECT id FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
-    if (!ok) throw new Error('Athlète invalide dans votre liste d’inscription.');
+    const row = get(`SELECT id, first_name, last_name, transfer_listed FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
+    if (!row) throw new Error('Athlète invalide dans votre liste d’inscription.');
+    if (row.transfer_listed) throw new Error(`${row.first_name} ${row.last_name} est sur la liste des transferts et ne peut pas être inscrit.`);
   }
   W.setStageRegistration(game.id, game.season, eventIndex, team.id, ids);
   if (ids.length) W.addNews(game.id, team.id, `📝 Inscription à l’étape ${event.name} : ${ids.length} athlète(s).`);
@@ -891,11 +911,11 @@ app.post('/api/games/:id/facilities/upgrade', auth, wrap((req, res) => {
     run(`UPDATE teams SET budget=budget-?, infra=? WHERE id=?`, cost, JSON.stringify({ ...team.infra, [key]: newLevel }), team.id);
     W.addNews(game.id, team.id, `${def.icon} ${def.name} ${level === 0 ? 'construit' : `amélioré au niveau ${newLevel}`} pour ${cost.toLocaleString('fr-FR')} €.`);
     if (key === 'academy') {
-      const rng = createRng(game.seed + game.season * 991 + game.current_event * 13 + Date.now() % 100000);
-      const capacity = W.academyCapacity(newLevel);
-      const current = W.academyProspectCount(game.id, team.id);
-      const incoming = Math.min(capacity - current, level === 0 ? 3 : 2);
-      if (incoming > 0) W.generateProspects(game.id, { ...team, infra: { ...team.infra, academy: newLevel } }, rng, incoming);
+      // Construction / amélioration du réseau de détection : de nouveaux talents
+      // deviennent disponibles au recrutement dans le pool (sans générer de jeunes gratuits).
+      const poolCap = W.academyPoolCap(newLevel);
+      const bonus = level === 0 ? Math.min(2, poolCap) : 1;
+      W.setAcademyPool(game.id, team.id, Math.min(poolCap, W.getAcademyPool(game.id, team.id) + bonus));
     }
   });
   res.json({ ok: true, key, level: newLevel, cost });
@@ -909,32 +929,42 @@ app.post('/api/games/:id/academy/recruit', auth, wrap((req, res) => {
   const capacity = W.academyCapacity(level);
   const count = W.academyProspectCount(game.id, team.id);
   if (count >= capacity) throw new Error(`Capacité de l’academy atteinte (${count}/${capacity}). Améliorez-la pour accueillir plus de jeunes.`);
+  const pool = W.getAcademyPool(game.id, team.id);
+  if (pool <= 0) throw new Error('Aucun jeune talent n’est disponible au recrutement pour le moment. De nouveaux talents arrivent au fil de la saison.');
   const cost = 30000;
   if (team.budget < cost) throw new Error('Budget insuffisant (30 000 €).');
   const rng = createRng(game.seed + Date.now() + Math.floor(Math.random() * 1e6));
+  let youthName = '';
   tx(() => {
     run(`UPDATE teams SET budget=budget-? WHERE id=?`, cost, team.id);
+    W.setAcademyPool(game.id, team.id, Math.max(0, pool - 1));
     const ids = W.generateProspects(game.id, team, rng, 1);
     const row = get(`SELECT * FROM athletes WHERE id=?`, ids[0]);
-    W.addNews(game.id, team.id, `🎓 Nouveau jeune recruté à l’academy : ${row.first_name} ${row.last_name} (${row.age} ans).`);
+    youthName = `${row.first_name} ${row.last_name}`;
+    W.addNews(game.id, team.id, `🎓 Nouveau jeune recruté à l’academy : ${youthName} (${row.age} ans).`);
   });
-  res.json({ ok: true });
+  res.json({ ok: true, message: `🎓 ${youthName} rejoint votre academy (${W.getAcademyPool(game.id, team.id)} talent(s) encore disponible(s) au recrutement).` });
 }));
 
 app.post('/api/games/:id/academy/promote', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   const { team } = requireTeam(game.id, req.user);
-  const row = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=1 AND retired=0`, req.body?.athleteId, game.id, team.id);
-  if (!row) throw new Error('Jeune introuvable dans votre academy.');
+  const youthCount = W.academyProspectCount(game.id, team.id);
+  if (!req.body?.athleteId || youthCount === 0) {
+    throw new Error('Aucun jeune disponible à la promotion dans votre academy. Recrutez d’abord un jeune talent détecté (s’il y en a en pool) avant de le promouvoir.');
+  }
+  const row = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=1 AND retired=0`, req.body.athleteId, game.id, team.id);
+  if (!row) throw new Error('Aucun jeune disponible à la promotion avec cet identifiant dans votre academy.');
   const info = W.rosterInfo(game.id, team);
   if (info.count >= DIVISION_RULES[team.division].max) throw new Error('Effectif professionnel plein.');
   const a = W.athleteFromRow(row);
   if (a.country !== team.country && info.foreign >= MAX_FOREIGN) throw new Error(`Limite de ${MAX_FOREIGN} coureurs étrangers atteinte.`);
   a.academy = 0;
   a.teamId = team.id;
+  W.applyTransferLock(a, W.gameClockMs(game));
   W.saveAthleteState(a);
   W.addNews(game.id, team.id, `🎓 ${a.firstName} ${a.lastName} intègre l’équipe première !`);
-  res.json({ ok: true });
+  res.json({ ok: true, message: `${a.firstName} ${a.lastName} intègre l’équipe première (inscriptible sur la liste des transferts dans 2 mois de temps de jeu).` });
 }));
 
 app.post('/api/games/:id/sponsor', auth, wrap((req, res) => {
@@ -1010,13 +1040,16 @@ app.get('/api/games/:id/market', auth, wrap((req, res) => {
   );
   const seniors = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id);
   const activeSeniors = seniors.filter((s) => !s.transfer_listed);
+  const clockMs = W.gameClockMs(game);
   const items = rows.map((r) => {
     const a = W.athleteFromRow(r);
     return {
-      ...serializeAthlete(a, { own: false, teamCountry: team.country }),
+      ...serializeAthlete(a, { own: false, teamCountry: team.country, clockMs }),
       teamId: r.team_id, teamName: r.team_name || null, teamDivision: r.team_division || null, isFree: !r.team_id,
       ownedByHuman: !!r.owner_user, foreignForMe: r.country !== team.country,
       transferListed: !!r.transfer_listed,
+      transferLockedUntil: r.transfer_locked_until || 0,
+      transferLockRemainingMs: Math.max(0, (r.transfer_locked_until || 0) - clockMs),
     };
   });
   res.json({
@@ -1035,7 +1068,7 @@ app.post('/api/games/:id/market/list', auth, wrap((req, res) => {
   let listed;
   let aiOffers = [];
   tx(() => {
-    listed = W.setAthleteTransferListed(game.id, team, athleteId, true);
+    listed = W.setAthleteTransferListed(game.id, team, athleteId, true, { game, at: W.gameClockMs(game) });
     if (game.phase === 'season') aiOffers = W.generateAiTransferOffers(game.id, team, listed);
     W.addNews(game.id, team.id, `📋 ${fullName(listed)} placé sur la liste des transferts${game.phase === 'season' ? ' (saison en cours)' : ''}.`);
   });
@@ -1055,11 +1088,11 @@ app.post('/api/games/:id/market/unlist', auth, wrap((req, res) => {
   const athleteId = req.body?.athleteId;
   let unlisted;
   tx(() => {
-    unlisted = W.setAthleteTransferListed(game.id, team, athleteId, false);
+    unlisted = W.setAthleteTransferListed(game.id, team, athleteId, false, { game, at: W.gameClockMs(game) });
     W.addNews(game.id, team.id, `📋 ${fullName(unlisted)} retiré de la liste des transferts.`);
   });
   broadcast(game.id, 'game:update', { reason: 'transfer-list' });
-  res.json({ ok: true, athleteId, listed: false, message: `${fullName(unlisted)} n’est plus sur la liste des transferts.` });
+  res.json({ ok: true, athleteId, listed: false, message: `${fullName(unlisted)} n’est plus sur la liste des transferts (il peut courir, mais ne pourra pas être relisté avant 2 mois de temps de jeu).` });
 }));
 
 app.post('/api/games/:id/market/offer', auth, wrap((req, res) => {
@@ -1090,6 +1123,7 @@ app.post('/api/games/:id/market/offer', auth, wrap((req, res) => {
       a.teamId = team.id;
       a.retained = 1;
       a.transferListed = false;
+      W.applyTransferLock(a, W.gameClockMs(game));
       W.saveAthleteState(a);
       run(`UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND status='pending'`, game.id, a.id);
       W.addNews(game.id, team.id, `✍️ Signature de l’agent libre ${fullName(a)} pour ${amount.toLocaleString('fr-FR')} €.`);
@@ -1099,87 +1133,34 @@ app.post('/api/games/:id/market/offer', auth, wrap((req, res) => {
   }
 
   const seller = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, row.team_id));
-  const sellerIsHuman = !!get(`SELECT user_id FROM members WHERE game_id=? AND team_id=? LIMIT 1`, game.id, seller.id);
-
-  if (sellerIsHuman) {
-    if (get(`SELECT id FROM offers WHERE game_id=? AND athlete_id=? AND to_team_id=? AND status='pending'`, game.id, a.id, team.id)) {
-      throw new Error('Vous avez déjà une offre en attente pour cet athlète.');
-    }
-    run(
-      `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind) VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
-      randomUUID(), game.id, a.id, seller.id, team.id, amount, game.season, now(),
-    );
-    return { ok: true, accepted: false, pending: true, message: `Offre de ${amount.toLocaleString('fr-FR')} € envoyée à ${seller.name} pour ${fullName(a)}.` };
+  const sellerIsHuman = W.isHumanTeam(game.id, seller.id);
+  const sellerRoster = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id);
+  const sellerRules = DIVISION_RULES[seller.division];
+  if (sellerRoster.length - 1 < sellerRules.min) {
+    throw new Error(`${seller.name} refuse de vendre : son effectif passerait sous le minimum de ${sellerRules.min} athlètes.`);
   }
 
-  // Club IA : accepte si l'offre est suffisante
-  const sellerRoster = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id);
-  const sortedByValue = sellerRoster.map(W.athleteFromRow).sort((x, y) => y.value - x.value);
-  const isStar = sortedByValue.slice(0, 2).some((x) => x.id === a.id);
-  const ask = Math.round(a.value * (isStar ? 1.2 : 1.0));
-  const sellerRules = DIVISION_RULES[seller.division];
-  if (sellerRoster.length - 1 < sellerRules.min) throw new Error(`${seller.name} refuse de vendre : son effectif passerait sous le minimum de ${sellerRules.min} athlètes.`);
-  if (amount < ask) throw new Error(`${seller.name} refuse : il demande au moins ${ask.toLocaleString('fr-FR')} € pour ${fullName(a)}${isStar ? ' (joueur cadre)' : ''}.`);
-  tx(() => {
-    run(`UPDATE teams SET budget=budget-? WHERE id=?`, amount, team.id);
-    run(`UPDATE teams SET budget=budget+? WHERE id=?`, amount, seller.id);
-    a.teamId = team.id;
-    a.retained = 1;
-    a.transferListed = false;
-    W.saveAthleteState(a);
-    run(`UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND status='pending'`, game.id, a.id);
-    run(
-      `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind) VALUES (?,?,?,?,?,?,'accepted',?,?,'transfer')`,
-      randomUUID(), game.id, a.id, seller.id, team.id, amount, game.season, now(),
-    );
-    W.addNews(game.id, team.id, `✍️ Transfert conclu : ${fullName(a)} arrive de ${seller.name} pour ${amount.toLocaleString('fr-FR')} €.`);
-  });
-  broadcast(game.id, 'game:update', { reason: 'transfer' });
-  return { ok: true, accepted: true, pending: false, message: `${seller.name} accepte ! ${fullName(a)} rejoint votre équipe pour ${amount.toLocaleString('fr-FR')} €.` };
+  const createdOffer = W.createTransferOffer(game, team, seller, a, amount);
+
+  if (sellerIsHuman) {
+    broadcast(game.id, 'game:update', { reason: 'offer' });
+    return { ok: true, accepted: false, pending: true, offerId: createdOffer.id, message: `Offre de ${amount.toLocaleString('fr-FR')} € envoyée à ${seller.name} pour ${fullName(a)}. Le club peut accepter, refuser ou négocier.` };
+  }
+
+  // Club IA vendeur : répond immédiatement (accepte, contre-propose ou refuse) — négociation possible.
+  const aiRes = W.aiRespondToTransferOffer(game, createdOffer.id);
+  broadcast(game.id, 'game:update', { reason: aiRes.accepted ? 'transfer' : 'offer' });
+  return { ...aiRes, offerId: createdOffer.id, pending: !aiRes.accepted && !aiRes.rejected };
 }));
 
 app.post('/api/games/:id/offers/:offerId/respond', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   const { team } = requireTeam(game.id, req.user);
-  const offer = get(`SELECT * FROM offers WHERE id=? AND game_id=?`, req.params.offerId, game.id);
-  if (!offer || offer.status !== 'pending') throw new Error('Offre introuvable ou déjà traitée.');
-  if (offer.from_team_id !== team.id) throw new Error('Seul le club vendeur peut répondre à cette offre.');
-  const accept = !!req.body?.accept;
-  if (!accept) {
-    run(`UPDATE offers SET status='rejected' WHERE id=?`, offer.id);
-    broadcast(game.id, 'game:update', { reason: 'offer' });
-    return { ok: true, accepted: false };
-  }
-  const athleteRow = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND retired=0 AND academy=0`, offer.athlete_id, game.id, team.id);
-  if (!athleteRow) throw new Error('L’athlète n’appartient plus à votre équipe.');
-  if (game.phase === 'season' && !athleteRow.transfer_listed) throw new Error('Cet athlète n’est plus sur la liste des transferts.');
-  const a = W.athleteFromRow(athleteRow);
-  const buyer = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, offer.to_team_id));
-  if (!buyer) throw new Error('Club acheteur introuvable.');
-  if (buyer.budget < offer.amount) throw new Error(`${buyer.name} n’a plus les moyens de payer ${offer.amount.toLocaleString('fr-FR')} €.`);
-  const buyerRoster = all(`SELECT country, transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, buyer.id);
-  const buyerActive = buyerRoster.filter((x) => !x.transfer_listed);
-  if (buyerActive.length >= DIVISION_RULES[buyer.division].max) throw new Error(`${buyer.name} a un effectif plein.`);
-  const foreign = buyerRoster.filter((x) => x.country !== buyer.country).length;
-  if (a.country !== buyer.country && foreign >= MAX_FOREIGN) throw new Error(`${buyer.name} a atteint sa limite de joueurs étrangers.`);
-  const sellerRoster = all(`SELECT transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id);
-  if (sellerRoster.length - 1 < DIVISION_RULES[team.division].min) throw new Error(`Vendre ${fullName(a)} ferait passer votre effectif sous le minimum de ${DIVISION_RULES[team.division].min} athlètes.`);
-  tx(() => {
-    run(`UPDATE offers SET status='accepted' WHERE id=?`, offer.id);
-    run(`UPDATE teams SET budget=budget+? WHERE id=?`, offer.amount, team.id);
-    run(`UPDATE teams SET budget=budget-? WHERE id=?`, offer.amount, buyer.id);
-    a.teamId = buyer.id;
-    a.retained = 1;
-    a.transferListed = false;
-    W.saveAthleteState(a);
-    W.addNews(game.id, team.id, `💰 ${fullName(a)} vendu à ${buyer.name} pour ${offer.amount.toLocaleString('fr-FR')} €.`);
-    const buyerHuman = get(`SELECT user_id FROM members WHERE game_id=? AND team_id=?`, game.id, buyer.id);
-    if (buyerHuman) W.addNews(game.id, buyer.id, `✍️ ${fullName(a)} vous rejoint depuis ${team.name} pour ${offer.amount.toLocaleString('fr-FR')} €.`);
-  });
-  // Les autres offres en attente pour ce joueur deviennent caduques
-  run(`UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND status='pending'`, game.id, a.id);
-  broadcast(game.id, 'game:update', { reason: 'transfer' });
-  res.json({ ok: true, accepted: true });
+  const body = req.body || {};
+  const decision = body.decision || (body.accept ? 'accept' : 'reject');
+  const out = W.respondToTransferOffer(game, team, req.params.offerId, decision, body.amount);
+  broadcast(game.id, 'game:update', { reason: out.accepted ? 'transfer' : 'offer' });
+  res.json(out);
 }));
 
 // ---------------------------------------------------------------------------

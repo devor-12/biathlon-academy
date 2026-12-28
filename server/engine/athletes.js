@@ -265,7 +265,8 @@ export function applyStageParticipation(a, { brought = false, status = null } = 
     mood = (STAGE_BROUGHT_MORALE[st] ?? -0.5) * scale;
   } else {
     mood = (STAGE_HOME_MORALE[st] ?? 0) * scale;
-    const recoveryBonus = clamp(1.6 + (a.attrs?.recovery ?? 50) / 100, 1.8, 3.0);
+    // Rester à domicile permet une récupération nettement plus forte qu'en déplacement.
+    const recoveryBonus = clamp(3.4 + (a.attrs?.recovery ?? 50) / 60, 3.8, 5.6);
     const traitFactor = hasTrait(a, 'travailleur') ? 0.75 : 1;
     a.fatigue = clamp(round1((a.fatigue ?? 0) - recoveryBonus * traitFactor), 0, 100);
   }
@@ -277,7 +278,7 @@ export function applyStageParticipation(a, { brought = false, status = null } = 
 // Développement hebdomadaire (après chaque semaine de course) et à l'intersaison.
 // Le plan d'entraînement individuel (intensité + axe) pilote la progression et la récupération.
 export function developWeekly(a, opts) {
-  const { rng, infra = {}, raced = true } = opts;
+  const { rng, infra = {}, raced = true, traveled = raced } = opts;
   const plan = normalizeTraining(opts.plan || { intensity: opts.intensity ?? 1, focus: opts.focus || 'equilibre' });
   const focus = TRAINING_FOCUSES[plan.focus] || TRAINING_FOCUSES.equilibre;
   const hidden = a.hidden;
@@ -318,17 +319,20 @@ export function developWeekly(a, opts) {
     }
   }
 
-  // Récupération / fatigue (caractéristique Récupération + infrastructure + plan individuel)
-  // Récupération volontairement mesurée pour que la fatigue évolue progressivement.
+  // Récupération / fatigue (caractéristique Récupération + infrastructure + plan individuel).
+  // La récupération est plus rapide qu'auparavant, avec un bonus net les semaines sans course
+  // (athlètes restés à domicile ou laissés au repos).
   const recoveryAttr = a.attrs.recovery ?? 50;
-  let recovery = 6 + 2.5 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.11;
+  let recovery = 6.5 + 2.5 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.12;
   if (plan.intensity === 2) recovery -= 2;
-  else if (plan.intensity === 0) recovery += 1.5;
+  else if (plan.intensity === 0) recovery += 2;
   recovery += (focus.recoveryBonus || 0) * 0.65;
   if (hasTrait(a, 'travailleur')) recovery -= 1.5;
   if (hasTrait(a, 'jovial')) recovery += 1.5;
   if (hasTrait(a, 'stable')) recovery += 0.75;
   if (!raced) recovery += 0.75;
+  // Un remplaçant en déplacement récupère moins qu'un athlète resté au club.
+  if (!traveled) recovery += 3.75;
   a.fatigue = clamp(round1(a.fatigue - recovery), 0, 100);
 
   if (a.morale == null) a.morale = a.teamConf ?? 50;
@@ -357,7 +361,7 @@ export function ageOffseason(a, rng) {
       infra: { training: 1, shooting: 1, gym: 1, recovery: 2 }, raced: false,
     });
   }
-  a.fatigue = clamp(round1(a.fatigue - 15 - ((a.attrs.recovery ?? 50) - 50) * 0.1), 0, 100);
+  a.fatigue = clamp(round1(a.fatigue - 20 - ((a.attrs.recovery ?? 50) - 50) * 0.12), 0, 100);
   a.seasonRaces = 0;
   a.seasonPoints = 0;
   a.value = computeValue(a);
