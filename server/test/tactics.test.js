@@ -42,37 +42,95 @@ const seg = course.segments[0];
   assert(sim.skiEnergyDrain(back, seg) > 0, 'un effort maximal consomme même dans les skis');
 }
 
-// Un coureur disposant de réserves attaque, dépense son énergie et se rapproche.
+// Des coureurs frais se relaient, puis le précédent meneur se remet dans les skis.
 {
   const sim = pair();
   const [front, back] = sim.runners;
-  sim.setEffort(front.athleteId, { min: 60, max: 60 });
-  back.energy = 95;
+  front.energy = back.energy = 95;
   sim.step(0.5);
-  assert.equal(back.tactic, 'attack');
-  const until = back.tacticUntil;
-  const cooldown = back.nextAttackAt;
-  for (let i = 0; i < 30; i++) sim.step(0.5);
-  assert(back.dist > front.dist, 'attaque et dépassement du skieur devant');
-  assert(back.energy < 95);
-  assert.equal(back.tactic, 'attack', 'attaque maintenue sur plusieurs ticks');
-  sim.t = until + 0.1;
-  sim.autoEffort(back, seg);
-  assert.notEqual(back.tactic, 'attack');
-  assert.equal(back.nextAttackAt, cooldown);
-  assert(cooldown > sim.t);
+  assert.equal(front.tactic, 'pull');
+  assert.equal(back.tactic, 'follow', 'pas d’attaque immédiate dans un groupe coopératif');
+  let tookRelay = false, yielded = false, recoveredInDraft = false, swappedBack = false;
+  for (let i = 0; i < 300; i++) {
+    sim.step(0.5);
+    tookRelay ||= back.tactic === 'takeRelay';
+    yielded ||= front.tactic === 'yieldRelay';
+    recoveredInDraft ||= back.dist > front.dist && front.draft > 0 && front.tactic === 'follow';
+    swappedBack ||= recoveredInDraft && front.tactic === 'takeRelay';
+    assert(front.tactic !== 'attack' && back.tactic !== 'attack', 'un groupe qui se relaie évite les attaques de non-collaboration');
+    if (swappedBack) break;
+  }
+  assert(tookRelay && yielded && recoveredInDraft && swappedBack, 'relais et retour dans les skis dans les deux sens');
 }
 
-// Le coureur de tête accélère aussi lorsqu'un rival est dans ses skis.
-{
+// Pas de volontaire : attendre quelques centaines de mètres avant d’attaquer.
+function unwillingPair() {
   const sim = pair();
-  const [front, back] = sim.runners;
-  front.energy = 95;
-  back.energy = 25;
-  for (let i = 0; i < 30; i++) sim.step(0.5);
+  sim.runners[0].energy = 95;
+  sim.runners[1].energy = 25;
+  return sim;
+}
+{
+  const sim = unwillingPair();
+  const [front] = sim.runners;
+  const start = front.dist;
+  sim.step(0.5);
+  assert.equal(front.tactic, 'pull');
+  for (let i = 0; i < 250 && front.tactic !== 'attack'; i++) {
+    if (front.dist - start < 300) assert.notEqual(front.tactic, 'attack');
+    sim.step(0.5);
+  }
   assert.equal(front.tactic, 'attack');
-  assert(front.dist - back.dist > 8);
-  assert.notEqual(back.tactic, 'attack', 'un coureur sans réserves ne lance pas une attaque');
+  assert(front.dist - start >= 300);
+  assert(front.effort >= 0.9 && front.effort <= 1);
+  assert.equal(front.attackReason, 'uncooperative');
+  front.shortEnergy = 41;
+  sim.step(5);
+  assert.notEqual(front.tactic, 'attack', 'abandon à 40 % même lors d’un grand pas de simulation');
+  assert(front.effort <= 0.6 && front.shortEnergy >= 40);
+  assert(front.nextAttackAt > sim.t, 'délai de récupération avant une autre attaque');
+}
+
+// Une attaque réussie n’épuise pas inutilement le coureur après la cassure.
+{
+  const sim = unwillingPair();
+  const [front, back] = sim.runners;
+  sim.step(0.5);
+  front.pullStartDist = front.dist - 310;
+  sim.step(0.5);
+  assert.equal(front.tactic, 'attack');
+  back.dist = front.dist - 45;
+  sim.step(0.5);
+  assert.notEqual(front.tactic, 'attack');
+  assert.equal(front.attackReason, null);
+}
+
+// Les athlètes contrôlés par un joueur ne se portent pas volontaires automatiquement.
+{
+  const sim = unwillingPair();
+  const [front, back] = sim.runners;
+  back.playerControlled = true;
+  back.energy = 95;
+  sim.step(0.5);
+  front.pullStartDist = front.dist - 310;
+  sim.step(0.5);
+  assert.notEqual(back.tactic, 'takeRelay');
+  assert.equal(front.tactic, 'attack');
+}
+
+// Les groupes se séparent au-delà de l’aspiration, sans conserver l’attente d’un ancien relais.
+{
+  const sim = unwillingPair();
+  const [front, back] = sim.runners;
+  sim.step(0.5);
+  front.pullStartDist = front.dist - 250;
+  back.dist = front.dist - 200;
+  sim.step(0.5);
+  assert.equal(front.pullStartDist, null);
+  back.dist = front.dist - 5;
+  sim.step(0.5);
+  assert.notEqual(front.tactic, 'attack');
+  assert(front.dist - front.pullStartDist < 10);
 }
 
 // Une petite cassure est comblée ; un adversaire trop loin n'entraîne pas une poursuite coûteuse.
@@ -100,6 +158,38 @@ const seg = course.segments[0];
   assert.equal(back.tactic, 'manual');
 }
 
+// Le minimum s’applique hors aspiration, même si un skieur est visible devant.
+for (const gap of [0, 0.3, 25, 25.1, 45, 80, 100]) {
+  const sim = pair();
+  const [front, back] = sim.runners;
+  front.dist = back.dist + gap;
+  sim.setEffort(front.athleteId, 90);
+  sim.setEffort(back.athleteId, { min: 45, max: 95 });
+  sim.step(0.5);
+  assert.equal(back.effort, 0.45, `hors aspiration à ${gap} m : le maximum ne provoque aucune poursuite`);
+}
+{
+  const sim = pair();
+  const [front, back] = sim.runners;
+  sim.setEffort(front.athleteId, 90);
+  sim.setEffort(back.athleteId, { min: 45, max: 95 });
+  sim.step(0.5);
+  assert(back.draft > 0 && back.effort > 0.45 && back.effort <= 0.95, 'la plage min/max est utilisée dans les skis');
+  front.dist = back.dist + 40;
+  sim.step(0.5);
+  assert.equal(back.effort, 0.45, 'retour immédiat au minimum à la sortie de l’aspiration');
+}
+// Même contrat pour une plage reçue en course à départs échelonnés ; un curseur unique reste fixe.
+{
+  const sim = new RaceSim({ race: { type: 'sprint' }, course, entrants: [entrant('a')], rng: createRng(1) });
+  sim.setEffort('a', { min: 45, max: 95 });
+  sim.step(0.5);
+  assert.equal(sim.runners[0].effort, 0.45);
+  sim.setEffort('a', 80);
+  sim.step(0.5);
+  assert.equal(sim.runners[0].effort, 0.8);
+}
+
 // La décision dépend de sa propre réserve et de l'allure visible, sans lire les réserves du rival.
 {
   const sim = pair();
@@ -110,4 +200,4 @@ const seg = course.segments[0];
   front.energy = 1; front.fatigue = 99;
   assert.equal(sim.autoEffort(back, seg), before);
 }
-console.log('✓ Suivi, récupération en aspiration, attaques, décrochage, cooldown et commandes manuelles');
+console.log('✓ Effort minimum hors aspiration, relais coopératifs, attaques sans collaboration et abandon à 40 %');

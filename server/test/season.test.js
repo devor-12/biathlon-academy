@@ -250,11 +250,14 @@ assert(blocked, 'un effectif incomplet empêche de démarrer la saison suivante'
 // Reconstruire un effectif valide et démarrer saison 2
 const teamAfter = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, team.id));
 const rules2 = (await import('../engine/data.js')).DIVISION_RULES[teamAfter.division];
-for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=0`, game.id, team.id)) {
+let retainedCount = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=1`, game.id, team.id).c;
+for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=0 ORDER BY value DESC`, game.id, team.id)) {
+  if (retainedCount >= rules2.max) break;
   run(`UPDATE teams SET budget=budget-? WHERE id=?`, Math.round(row.value * 0.06), team.id);
   run(`UPDATE athletes SET retained=1 WHERE id=?`, row.id);
+  retainedCount++;
 }
-let rosterNow = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id);
+let rosterNow = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=1`, game.id, team.id);
 const freePool = all(`SELECT * FROM athletes WHERE game_id=? AND team_id IS NULL AND academy=0 AND retired=0 ORDER BY value ASC`, game.id);
 for (const fa of freePool) {
   if (rosterNow.length >= rules2.min) break;
@@ -263,7 +266,7 @@ for (const fa of freePool) {
   if (fa.country !== t.country && foreign >= 2) continue;
   run(`UPDATE teams SET budget=budget-? WHERE id=?`, fa.value, team.id);
   run(`UPDATE athletes SET team_id=?, retained=1 WHERE id=?`, team.id, fa.id);
-  rosterNow = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, team.id);
+  rosterNow = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=1`, game.id, team.id);
 }
 const cal2Check = W.startNextSeason(game.id);
 const g2 = W.getGame(game.id);
@@ -964,6 +967,10 @@ if (pendingRace) {
     advGame.id, advTeam.country, advTeam.division,
   );
   assert(!!speedRace, 'une course à départ échelonné disponible pour le test de vitesse');
+  const readyEntrants = RS.buildEntrants(speedRace, JSON.parse(speedRace.course));
+  const managedTeams = W.humanTeamIds(advGame.id);
+  assert(readyEntrants.some((e) => e.playerControlled) && readyEntrants.some((e) => !e.playerControlled)
+    && readyEntrants.every((e) => e.playerControlled === managedTeams.has(e.teamId)), 'tactiques de relais : équipes humaines distinguées des équipes IA');
   const liveStart = RS.startRace({ raceId: speedRace.id, mode: 'live' });
   assert(liveStart.live === true && liveStart.speed === 1, 'course live : démarrage en ×1');
   const liveInfo0 = RS.getLiveInfo(speedRace.id, advTeam.id);
@@ -988,6 +995,23 @@ if (pendingRace) {
   const d24 = t2Live - t1Live;
   assert(d24 >= 2 && d24 <= 4 && Math.abs(d24 * 2 - Math.round(d24 * 2)) < 1e-6, `vitesse ×4 : pas de 0,5 s multipliés par 4 par tick (${t1Live} → ${t2Live})`);
   assert(ioEvents.some((e) => e.ev === 'race:tick' && e.payload.raceId === speedRace.id && e.payload.speed === 4), 'les ticks live diffusent la vitesse ×4');
+  assert(!RS.applyPause({ raceId: speedRace.id, userId: 'inconnu', paused: true }).ok, 'pause refusée pour un non-membre');
+  assert(!RS.applyPause({ raceId: speedRace.id, userId: 'u1', paused: 'true' }).ok, 'état de pause invalide refusé');
+  const pause = RS.applyPause({ raceId: speedRace.id, userId: 'u1', paused: true });
+  assert(pause.ok && pause.paused && pause.speed === 4 && pause.pauseVersion === 1, 'pause acceptée sans modifier la vitesse');
+  const frozen = RS.getLiveInfo(speedRace.id, advTeam.id);
+  assert(frozen.paused && RS.startRace({ raceId: speedRace.id, mode: 'live' }).paused, 'pause conservée lors d’une reprise du direct');
+  assert(ioEvents.some((e) => e.ev === 'race:pause' && e.payload.paused && e.payload.pauseVersion === 1), 'pause diffusée à tous les spectateurs');
+  assert(RS.applyPause({ raceId: speedRace.id, userId: 'u1', paused: true }).pauseVersion === 1, 'commande de pause idempotente');
+  await sleep(520);
+  const still = RS.getLiveInfo(speedRace.id, advTeam.id);
+  assert(still.snapshot.t === frozen.snapshot.t && JSON.stringify(still.snapshot.r) === JSON.stringify(frozen.snapshot.r)
+    && JSON.stringify(still.snapshot.energies) === JSON.stringify(frozen.snapshot.energies), 'pause : temps, positions, tirs et énergies figés');
+  const resume = RS.applyPause({ raceId: speedRace.id, userId: 'u1', paused: false });
+  assert(resume.ok && !resume.paused && resume.speed === 4 && resume.pauseVersion === 2, 'reprise à la même vitesse, version de pause incrémentée');
+  await sleep(260);
+  const resumed = RS.getLiveInfo(speedRace.id);
+  assert(resumed.snapshot.t > still.snapshot.t && resumed.snapshot.t - still.snapshot.t <= 4, 'reprise sans rattraper le temps de pause');
   assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 8 }).ok === true, 'passage en ×8 accepté');
   assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 16 }).ok === true, 'passage en ×16 accepté');
   assert(RS.applySpeed({ raceId: speedRace.id, userId: 'u1', speed: 32 }).ok === false, 'vitesse ×32 refusée');

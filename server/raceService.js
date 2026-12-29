@@ -145,6 +145,7 @@ export function buildEntrants(race, course) {
   }
 
   const entrants = [];
+  const managedTeams = humanTeamIds(race.game_id);
   let bib = 1;
   for (const team of teams) {
     const regIds = getStageRegistration(race.game_id, race.season, race.event_index, team.id);
@@ -196,7 +197,7 @@ export function buildEntrants(race, course) {
         fatigue: a.fatigue, confShort: a.confShort, confLong: a.confLong, teamConf: a.teamConf, morale: a.morale ?? a.teamConf,
         value: a.value, salary: a.salary,
         seasonPoints: a.seasonPoints, careerPoints: a.careerPoints, seasonRaces: a.seasonRaces, careerRaces: a.careerRaces,
-        retained: a.retained, autoBias: tacticBias(tactic), startAt: startAt(a),
+        retained: a.retained, playerControlled: managedTeams.has(team.id), autoBias: tacticBias(tactic), startAt: startAt(a),
       });
     };
     if (race.type === 'relay') selected.slice(0, 4).forEach((a, leg) => pushEntrant(a, leg));
@@ -452,8 +453,32 @@ export function getLiveInfo(raceId, viewerTeamId = null) {
     raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: raceEntrantMeta(l.sim, viewerTeamId),
     // Lecture non destructive : les événements en attente seront diffusés au prochain tick
     // (et ne sont pas volés par une simple synchronisation REST / reprise mobile).
-    snapshot: l.sim.snapshot(false), live: true, speed: l.speed || 1,
+    snapshot: raceSnapshotFor(l.sim, l.sim.snapshot(false), viewerTeamId), live: true, speed: l.speed || 1, paused: !!l.paused, pauseVersion: l.pauseVersion || 0,
   };
+}
+
+// Les snapshots internes gardent les réserves nécessaires à la simulation.
+// Aucun niveau d’énergie adverse ne doit sortir par REST ou le canal public.
+export function raceSnapshotFor(sim, snapshot, viewerTeamId = null) {
+  const ownKeys = new Set(sim.runners.filter((r) => viewerTeamId && r.teamId === viewerTeamId).map((r) => r.key));
+  return {
+    ...snapshot,
+    r: snapshot.r.map((row) => ownKeys.has(row[0]) ? [...row] : row.map((value, i) => i === 3 ? null : value)),
+    energies: Object.fromEntries(Object.entries(snapshot.energies || {}).filter(([key]) => ownKeys.has(key))),
+  };
+}
+
+export function broadcastRaceTick(sim, snapshot, speed = 1, paused = false, pauseVersion = 0) {
+  if (!ioRef) return;
+  const raceId = sim.race.id, gameId = sim.race.game_id;
+  ioRef.to(`game:${gameId}`).emit('race:tick', { raceId, ...raceSnapshotFor(sim, snapshot), speed, paused, pauseVersion });
+  // L'appartenance est relue à chaque diffusion : un changement d'équipe ne
+  // laisse pas d'accès aux réserves de l'ancienne équipe sur une socket ouverte.
+  const byTeam = new Map();
+  for (const member of all(`SELECT user_id, team_id FROM members WHERE game_id=? AND team_id IS NOT NULL`, gameId)) {
+    if (!byTeam.has(member.team_id)) byTeam.set(member.team_id, raceSnapshotFor(sim, snapshot, member.team_id).energies);
+    ioRef.to(`user:${member.user_id}`).emit('race:energies', { raceId, t: snapshot.t, energies: byTeam.get(member.team_id) });
+  }
 }
 
 export function isRaceLive(raceId) {
@@ -548,7 +573,7 @@ export function startRace({ raceId, mode }) {
   if (race.season !== game.season) throw new Error('Cette course appartient à une saison terminée.');
   if (race.status === 'finished') throw new Error('Cette course est déjà terminée.');
   if (live.has(raceId)) {
-    return { live: true, alreadyLive: true, speed: live.get(raceId).speed || 1 };
+    return { live: true, alreadyLive: true, speed: live.get(raceId).speed || 1, paused: !!live.get(raceId).paused, pauseVersion: live.get(raceId).pauseVersion || 0 };
   }
   assertRacePrerequisites(race);
   const { sim, entrants, course } = makeSim(race);
@@ -565,20 +590,21 @@ export function startRace({ raceId, mode }) {
   }
   run(`UPDATE races SET status='live' WHERE id=?`, raceId);
   const meta = raceEntrantMeta(sim, null);
-  const entry = { sim, raceId, gameId: race.game_id, timer: null, speed: 1 };
+  const entry = { sim, raceId, gameId: race.game_id, timer: null, speed: 1, paused: false, pauseVersion: 0 };
   live.set(raceId, entry);
   if (ioRef) {
     ioRef.to(`game:${race.game_id}`).emit('race:started', { raceId, gameId: race.game_id });
-    ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...sim.snapshot(), speed: entry.speed });
+    broadcastRaceTick(sim, sim.snapshot(), entry.speed);
   }
   entry.timer = setInterval(() => {
     try {
+      if (entry.paused) return;
       // Contrat de timing : tick fixe de 200 ms et pas de course subdivisé de
       // 0,5 s (1/10 de 5 s). x2/x4/x8/x16 enchaînent 2/4/8/16 pas de 0,5 s.
       const steps = entry.speed || 1;
       for (let i = 0; i < steps && !sim.done; i++) sim.step(LIVE_DT);
       const snap = sim.snapshot();
-      if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:tick', { raceId, ...snap, speed: entry.speed || 1 });
+      broadcastRaceTick(sim, snap, entry.speed || 1, entry.paused, entry.pauseVersion);
       if (sim.done) {
         clearInterval(entry.timer);
         live.delete(raceId);
@@ -601,10 +627,27 @@ export function startRace({ raceId, mode }) {
       if (ioRef) ioRef.to(`game:${race.game_id}`).emit('race:error', { raceId, message: 'Erreur pendant la course.' });
     }
   }, TICK_MS);
-  return { live: true, alreadyLive: false, meta, course, type: race.type, speed: entry.speed };
+  return { live: true, alreadyLive: false, meta, course, type: race.type, speed: entry.speed, paused: entry.paused, pauseVersion: entry.pauseVersion };
 }
 
 // Vitesse de diffusion d'une course en direct : x1 / x2 / x4 / x8 / x16 (contrôle serveur).
+export function applyPause({ raceId, userId, paused }) {
+  const entry = live.get(raceId);
+  if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };
+  const member = get(`SELECT * FROM members WHERE game_id=? AND user_id=?`, entry.gameId, userId);
+  if (!member) return { ok: false, error: 'Vous n’êtes pas membre de cette partie.' };
+  if (typeof paused !== 'boolean') return { ok: false, error: 'État de pause invalide.' };
+  if (entry.paused !== paused) {
+    entry.paused = paused;
+    entry.pauseVersion++;
+    if (ioRef) {
+      ioRef.to(`game:${entry.gameId}`).emit('race:pause', { raceId, paused, speed: entry.speed, pauseVersion: entry.pauseVersion });
+      broadcastRaceTick(entry.sim, entry.sim.snapshot(), entry.speed, paused, entry.pauseVersion);
+    }
+  }
+  return { ok: true, paused: entry.paused, speed: entry.speed, pauseVersion: entry.pauseVersion };
+}
+
 export function applySpeed({ raceId, userId, speed, multiplier }) {
   const entry = live.get(raceId);
   if (!entry) return { ok: false, error: 'Course terminée ou introuvable.' };

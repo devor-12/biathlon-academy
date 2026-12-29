@@ -10,8 +10,6 @@ const has = (r, t) => r.character.includes(t);
 // Aspiration : on reste dans les skis d'un skieur devant (0 à 25 m).
 const DRAFT_MAX_GAP = 25;
 const DRAFT_FULL_GAP = 5;
-// En course de peloton, on essaie de rester dans les skis du skieur devant jusqu'à 100 m.
-const PACK_FOLLOW_RANGE = 100;
 const PACK_TARGET_GAP = 5;
 
 // Chronos de course affichés au 1/10 de seconde : hh:mm:ss.d
@@ -170,6 +168,16 @@ export class RaceSim {
       speed: 0,
       effort: base,
       manual: false,
+      playerControlled: !!e.playerControlled,
+      groupRole: null,
+      paceGroup: null,
+      pullStartDist: null,
+      relayIncomingKey: null,
+      relayIncomingSince: 0,
+      nextPullAt: 0,
+      attackReason: null,
+      attackRivals: [],
+      recoverAfterAttack: false,
       manualEffort: 0.7,
       manualMin: 0.6,
       manualMax: 0.9,
@@ -287,9 +295,73 @@ export class RaceSim {
     return segs[idx];
   }
 
+  relayWilling(r) {
+    // Chaque volontaire décide à partir de ses propres réserves ; le meneur
+    // ne compare jamais les niveaux d'énergie cachés de ses adversaires.
+    return !r.manual && !r.playerControlled && this.t >= r.nextPullAt
+      && r.energy >= 58 && r.shortEnergy >= 75 && !r.recoverAfterAttack && r.tactic !== 'attack';
+  }
+
+  updatePaceGroups(moving) {
+    for (const r of this.runners) { r.paceGroup = null; r.groupRole = null; }
+    let group = [];
+    const assign = () => {
+      if (group.length < 2) return;
+      const leader = group[0];
+      const state = { members: group, leader };
+      for (const r of group) { r.paceGroup = state; r.groupRole = 'follow'; }
+      if (leader.pullStartDist == null) leader.pullStartDist = leader.dist;
+      leader.groupRole = 'pull';
+      let incoming = group.find((r) => r.key === leader.relayIncomingKey && r !== leader);
+      if (incoming && (incoming.manual || incoming.playerControlled || incoming.energy < 35 || incoming.shortEnergy < 45
+        || this.t - leader.relayIncomingSince > 35)) {
+        incoming.nextPullAt = this.t + 60;
+        incoming = null;
+      }
+      if (!incoming && leader.tactic !== 'attack' && (leader.dist - leader.pullStartDist >= 120 || leader.shortEnergy < 45)) {
+        incoming = group.slice(1).find((r) => leader.dist - r.dist <= DRAFT_MAX_GAP && this.relayWilling(r));
+        if (incoming) {
+          leader.relayIncomingSince = this.t;
+          leader.nextPullAt = this.t + 30;
+        }
+      }
+      leader.relayIncomingKey = incoming?.key || null;
+      if (incoming && !leader.attackReason && leader.tactic !== 'attack') {
+        incoming.groupRole = 'takeRelay';
+        leader.groupRole = 'yieldRelay';
+      }
+    };
+    for (const r of moving) {
+      if (group.length && group.at(-1).dist - r.dist > DRAFT_MAX_GAP) { assign(); group = []; }
+      group.push(r);
+    }
+    assign();
+    for (const r of this.runners) {
+      if (r.paceGroup?.leader !== r) { r.pullStartDist = null; r.relayIncomingKey = null; }
+    }
+  }
+
+  stopGroupAttack(r) {
+    r.attackReason = null;
+    r.attackRivals = [];
+    r.recoverAfterAttack = true;
+    r.nextAttackAt = this.t + 120;
+    r.pullStartDist = r.dist;
+    r.tactic = 'recover';
+    r.tacticUntil = 0;
+  }
+
   autoEffort(r, seg) {
     const frac = clamp((r.legEnd - r.dist) / this.legLen, 0, 1);
     let e = r.autoBase + r.noise + this.relayEffortBonus;
+    if (r.attackReason === 'uncooperative' && (r.shortEnergy <= 40 + 1e-8 || r.energy < 30
+      || r.attackRivals.every((rival) => rival.inRange || rival.inPenalty || rival.finished || rival.legDone || r.dist - rival.dist > 35))) {
+      this.stopGroupAttack(r);
+    }
+    if (r.recoverAfterAttack) {
+      if (r.shortEnergy < 65) { r.tactic = 'recover'; return Math.min(e, 0.6); }
+      r.recoverAfterAttack = false;
+    }
     if (r.shortEnergy < 25) {
       r.tactic = 'recover';
       r.tacticUntil = 0;
@@ -307,17 +379,44 @@ export class RaceSim {
     const baseEffort = clamp(e, 0.35, 1.0);
     const nearRange = r.stops[r.nextStopIdx] && r.stops[r.nextStopIdx].entry - r.dist < 120;
     if (frac < 0.1 || nearRange || seg.kind === 'range') {
+      if (r.attackReason) this.stopGroupAttack(r);
       r.tactic = frac < 0.1 ? 'sprint' : 'pace';
       r.tacticUntil = 0;
       return nearRange && r.shortEnergy < 85 ? Math.min(baseEffort, 0.62) : baseEffort;
+    }
+
+    if (r.attackReason === 'uncooperative') {
+      r.tactic = 'attack';
+      return clamp(0.9 + r.mental / 1000 + r.noise, 0.9, 1);
+    }
+    if (!r.playerControlled && r.paceGroup) {
+      const { leader, members } = r.paceGroup;
+      if (r.groupRole === 'takeRelay') {
+        r.tactic = 'takeRelay';
+        const pace = Math.max(1, leader.prevSpeed || leader.speed || 4.8);
+        return this.effortForSpeed(r, seg, pace + 0.65, 0.7, 0.88);
+      }
+      if (r.groupRole === 'yieldRelay') { r.tactic = 'yieldRelay'; return Math.min(baseEffort, 0.6); }
+      if (r.groupRole === 'pull') {
+        const rivals = members.filter((other) => other.teamId !== r.teamId);
+        if (r.dist - r.pullStartDist >= 300 && !r.relayIncomingKey && rivals.length
+          && this.t >= r.nextAttackAt && r.energy >= 62 && r.shortEnergy >= 75) {
+          r.attackReason = 'uncooperative';
+          r.attackRivals = rivals;
+          r.tactic = 'attack';
+          return clamp(0.9 + r.mental / 1000 + r.noise, 0.9, 1);
+        }
+        r.tactic = 'pull';
+        return baseEffort;
+      }
     }
 
     const reserve = 20 + frac * 55;
     const surplus = r.energy - reserve;
     const rivalAhead = r.ahead && r.aheadGap <= 40 && r.ahead.teamId !== r.teamId;
     const rivalBehind = r.behind && r.behindGap <= 12 && r.behind.teamId !== r.teamId;
-    if (r.tactic === 'attack' && (this.t >= r.tacticUntil || r.energy < 42 || r.shortEnergy < 30)) r.tactic = 'pace';
-    if (r.tactic !== 'attack' && this.t >= r.nextAttackAt && frac < 0.75
+    if (r.tactic === 'attack' && (this.t >= r.tacticUntil || r.energy < 42 || r.shortEnergy <= 40)) r.tactic = 'pace';
+    if (!r.paceGroup && r.tactic !== 'attack' && this.t >= r.nextAttackAt && frac < 0.75
       && r.energy >= 62 && r.shortEnergy >= 75 && surplus > 18 && (rivalAhead || rivalBehind)) {
       r.tactic = 'attack';
       r.tacticUntil = this.t + 14 + r.mental * 0.12;
@@ -367,6 +466,9 @@ export class RaceSim {
 
   limitEnergyStep(r, seconds) {
     const rate = shortEnergyRate(r.effort);
+    if (rate < 0 && r.attackReason === 'uncooperative' && r.shortEnergy > 40 + 1e-8) {
+      return Math.min(seconds, (r.shortEnergy - 40) / -rate);
+    }
     return rate < 0 && r.shortEnergy > 1e-8 ? Math.min(seconds, r.shortEnergy / -rate) : seconds;
   }
 
@@ -379,13 +481,13 @@ export class RaceSim {
     }
   }
 
-  // Effort manuel en course de peloton : entre min et max, on cherche à rester
-  // dans les skis du skieur devant (gap cible ≈ 5 m) ; sans skieur devant, effort min.
+  // Effort manuel : entre min et max, on cherche à rester
+  // dans les skis du skieur devant (gap cible ≈ 5 m) ; hors aspiration, effort min.
   manualPackEffort(r, seg) {
     const lo = clamp(r.manualMin ?? 0.6, 0.3, 1.0);
     const hi = clamp(r.manualMax ?? 0.9, lo, 1.0);
     if (hi <= lo + 1e-6) return lo;
-    if (!r.ahead || r.aheadGap == null || r.aheadGap > PACK_FOLLOW_RANGE) return lo;
+    if (!r.ahead || r.aheadGap == null || r.aheadGap <= 0.3 + 1e-8 || r.aheadGap > DRAFT_MAX_GAP || r.draft <= 0 || r.draftBy !== r.ahead.key) return lo;
     const aheadSpeed = Math.max(2.5, r.ahead.prevSpeed || r.ahead.speed || 4.8);
     let targetSpeed = aheadSpeed;
     if (r.aheadGap > PACK_TARGET_GAP) {
@@ -667,12 +769,13 @@ export class RaceSim {
       r.aheadGap = gap;
       ahead.behind = r;
       ahead.behindGap = gap;
-      if (gap > 0.3 && gap <= DRAFT_MAX_GAP) {
+      if (gap > 0.3 + 1e-8 && gap <= DRAFT_MAX_GAP) {
         r.draft = gap <= DRAFT_FULL_GAP ? 1 : clamp((DRAFT_MAX_GAP - gap) / (DRAFT_MAX_GAP - DRAFT_FULL_GAP), 0, 1);
         r.draftBy = ahead.key;
       }
     }
 
+    this.updatePaceGroups(moving);
     for (const r of this.runners) r.prevSpeed = r.speed;
 
     for (const r of this.runners) {
@@ -735,7 +838,7 @@ export class RaceSim {
         }
         const seg = this.segmentFor(r);
         r.effort = r.manual
-          ? (this.pack ? this.manualPackEffort(r, seg) : clamp(r.manualEffort, 0.3, 1.0))
+          ? this.manualPackEffort(r, seg)
           : this.autoEffort(r, seg);
         r.effort = this.limitEffort(r, r.effort, curT);
         avail = this.limitEnergyStep(r, avail);
@@ -829,6 +932,15 @@ export class RaceSim {
     return this.results();
   }
 
+  resetTacticalCommitment(r) {
+    r.attackReason = null;
+    r.attackRivals = [];
+    r.recoverAfterAttack = false;
+    r.pullStartDist = null;
+    r.relayIncomingKey = null;
+    r.relayIncomingSince = 0;
+  }
+
   setEffort(athleteId, effort, opts = {}) {
     const rs = this.runners.filter((r) => r.athleteId === athleteId);
     if (!rs.length) return false;
@@ -842,7 +954,7 @@ export class RaceSim {
     const rawMax = optMax ?? objMax;
     const isAuto = (spec === null || spec === undefined || spec === 'auto') && rawMin === undefined && rawMax === undefined;
     if (isAuto) {
-      for (const r of rs) { r.manual = false; r.tactic = 'pace'; r.tacticUntil = 0; }
+      for (const r of rs) { this.resetTacticalCommitment(r); r.manual = false; r.tactic = 'pace'; r.tacticUntil = 0; }
       return true;
     }
     if (rawMin !== undefined || rawMax !== undefined) {
@@ -852,6 +964,7 @@ export class RaceSim {
       const lo = clamp(nMin / 100, 0.3, 1.0);
       const hi = clamp(Math.max(nMax / 100, lo), lo, 1.0);
       for (const r of rs) {
+        this.resetTacticalCommitment(r);
         r.manual = true;
         r.tactic = 'manual';
         r.tacticUntil = 0;
@@ -865,14 +978,13 @@ export class RaceSim {
     if (!Number.isFinite(value)) return false;
     const v = clamp(value / 100, 0.3, 1.0);
     for (const r of rs) {
+      this.resetTacticalCommitment(r);
       r.manual = true;
       r.tactic = 'manual';
       r.tacticUntil = 0;
       r.manualEffort = v;
-      if (this.pack) {
-        r.manualMin = v;
-        r.manualMax = v;
-      }
+      r.manualMin = v;
+      r.manualMax = v;
     }
     return true;
   }

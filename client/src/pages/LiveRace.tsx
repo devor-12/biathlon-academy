@@ -1,3 +1,6 @@
+import { createRacePresentationClock } from '../racePresentationClock.js';
+import { turnLaneOffset } from '../../../shared/trackLane.js';
+import { placePenaltyLoop } from '../../../shared/penaltyLoop.js';
 import { closeCourse, loopControlPoints, timingPoints } from '../../../shared/course.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
@@ -169,14 +172,14 @@ function ShootTargets({ session, now, large = false }: { session: any; now: numb
   );
 }
 
-function ShootingSim({ session }: { session: any }) {
+function ShootingSim({ session, presentationClock }: { session: any; presentationClock: any }) {
   const [, forceTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => forceTick((x) => (x + 1) % 100000), 50);
     return () => clearInterval(id);
   }, [session?.id]);
   if (!session) return null;
-  const now = performance.now();
+  const now = presentationClock.now();
   const prog = shootProgress(session, now);
   return (
     <div className="shoot-sim">
@@ -195,13 +198,13 @@ function ShootingSim({ session }: { session: any }) {
   );
 }
 
-function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect }: any) {
+function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect, presentationClock }: any) {
   const [, forceTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => forceTick((x) => (x + 1) % 100000), 70);
     return () => clearInterval(id);
   }, []);
-  const now = performance.now();
+  const now = presentationClock.now();
   const infos = snapshot?.shooting || {};
   const itemsByKey = new Map<string, any>();
   for (const row of rows || []) {
@@ -324,7 +327,7 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -424,7 +427,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
     const addLoopRibbon = (segments: any[], halfWidth: number, colorOverride?: string, flatY?: number) => {
       for (const s of segments) {
-        const steps = Math.max(2, Math.ceil((s.len || 1) / 12));
+        // Un maillage fin suit la courbe dans les épingles au lieu de couper
+        // leur intérieur avec de longues cordes droites.
+        const steps = Math.max(2, Math.ceil(s.len || 1));
         const base = new THREE.Color(colorOverride || KIND_COLORS[s.kind] || '#e2e8f0');
         const dark = base.clone().multiplyScalar(0.5);
         const depth = 2.2;
@@ -597,21 +602,29 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
       // --- Boucle de pénalité (150 m) accolée au pas de tir, sauf en individuel ---
       if (penaltyLen > 0) {
-        // La boucle part et revient exactement au portique de sortie, dans son axe.
+        // Rechercher un espace libre des deux côtés du stade. Les accès restent
+        // raccordés au portique de sortie ; leur longueur s'adapte aux autres pistes.
         const pExit = pointAtU(rangeU1);
         const tExit = tangentAtU(rangeU1);
-        const nExit = normalOf(tExit);
-        if (nExit.dot(new THREE.Vector3(-pExit.x, 0, -pExit.z)) < 0) nExit.multiplyScalar(-1);
-        const centre = pExit.clone().addScaledVector(nExit, 22);
+        const trackSampleCount = Math.ceil(lapLen);
+        const trackSamples = Array.from({ length: trackSampleCount + 1 }, (_, i) => {
+          const p = pointAtU(i / trackSampleCount);
+          return [p.x, p.z];
+        });
+        const obstacles = rangeStations.flatMap((station) => [
+          { point: [station.cx, station.cz], radius: 5 },
+          ...[station.approach, station.departure].flatMap((path) => Array.from({ length: 20 }, (_, i) => {
+            const p = path.getPointAt(i / 19);
+            return { point: [p.x, p.z], radius: 2.8 };
+          })),
+        ]);
+        const placement = placePenaltyLoop({ exit: [pExit.x, pExit.z], tangent: [tExit.x, tExit.z], track: trackSamples, obstacles });
+        const centre = new THREE.Vector3(placement.center[0], 0, placement.center[1]);
         penaltyCenter = centre.clone();
         penaltyY = elevLocal(rangePrimary.start + rangePrimary.len) + 0.08;
-        const pPts = [];
-        for (let i = 0; i < 24; i++) {
-          const a = i / 24 * Math.PI * 2;
-          pPts.push(pExit.clone().addScaledVector(tExit, Math.sin(a) * 22).addScaledVector(nExit, (1 - Math.cos(a)) * 22));
-        }
+        const pPts = placement.points.map(([x, z]: number[]) => new THREE.Vector3(x, 0, z));
         penaltyCurve = new THREE.CatmullRomCurve3(pPts, true, 'centripetal');
-        penaltyCurve.arcLengthDivisions = 240;
+        penaltyCurve.arcLengthDivisions = 600;
         const buildPenaltyRibbon = (halfWidth: number, yOff: number, colorHex: string, opacity = 1, emissive = 0.55) => {
           const pos: number[] = [];
           const col: number[] = [];
@@ -951,7 +964,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const projEdge = new THREE.Vector3();
     const labelOrder: { key: string; st: any; priority: number }[] = [];
     let camInit = false;
-    let lastT = performance.now();
+    let lastT = presentationClock.now();
+    let lastFrameT = 0;
     let raf = 0;
     let lastHandoffSeq = 0;
     let handoffStart = 0;
@@ -979,9 +993,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       mat.emissiveIntensity = 1;
     };
 
-    const frame = (now: number) => {
+    const frame = (wallNow: number) => {
       raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.08, Math.max(0.001, (now - lastT) / 1000));
+      const now = presentationClock.now();
+      const cameraDt = Math.min(0.08, lastFrameT ? (wallNow - lastFrameT) / 1000 : 0.016);
+      lastFrameT = wallNow;
+      const dt = Math.min(0.08, Math.max(0, (now - lastT) / 1000));
       lastT = now;
       const snap = snapshotRef.current;
       const view = viewRef.current || {};
@@ -1268,7 +1285,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const p = station.departure.getPointAt(progress);
           const t = station.departure.getTangentAt(progress);
           const n = normalOf(t).lerp(station.tm, 1 - progress).normalize();
-          const lane = st.stationLane * (1 - progress) + st.lane * progress;
+          const lane = st.stationLane * (1 - progress) + Math.max(-1.6, Math.min(1.6, st.lane)) * progress;
           x = p.x + n.x * lane;
           z = p.z + n.z * lane;
           y = p.y;
@@ -1296,7 +1313,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const t = penaltyCurve.getTangentAt(u);
           const n = new THREE.Vector3(t.z, 0, -t.x).normalize();
           const blend = Math.sin(Math.PI * u) ** 2;
-          const lane = st.lane * (1 - 0.76 * blend);
+          const lane = Math.max(-1.6, Math.min(1.6, st.lane)) * (1 - 0.76 * blend);
           x = p.x + n.x * lane;
           z = p.z + n.z * lane;
           y = penaltyY;
@@ -1314,8 +1331,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const p = pointAtU(u);
           const t = tangentAtU(u);
           const n = normalOf(t);
-          x = p.x + n.x * st.lane;
-          z = p.z + n.z * st.lane;
+          const lane = turnLaneOffset(st.lane, d, (distance: number) => tangentAtU(distance / lapLen));
+          x = p.x + n.x * lane;
+          z = p.z + n.z * lane;
           y = elevAt(d) + 0.08;
           const local = ((d % lapLen) + lapLen) % lapLen;
           const stage = Math.min(rangeStations.length - 1, Math.max(0, Math.floor(d / lapLen)));
@@ -1329,7 +1347,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             t.copy(path.getTangentAt(pathU));
             // La même place sur le tapis est utilisée à l'approche, pendant le tir et au départ.
             const blend = arriving ? pathU : 1 - pathU;
-            const lane = st.lane * (1 - blend) + st.stationLane * blend;
+            const lane = Math.max(-1.6, Math.min(1.6, st.lane)) * (1 - blend) + st.stationLane * blend;
             const pathNormal = normalOf(t);
             const laneDirection = pathNormal.clone().lerp(station.tm, blend).normalize();
             x = q.x + laneDirection.x * lane;
@@ -1442,12 +1460,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           tmpDesired.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
           tmpLook.set(targetPos.x + follow.tX * 4, targetPos.y + 0.8, targetPos.z + follow.tZ * 4);
         }
-        const k = 1 - Math.exp(-dt * (view.cameraMode === 'overview' || onPenalty ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
+        const k = 1 - Math.exp(-cameraDt * (view.cameraMode === 'overview' || onPenalty ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
         camPos.lerp(tmpDesired, k);
         lookTarget.lerp(tmpLook, k);
       }
       const targetFov = view.cameraMode === 'close' ? 32 : 48;
-      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 4));
+      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-cameraDt * 4));
       if (Math.abs(camera.fov - targetFov) < 0.01) camera.fov = targetFov;
       camera.updateProjectionMatrix();
       camera.position.copy(camPos);
@@ -1513,7 +1531,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       renderer.dispose();
       if (renderer.domElement.parentNode === container) container.removeChild(renderer.domElement);
     };
-  }, [course, entrants, myTeamId]);
+  }, [course, entrants, myTeamId, presentationClock]);
 
   return <div ref={mountRef} className="live-canvas" />;
 }
@@ -1583,6 +1601,9 @@ function FinishedScreen({ race, myTeamId, onClose }: any) {
 // Composant principal : vue en direct
 // ---------------------------------------------------------------------------
 export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult }: { raceId: string; myTeamId?: string | null; meta?: any; onClose: () => void; onSeeResult?: () => void }) {
+  const presentationClock = useMemo(() => createRacePresentationClock(), [raceId]);
+  const [paused, setPaused] = useState(false);
+  const [pauseErr, setPauseErr] = useState('');
   const [race, setRace] = useState<any>(null);
   const [entrants, setEntrants] = useState<any[]>([]);
   const [course, setCourse] = useState<any>(null);
@@ -1609,25 +1630,38 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [speedErr, setSpeedErr] = useState('');
   const [handoff, setHandoff] = useState<any>(null);
 
+  const pauseVersionRef = useRef(-1);
+  function updatePauseState(value: boolean, version = 0) {
+    if (version < pauseVersionRef.current) return;
+    pauseVersionRef.current = version;
+    presentationClock.setPaused(value);
+    setPaused(value);
+  }
   const speedRef = useRef(1);
   const snapshotRef = useRef<any>(null);
+  const energiesRef = useRef<Record<string, any>>({});
   const shootSessionsRef = useRef<Record<string, any>>({});
   const processedShootEvRef = useRef<Set<string>>(new Set());
   const viewRef = useRef<any>({ selectedKey: '', cameraMode: 'follow' });
   const socketRef = useRef<any>(null);
   const handoffRef = useRef<any>({ seq: 0 });
   const handoffSeq = useRef(0);
-  const handoffTimer = useRef<any>(null);
+  const handoffExpiresAt = useRef(0);
   const entrantsRef = useRef<Record<string, any>>({});
   const shootBlockRef = useRef<HTMLDivElement>(null);
   const gameIdRef = useRef<string | null>(null);
   const resyncRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
+    pauseVersionRef.current = -1;
     let cancelled = false;
     const pendingFeed: any[] = [];
     const flushFeed = () => {
-      const now = performance.now();
+      const now = presentationClock.now();
+      if (handoffExpiresAt.current && now >= handoffExpiresAt.current) {
+        handoffExpiresAt.current = 0;
+        setHandoff(null);
+      }
       const ready = pendingFeed.filter((item) => item.revealAt <= now);
       if (!ready.length) return;
       for (let i = pendingFeed.length - 1; i >= 0; i--) {
@@ -1638,7 +1672,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     const feedTimer = window.setInterval(flushFeed, 50);
     const ingestShootData = (snap: any) => {
       if (!snap) return;
-      const now = performance.now();
+      const now = presentationClock.now();
       const next = { ...shootSessionsRef.current };
       let changed = false;
       const events = Array.isArray(snap.ev) ? snap.ev : [];
@@ -1682,6 +1716,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           // Rejoindre la room de la partie : indispensable après une reconnexion ou un retour d'arrière-plan.
           socketRef.current?.emit('game:join', { gameId: r.gameId });
         }
+        updatePauseState(!!r.liveInfo?.paused, r.liveInfo?.pauseVersion);
         setRace(r);
         const c = r.liveInfo?.course || r.course;
         setCourse(c);
@@ -1694,10 +1729,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           speedRef.current = initialSpeed;
           setSpeed(initialSpeed);
           if (rawSnap) {
-            const snap = { ...rawSnap, speed: initialSpeed, shooting: rawSnap.shooting || {} };
+            const snap = { ...rawSnap, speed: initialSpeed, paused: !!r.liveInfo.paused, shooting: rawSnap.shooting || {} };
             const prevT = snapshotRef.current?.t;
             // Lors d'une resynchronisation, ne remplace jamais l'état par un instant plus ancien.
             if (!isResync || prevT == null || (snap.t ?? 0) >= prevT) {
+              energiesRef.current = snap.energies || {};
               snapshotRef.current = snap;
               setSnapshot(snap);
               ingestShootData(snap);
@@ -1720,23 +1756,35 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     const socket = getSocket(getToken());
     socketRef.current = socket;
 
+    energiesRef.current = {};
+    const onEnergies = (payload: any) => {
+      if (payload?.raceId !== raceId || payload.t < (snapshotRef.current?.t ?? 0)) return;
+      energiesRef.current = payload.energies || {};
+      const current = snapshotRef.current;
+      if (current) {
+        const snap = { ...current, energies: energiesRef.current };
+        snapshotRef.current = snap;
+        setSnapshot(snap);
+      }
+    };
     const onTick = (payload: any) => {
       if (!payload || payload.raceId !== raceId) return;
+      updatePauseState(!!payload.paused, payload.pauseVersion);
       if (payload.speed && LIVE_SPEEDS.includes(payload.speed) && payload.speed !== speedRef.current) {
         speedRef.current = payload.speed;
         setSpeed(payload.speed);
       }
       const snap = {
-        t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done,
+        t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, paused: !!payload.paused,
         splits: payload.splits || {}, checkpoints: payload.checkpoints || {}, shootSpeed: payload.shootSpeed || {},
-        energies: payload.energies || {}, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
+        energies: energiesRef.current, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
         speed: payload.speed || speedRef.current,
       };
       snapshotRef.current = snap;
       setSnapshot(snap);
       ingestShootData(snap);
       if (snap.ev.length) {
-        const now = performance.now();
+        const now = presentationClock.now();
         const items = snap.ev.filter((e: any) => e.type !== 'split').map((e: any, i: number) => ({
           ...e,
           id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
@@ -1756,8 +1804,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           const payloadHo = { ...ho, seq };
           handoffRef.current = payloadHo;
           setHandoff(payloadHo);
-          clearTimeout(handoffTimer.current);
-          handoffTimer.current = setTimeout(() => setHandoff(null), 4800);
+          handoffExpiresAt.current = presentationClock.now() + 4800;
         }
       }
       if (snap.done) setFinished(true);
@@ -1798,6 +1845,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         setSpeedErr(p.error || 'Vitesse refusée.');
       }
     };
+    const onPause = (payload: any) => {
+      if (payload?.raceId !== raceId) return;
+      if (payload.ok === false) { setPauseErr(payload.error || 'Pause refusée.'); return; }
+      updatePauseState(!!payload.paused, payload.pauseVersion);
+      setPauseErr('');
+    };
     const rejoin = () => {
       const gid = gameIdRef.current;
       if (!gid) return;
@@ -1819,23 +1872,29 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     socket.on('connect', onConnect);
     document.addEventListener('visibilitychange', onVisible);
     socket.on('race:tick', onTick);
+    socket.on('race:energies', onEnergies);
     socket.on('race:finished', onFinished);
     socket.on('race:error', onError);
     socket.on('race:effort:ack', onAck);
     socket.on('race:shootSpeed:ack', onShootAck);
+    socket.on('race:pause', onPause);
+    socket.on('race:pause:ack', onPause);
     socket.on('race:speed', onSpeed);
     socket.on('race:speed:ack', onSpeedAck);
     return () => {
       cancelled = true;
       window.clearInterval(feedTimer);
-      clearTimeout(handoffTimer.current);
+      handoffExpiresAt.current = 0;
       document.removeEventListener('visibilitychange', onVisible);
       socket.off('connect', onConnect);
       socket.off('race:tick', onTick);
+      socket.off('race:energies', onEnergies);
       socket.off('race:finished', onFinished);
       socket.off('race:error', onError);
       socket.off('race:effort:ack', onAck);
       socket.off('race:shootSpeed:ack', onShootAck);
+      socket.off('race:pause', onPause);
+      socket.off('race:pause:ack', onPause);
       socket.off('race:speed', onSpeed);
       socket.off('race:speed:ack', onSpeedAck);
     };
@@ -1853,11 +1912,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     const rows: any[] = snapshot?.r || [];
     return rows
       .map((row: any[]) => ({
-        key: row[0], dist: row[1], speed: row[2], energy: row[3], effort: row[4], flags: row[5] || 0,
+        key: row[0], dist: row[1], speed: row[2], energy: snapshot?.energies?.[row[0]]?.long ?? row[3], effort: row[4], flags: row[5] || 0,
         rangeLeft: row[6] || 0, misses: row[7] || 0, rank: row[8] || 0, finishTime: row[9] || 0,
         leg: row[10] || 0, started: !!row[11], rangeTotal: row[12] || 0,
         draft: row[13] || 0, draftBy: row[14] || '',
-        shortEnergy: snapshot?.energies?.[row[0]]?.short ?? 100,
+        shortEnergy: snapshot?.energies?.[row[0]]?.short ?? null,
         effortLimit: snapshot?.energies?.[row[0]]?.effortLimit ?? 100,
         meta: entrantByKey[row[0]],
       }))
@@ -2051,6 +2110,21 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     setTimeout(focusShoot, 50);
   }
 
+  function changePause() {
+    const nextPaused = !paused;
+    setPauseErr('');
+    const socket = socketRef.current;
+    if (socket?.connected) {
+      socket.emit('race:pause', { raceId, paused: nextPaused, reqId: Date.now() });
+      return;
+    }
+    api(`/races/${raceId}/pause`, { method: 'POST', body: { paused: nextPaused } })
+      .then((response: any) => {
+        updatePauseState(!!response.paused, response.pauseVersion);
+      })
+      .catch((error: any) => setPauseErr(error.message || 'Pause refusée.'));
+  }
+
   function changeSpeed(value: number) {
     if (!LIVE_SPEEDS.includes(value)) return;
     setSpeedErr('');
@@ -2131,7 +2205,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const focusShootMatches = !!focusStoredShoot
     && (!focusShootInfo || (focusStoredShoot.stage === focusShootInfo.stage && Math.abs((focusStoredShoot.startT ?? -999) - (focusShootInfo.startT ?? 0)) <= 0.2));
   const focusShootSession = focusShootMatches
-    && (focusShootInfo || inRange || performance.now() < (focusStoredShoot.expiresAt || 0))
+    && (focusShootInfo || inRange || presentationClock.now() < (focusStoredShoot.expiresAt || 0))
     ? focusStoredShoot
     : null;
   const shootStage = focusShootSession
@@ -2223,7 +2297,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               </div>
               <div className="live-effort-foot">
                 <span className="muted tiny">
-                  Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Sans skieur devant, il tient l’effort minimum. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
+                  Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Hors aspiration, il tient l’effort minimum, même si un coureur est devant lui. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
                 </span>
                 <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
               </div>
@@ -2340,12 +2414,17 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <span className="live-event">
             {RACE_ICONS[race.type]} {race.typeName} — {race.eventName}
           </span>
-          {finished ? <span className="tag tag-green">Terminée</span> : <span className="live-badge">● EN DIRECT</span>}
+          {finished ? <span className="tag tag-green">Terminée</span> : paused ? <span className="tag" role="status">⏸ En pause</span> : <span className="live-badge">● EN DIRECT</span>}
           <span className="live-clock mono">⏱ {fmtTime(t)}</span>
         </div>
         <div className="live-top-right">
           {!finished && (
             <div className="live-speed-controls" role="group" aria-label="Vitesse de diffusion de la course">
+              <button type="button" className={`live-speed-btn ${paused ? 'active' : ''}`}
+                onClick={changePause} aria-pressed={paused}
+                title={paused ? 'Reprendre la course pour tous les spectateurs' : 'Mettre la course en pause pour tous les spectateurs'}>
+                {paused ? '▶ Reprendre' : '⏸ Pause'}
+              </button>
               <span className="live-speed-caption" title="Vitesse de diffusion de la course">⏩</span>
               {LIVE_SPEEDS.map((v) => (
                 <button
@@ -2361,6 +2440,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               ))}
             </div>
           )}
+          {pauseErr && <span className="live-speed-err" role="alert">{pauseErr}</span>}
           {speedErr && <span className="live-speed-err" role="alert">{speedErr}</span>}
           {course.layout?.source && (
             <a className="live-weather" href={course.layout.source} target="_blank" rel="noopener noreferrer"
@@ -2388,6 +2468,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             snapshotRef={snapshotRef}
             viewRef={viewRef}
             handoffRef={handoffRef}
+            presentationClock={presentationClock}
           />
 
           {!finished && (
@@ -2395,6 +2476,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               rows={shootingRows}
               snapshot={snapshot}
               sessions={shootSessions}
+              presentationClock={presentationClock}
               focusKey={focusRow?.key || ''}
               myTeamId={effectiveMyTeamId}
               onSelect={(key: string) => setSelectedKey(key)}
@@ -2465,9 +2547,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       </span>
                     </div>
                     <div className="live-hud-bars">
-                      <span className="live-hud-bar" title="Réserve longue : diminue pendant la course et ne se recharge jamais."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
-                      <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort, coût exponentiel au-dessus. Recharge plus lente sous 50 %, rapide pendant le tir. Elle influe sur la précision."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
-                      {focusRow.effortLimit === 50 && <span className="muted small" role="status">Réserve courte épuisée : effort limité à 50 %.</span>}
+                      {isMine && focusRow.energy != null && focusRow.shortEnergy != null && <>
+                        <span className="live-hud-bar" title="Réserve longue : diminue pendant la course et ne se recharge jamais."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
+                        <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort, coût exponentiel au-dessus. Recharge plus lente sous 50 %, rapide pendant le tir. Elle influe sur la précision."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
+                        {focusRow.effortLimit === 50 && <span className="muted small" role="status">Réserve courte épuisée : effort limité à 50 %.</span>}
+                      </>}
                       <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
                       <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
                       <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : shootSpeedVal}</strong></span>
@@ -2490,13 +2574,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                           <span className="live-shoot-sim-status">
                             {inRange && focusRow.rangeLeft > 0
                               ? `${focusRow.rangeLeft.toFixed(1)} s restantes`
-                              : focusShootSession && performance.now() < (focusShootSession.expiresAt || 0)
+                              : focusShootSession && presentationClock.now() < (focusShootSession.expiresAt || 0)
                                 ? 'Tirs en cours'
                                 : 'bientôt terminé'}
                           </span>
                         </div>
                         {focusShootSession ? (
-                          <ShootingSim session={focusShootSession} />
+                          <ShootingSim session={focusShootSession} presentationClock={presentationClock} />
                         ) : (
                           <div className="muted tiny">Préparation du pas de tir…</div>
                         )}
@@ -2669,10 +2753,10 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                         </span>
                       )}
                     </span>
-                    <span className="live-energy" title={`Longue : ${Math.round(r.energy)} % · Courte : ${Math.round(r.shortEnergy)} %`}>
+                    {r.meta.teamId === effectiveMyTeamId && r.energy != null && r.shortEnergy != null ? <span className="live-energy" title={`Longue : ${Math.round(r.energy)} % · Courte : ${Math.round(r.shortEnergy)} %`}>
                       <Bar value={r.energy} color={energyColor(r.energy)} height={3} />
                       <Bar value={r.shortEnergy} color={energyColor(r.shortEnergy)} height={3} />
-                    </span>
+                    </span> : <span className="muted tiny" title="Énergies privées">—</span>}
                     <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
                   </button>
                 );

@@ -1137,7 +1137,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
     gameId: race.game_id,
     course: closeCourse({ ...JSON.parse(race.course), venue: race.venue }),
     rawResults: liveInfo ? null : race.results ? JSON.parse(race.results) : null,
-    liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed } : null,
+    liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed, paused: liveInfo.paused, pauseVersion: liveInfo.pauseVersion } : null,
     myTeamId,
     isOwner: game.owner_id === req.user.id,
     eventName: eventOfRace(race)?.name,
@@ -1163,7 +1163,13 @@ app.post('/api/races/:raceId/start', auth, wrap((req, res) => {
   if (mode === 'instant' || out.result) {
     return { ok: true, live: false, result: out.result, advancement: out.advancement || null };
   }
-  res.json({ ok: true, live: true, raceId: race.id, alreadyLive: out.alreadyLive, speed: out.speed || 1 });
+  res.json({ ok: true, live: true, raceId: race.id, alreadyLive: out.alreadyLive, speed: out.speed || 1, paused: !!out.paused, pauseVersion: out.pauseVersion || 0 });
+}));
+
+app.post('/api/races/:raceId/pause', auth, wrap((req, res) => {
+  const out = RS.applyPause({ raceId: req.params.raceId, userId: req.user.id, paused: req.body?.paused });
+  if (!out.ok) throw new Error(out.error || 'Pause refusée.');
+  return out;
 }));
 
 app.post('/api/races/:raceId/speed', auth, wrap((req, res) => {
@@ -1188,6 +1194,7 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
+  socket.join(`user:${socket.user.id}`);
   socket.on('game:join', ({ gameId } = {}) => {
     const m = membership(gameId, socket.user.id);
     if (m) socket.join(`game:${gameId}`);
@@ -1213,6 +1220,14 @@ io.on('connection', (socket) => {
       if (payload.reqId) socket.emit('race:shootSpeed:ack', { reqId: payload.reqId, ok: r.ok, error: r.error });
     } catch (err) {
       if (payload.reqId) socket.emit('race:shootSpeed:ack', { reqId: payload.reqId, ok: false, error: err.message });
+    }
+  });
+  socket.on('race:pause', (payload = {}) => {
+    try {
+      const out = RS.applyPause({ raceId: payload.raceId, userId: socket.user.id, paused: payload.paused });
+      if (payload.reqId) socket.emit('race:pause:ack', { reqId: payload.reqId, raceId: payload.raceId, ...out });
+    } catch (err) {
+      if (payload.reqId) socket.emit('race:pause:ack', { reqId: payload.reqId, raceId: payload.raceId, ok: false, error: err.message });
     }
   });
   socket.on('race:speed', (payload = {}) => {
