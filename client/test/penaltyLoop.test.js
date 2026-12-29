@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { CatmullRomCurve3, Vector3 } from 'three';
+import { assertCameraFits } from './camera.test.js';
+import { Box3, CatmullRomCurve3, Vector3 } from 'three';
 import { placePenaltyLoop, penaltyClearance } from '../../shared/penaltyLoop.js';
 import { loopControlPoints } from '../../shared/course.js';
 import { VENUE_LAYOUTS } from '../../shared/venues.js';
@@ -48,6 +49,12 @@ for (const venue of Object.keys(VENUE_LAYOUTS)) {
     penalty.arcLengthDivisions = 600;
     const loopSamples = Array.from({ length: 600 }, (_, i) => { const p = penalty.getPointAt(i / 600); return [p.x, p.z]; });
     assert(penalty.getPointAt(0).distanceTo(exit) < 1e-8 && penalty.getPointAt(1).distanceTo(exit) < 1e-8);
+    // Vérifier aussi les installations réellement placées sur chaque site.
+    const stadiumBounds = new Box3();
+    for (const [x, z] of loopSamples) stadiumBounds.expandByPoint(new Vector3(x, 0, z));
+    for (const { point: [x, z] } of obstacles) stadiumBounds.expandByPoint(new Vector3(x, 6, z));
+    stadiumBounds.expandByScalar(6);
+    assertCameraFits(stadiumBounds);
     const clearance = penaltyClearance(loopSamples, track, obstacles, exit2, 9.85);
     const circleSamples = Array.from({ length: 240 }, (_, i) => {
       const p = penalty.getPoint((3 + 28 * i / 239) / placement.points.length);

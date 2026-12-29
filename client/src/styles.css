@@ -1754,6 +1754,13 @@ input[type='checkbox'] {
   overflow: hidden;
 }
 .live-shoot-panel-head {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1826,7 +1833,10 @@ input[type='checkbox'] {
 .shoot-sim-meta .ok-text { color: #86efac; font-weight: 700; }
 .shoot-sim-meta .neg { color: #fca5a5; font-weight: 700; }
 @media (max-width: 900px) {
-  .live-shoot-panel { display: none; }
+  .live-shoot-panel { right: 8px; top: 8px; bottom: auto; width: min(240px, calc(100% - 72px)); max-height: 120px; }
+  .live-shoot-panel-head { padding: 5px 7px; }
+  .live-shoot-panel-list { min-height: 0; }
+  .shoot-panel-row { padding: 3px 5px; gap: 2px; }
 }
 
 .live-cam-toggle {
@@ -2282,4 +2292,54 @@ input[type='range'].effort-slider {
   .live-shoot-btn { background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.4); color: #fde68a; }
   .transfer-list-row { flex-wrap: wrap; }
   .transfer-list-row .btn { width: 100%; }
+}
+
+/* Sur téléphone, le direct occupe l'écran ; un seul panneau est ouvert à la fois. */
+.live-mobile-tools, .live-mobile-only { display: none; }
+@media (max-width: 900px) {
+  .live-top { padding: 6px 8px; gap: 0; }
+  .live-top-left { width: 100%; gap: 6px; flex-wrap: nowrap; }
+  .live-event { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+  .live-top-left > .live-badge, .live-top-left > .tag { display: none; }
+  .live-clock { flex-shrink: 0; padding: 3px 5px; font-size: 11px; }
+  .live-mobile-pause { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; }
+  .live-main { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .live-mobile-tools {
+    display: flex;
+    justify-content: space-around;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 5px 8px max(5px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: #081424;
+  }
+  .live-mobile-tools button {
+    display: flex; align-items: center; justify-content: center;
+    min-width: 44px; min-height: 44px; padding: 4px;
+    color: var(--text); background: transparent; border: 1px solid transparent;
+    border-radius: 9px; font-size: 20px; cursor: pointer;
+  }
+  .live-mobile-tools button.active { background: rgba(56, 189, 248, 0.18); border-color: #38bdf8; }
+  .live-top-right, .live-left-stack, .live-shoot-panel, .live-cam-toggle, .live-panel, .live-handoff-banner { display: none; }
+  .live-overlay[data-mobile-panel='settings'] .live-top-right {
+    display: flex; position: absolute; z-index: 8; top: 60px; left: 8px; right: 8px;
+    padding: 12px; border: 1px solid var(--border-strong); border-radius: 12px;
+    background: #081424; max-height: calc(100% - 130px); overflow-y: auto;
+  }
+  .live-overlay[data-mobile-panel='athlete'] .live-left-stack { display: flex; bottom: 8px; pointer-events: auto; overflow-y: auto; }
+  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { display: flex; width: auto; left: 8px; right: 8px; max-height: min(60%, 320px); }
+  .live-overlay[data-mobile-panel='camera'] .live-cam-toggle { display: flex; }
+  .live-overlay[data-mobile-panel='board'] .live-panel,
+  .live-overlay[data-mobile-panel='feed'] .live-panel {
+    display: flex; position: absolute; z-index: 7; inset: 8px;
+    border: 1px solid var(--border-strong); border-radius: 12px;
+    background: rgba(7, 18, 33, 0.96); overflow: hidden;
+  }
+  .live-overlay[data-mobile-panel='board'] .live-feed { display: none; }
+  .live-overlay[data-mobile-panel='feed'] .live-panel-head,
+  .live-overlay[data-mobile-panel='feed'] .live-board { display: none; }
+  .live-overlay[data-mobile-panel='feed'] .live-feed { flex: 1; min-height: 0; }
+}
+@media (max-width: 900px) {
+  .live-mobile-error { display: block; padding: 4px 8px; color: #fca5a5; font-size: 11px; }
 }

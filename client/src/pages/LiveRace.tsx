@@ -1,3 +1,4 @@
+import { fitRaceCamera } from '../raceCamera.js';
 import { createRacePresentationClock } from '../racePresentationClock.js';
 import { turnLaneOffset } from '../../../shared/trackLane.js';
 import { placePenaltyLoop } from '../../../shared/penaltyLoop.js';
@@ -198,7 +199,8 @@ function ShootingSim({ session, presentationClock }: { session: any; presentatio
   );
 }
 
-function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect, presentationClock }: any) {
+function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect, presentationClock, mobileOpen, onMobileClose }: any) {
+  const [expanded, setExpanded] = useState(() => window.innerWidth > 900);
   const [, forceTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => forceTick((x) => (x + 1) % 100000), 70);
@@ -237,11 +239,11 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
   const more = items.length - shown.length;
   return (
     <div className="live-shoot-panel" aria-label="Simulation des tirs">
-      <div className="live-shoot-panel-head">
+      <button type="button" className="live-shoot-panel-head" aria-expanded={mobileOpen || expanded} onClick={() => mobileOpen ? onMobileClose?.() : setExpanded((value) => !value)}>
         <strong>🎯 Tirs en direct</strong>
-        <span className="live-shoot-panel-count">{items.length ? `${items.length} tireur${items.length > 1 ? 's' : ''}` : 'pas de tir vide'}</span>
-      </div>
-      {shown.length === 0 ? (
+        <span className="live-shoot-panel-count">{items.length ? `${items.length} tireur${items.length > 1 ? 's' : ''}` : 'pas de tir vide'} {mobileOpen || expanded ? '▾' : '▸'}</span>
+      </button>
+      {(mobileOpen || expanded) && (shown.length === 0 ? (
         <div className="live-shoot-panel-empty">Aucun athlète au pas de tir pour le moment.</div>
       ) : (
         <div className="live-shoot-panel-list">
@@ -270,7 +272,7 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
           })}
           {more > 0 && <div className="live-shoot-panel-more">+{more} autre{more > 1 ? 's' : ''} tireur{more > 1 ? 's' : ''}</div>}
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -689,6 +691,34 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         scene.add(penaltyLabel);
       }
     }
+
+    // Inclure les tapis, les accès et la boucle réellement placée, même quand
+    // celle-ci dépasse l'emprise du circuit principal.
+    const rangeBounds = new THREE.Box3();
+    for (const station of rangeStations) {
+      rangeBounds.expandByPoint(new THREE.Vector3(station.cx - 5, station.baseY, station.cz - 5));
+      rangeBounds.expandByPoint(new THREE.Vector3(station.cx + 5, station.baseY + 6, station.cz + 5));
+      for (const path of [station.approach, station.departure]) {
+        for (const p of path.getSpacedPoints(48)) rangeBounds.expandByPoint(p);
+      }
+    }
+    if (!rangeBounds.isEmpty()) rangeBounds.expandByScalar(3);
+    const penaltyBounds = new THREE.Box3();
+    if (penaltyCurve) {
+      for (const p of penaltyCurve.getSpacedPoints(240)) {
+        penaltyBounds.expandByPoint(new THREE.Vector3(p.x, penaltyY, p.z));
+      }
+      penaltyBounds.expandByScalar(5);
+      penaltyBounds.expandByPoint(new THREE.Vector3(penaltyCenter!.x, penaltyY + 10, penaltyCenter!.z));
+    }
+    const stadiumBounds = rangeBounds.clone().union(penaltyBounds);
+    const overviewBounds = new THREE.Box3();
+    for (let i = 0; i <= 600; i++) {
+      const p = pointAtU(i / 600);
+      p.y = elevLocal(i / 600 * lapLen);
+      overviewBounds.expandByPoint(p);
+    }
+    overviewBounds.expandByScalar(12).union(stadiumBounds);
 
     // --- Portiques départ / arrivée (même point sur l'anneau) ---
     const addGate = (u: number, color: string) => {
@@ -1429,6 +1459,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           if (!follow || st.displayDist > follow.displayDist) follow = st;
         }
       }
+      let framingStadium = false;
       if (follow) {
         targetPos.set(follow.group.position.x, follow.group.position.y + 1.2, follow.group.position.z);
         if (!camInit) {
@@ -1436,23 +1467,20 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           lookTarget.copy(targetPos);
           camInit = true;
         }
-        const onPenalty = !!(follow.flags & 8) && !!penaltyCenter;
+        const onPenalty = !!((follow.flags & 8) || follow.visualPenalty) && !follow.inRangePrev && now >= follow.departureUntil && !penaltyBounds.isEmpty();
+        const onRange = !!(follow.flags & 1) || now < follow.visualRangeUntil || now < follow.approachUntil || now < follow.departureUntil;
+        framingStadium = onPenalty || onRange || view.cameraMode === 'stadium';
         (scene.fog as THREE.Fog).near = extent * 1.8;
         (scene.fog as THREE.Fog).far = extent * 5;
-        if (view.cameraMode === 'overview') {
-          const radius = Math.hypot(RX, RZ) + 35;
-          const distance = radius / Math.sin(camera.fov * Math.PI / 360) / Math.min(1, camera.aspect);
-          (scene.fog as THREE.Fog).near = distance * 0.75;
-          (scene.fog as THREE.Fog).far = distance * 1.8;
-          tmpDesired.set(0, distance * 0.82, distance * 0.65);
-          tmpLook.set(0, 0, 0);
-        } else if (onPenalty && penaltyCenter) {
-          // Sur la boucle de pénalité, cadrer toute la boucle (surtout sur mobile en portrait)
-          // pour qu'elle reste bien visible pendant que l'athlète tourne.
-          const aspect = camera.aspect || 1;
-          const wide = aspect < 0.95 ? 1.38 : 1;
-          tmpDesired.set(penaltyCenter.x + 16 * wide, penaltyY + 23 * wide, penaltyCenter.z + 35 * wide);
-          tmpLook.set(penaltyCenter.x, penaltyY + 1.4, penaltyCenter.z);
+        const bounds = view.cameraMode === 'overview' ? overviewBounds
+          : view.cameraMode === 'stadium' ? stadiumBounds
+          : onPenalty ? penaltyBounds : onRange ? rangeBounds : null;
+        if (bounds && !bounds.isEmpty()) {
+          const framing = fitRaceCamera(bounds, camera.aspect || 1, camera.fov);
+          tmpDesired.copy(framing.position);
+          tmpLook.copy(framing.target);
+          (scene.fog as THREE.Fog).near = Math.max(extent * 1.8, framing.distance * 1.5);
+          (scene.fog as THREE.Fog).far = Math.max(extent * 5, framing.distance * 3);
         } else if (view.cameraMode === 'close') {
           tmpDesired.set(targetPos.x - follow.tX * 7 + follow.nX * 2.2, targetPos.y + 2.6, targetPos.z - follow.tZ * 7 + follow.nZ * 2.2);
           tmpLook.set(targetPos.x, targetPos.y + 0.5, targetPos.z);
@@ -1460,11 +1488,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           tmpDesired.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
           tmpLook.set(targetPos.x + follow.tX * 4, targetPos.y + 0.8, targetPos.z + follow.tZ * 4);
         }
-        const k = 1 - Math.exp(-cameraDt * (view.cameraMode === 'overview' || onPenalty ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
+        const k = 1 - Math.exp(-cameraDt * (view.cameraMode === 'overview' || framingStadium ? 4 : view.cameraMode === 'close' ? 7 : 4.5));
         camPos.lerp(tmpDesired, k);
         lookTarget.lerp(tmpLook, k);
       }
-      const targetFov = view.cameraMode === 'close' ? 32 : 48;
+      const targetFov = view.cameraMode === 'close' && !framingStadium ? 32 : 48;
       camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-cameraDt * 4));
       if (Math.abs(camera.fov - targetFov) < 0.01) camera.fov = targetFov;
       camera.updateProjectionMatrix();
@@ -1612,7 +1640,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [error, setError] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [viewTab, setViewTab] = useState<'mine' | 'all'>(myTeamId ? 'mine' : 'all');
-  const [cameraMode, setCameraMode] = useState<'follow' | 'close' | 'overview'>('follow');
+  const [cameraMode, setCameraMode] = useState<'follow' | 'close' | 'overview' | 'stadium'>('follow');
   const [feed, setFeed] = useState<any[]>([]);
   const [manualEffort, setManualEffort] = useState<Record<string, number>>({});
   const [manualRange, setManualRange] = useState<Record<string, { min: number; max: number }>>({});
@@ -1622,6 +1650,16 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [showCam, setShowCam] = useState(!smallScreenInit);
   const [showBoard, setShowBoard] = useState(true);
   const [showFeed, setShowFeed] = useState(true);
+  const [mobilePanel, setMobilePanel] = useState<'athlete' | 'shooting' | 'camera' | 'board' | 'feed' | 'settings' | null>(null);
+
+  function toggleMobilePanel(panel: typeof mobilePanel) {
+    setMobilePanel((current) => current === panel ? null : panel);
+    if (panel === 'athlete') { setShowHud(true); setShowDetails(true); }
+    if (panel === 'camera') setShowCam(true);
+    if (panel === 'board') setShowBoard(true);
+    if (panel === 'feed') setShowFeed(true);
+  }
+
   const [effortErr, setEffortErr] = useState('');
   const [shootErr, setShootErr] = useState('');
   const [shootSpeed, setShootSpeed] = useState<Record<string, number | null>>({});
@@ -2091,6 +2129,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   // Accès mobile direct au réglage de rapidité de tir : ouvre la fiche et la fait défiler jusqu'au bloc tir.
   function openShootPanel() {
     setShowDetails(true);
+    if (window.innerWidth <= 900) setMobilePanel('athlete');
     let tries = 0;
     const focusShoot = () => {
       const el = shootBlockRef.current;
@@ -2407,7 +2446,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   ) : null;
 
   return (
-    <div className="live-overlay">
+    <div className="live-overlay" data-mobile-panel={mobilePanel || 'none'}>
       <div className="live-top">
         <div className="live-top-left">
           <button className="btn btn-secondary btn-sm" onClick={onClose}>← Quitter</button>
@@ -2416,6 +2455,10 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           </span>
           {finished ? <span className="tag tag-green">Terminée</span> : paused ? <span className="tag" role="status">⏸ En pause</span> : <span className="live-badge">● EN DIRECT</span>}
           <span className="live-clock mono">⏱ {fmtTime(t)}</span>
+          {!finished && <button type="button" className={`live-mobile-only live-mobile-pause live-speed-btn ${paused ? 'active' : ''}`}
+            onClick={changePause} aria-pressed={paused} aria-label={paused ? 'Reprendre la course' : 'Mettre la course en pause'}
+            title={paused ? 'Reprendre la course' : 'Mettre la course en pause'}>{paused ? '▶' : '⏸'}</button>}
+
         </div>
         <div className="live-top-right">
           {!finished && (
@@ -2459,6 +2502,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         </div>
       </div>
 
+      {pauseErr && <div className="live-mobile-only live-mobile-error" role="alert">{pauseErr}</div>}
+
       <div className="live-main">
         <div className="live-stage">
           <RaceScene
@@ -2473,6 +2518,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
           {!finished && (
             <ShootingPanel
+              mobileOpen={mobilePanel === 'shooting'}
+              onMobileClose={() => setMobilePanel(null)}
               rows={shootingRows}
               snapshot={snapshot}
               sessions={shootSessions}
@@ -2609,7 +2656,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               <div className="live-characteristics">
                 <div className="live-char-head">
                   <span>📊 Fiche athlète & effort · {focusRow?.meta?.teamName}</span>
-                  <button className="icon-btn" onClick={() => setShowDetails(false)} aria-label="Fermer la fiche">✕</button>
+                  <button className="icon-btn" onClick={() => { setShowDetails(false); setMobilePanel(null); }} aria-label="Fermer la fiche">✕</button>
                 </div>
                 <AthleteDetail
                   a={selectedAthlete}
@@ -2631,7 +2678,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <div className={`live-cam-toggle ${showCam ? 'open' : 'collapsed'}`}>
             <button
               className="live-cam-btn"
-              onClick={() => setShowCam((v) => !v)}
+              onClick={() => { setShowCam((v) => !v); if (mobilePanel === 'camera') setMobilePanel(null); }}
               title={showCam ? 'Masquer les caméras' : 'Afficher les caméras'}
               aria-label="Caméras"
             >
@@ -2641,6 +2688,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               <>
                 <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
                 <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => setCameraMode('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
+                <button className={`seg-btn ${cameraMode === 'stadium' ? 'active' : ''}`} onClick={() => setCameraMode('stadium')} title="Voir les pas de tir et la boucle de pénalité">🎯 Stade</button>
                 <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
               </>
             )}
@@ -2679,7 +2727,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               <strong className="live-panel-title" title="Écarts mesurés aux cinq intermédiaires de chaque boucle">🏁 Classement · écarts aux pointages</strong>
               <button
                 className="icon-btn live-panel-toggle"
-                onClick={() => setShowBoard((v) => !v)}
+                onClick={() => { setShowBoard((v) => !v); if (mobilePanel === 'board') setMobilePanel(null); }}
                 title={showBoard ? 'Masquer le classement' : 'Afficher le classement'}
                 aria-label={showBoard ? 'Masquer le classement' : 'Afficher le classement'}
               >
@@ -2769,7 +2817,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               <span>📣 Fil de la course</span>
               <button
                 className="icon-btn live-panel-toggle"
-                onClick={() => setShowFeed((v) => !v)}
+                onClick={() => { setShowFeed((v) => !v); if (mobilePanel === 'feed') setMobilePanel(null); }}
                 title={showFeed ? 'Masquer le fil de la course' : 'Afficher le fil de la course'}
                 aria-label={showFeed ? 'Masquer le fil de la course' : 'Afficher le fil de la course'}
               >
@@ -2846,6 +2894,21 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           </div>
         </aside>
       </div>
+      <nav className="live-mobile-tools" aria-label="Panneaux de la course">
+        {([
+          ['athlete', '👤', 'Athlète et efforts'],
+          ['shooting', '🎯', 'Tirs en direct'],
+          ['camera', '🎥', 'Caméras'],
+          ['board', '🏁', 'Classement'],
+          ['feed', '📣', 'Fil de la course'],
+          ['settings', '⚙️', 'Vitesse et météo'],
+        ] as const).map(([panel, icon, label]) => (
+          <button key={panel} type="button" className={mobilePanel === panel ? 'active' : ''}
+            onClick={() => toggleMobilePanel(panel)} aria-label={label} title={label} aria-expanded={mobilePanel === panel}>
+            <span aria-hidden="true">{icon}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }
