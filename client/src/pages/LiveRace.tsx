@@ -357,7 +357,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const lapSegs = segs.filter((s) => (s.lap ?? 0) === 0).slice().sort((a, b) => a.start - b.start);
 
     // -----------------------------------------------------------------
-    // Circuit sinueux, déterministe par parcours et dimensionné en mètres de course.
+    // Tracé du site relevé sur son plan de compétition, dimensionné en mètres de course.
     // La piste représente 90 % de la distance logique, contre environ 15 % auparavant.
     const loopPts = loopControlPoints(course).map(([x, z]: number[]) => new THREE.Vector3(x, 0, z));
     const loopCurve = new THREE.CatmullRomCurve3(loopPts, true, 'centripetal');
@@ -390,12 +390,15 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     };
     const elevAt = (dist: number) => elevLocal(dist);
 
+    // L'origine des plans est le pas de tir : aligner le stade du plan sur le tapis.
+    const rangeSegment = lapSegs.find((s) => s.kind === 'range');
+    const stadiumOffset = rangeSegment ? -(rangeSegment.start + rangeSegment.len / 2) / lapLen : 0;
     const pointAtU = (uRaw: number) => {
-      const u = ((uRaw % 1) + 1) % 1;
+      const u = (((uRaw + stadiumOffset) % 1) + 1) % 1;
       return loopCurve.getPointAt(u);
     };
     const tangentAtU = (uRaw: number) => {
-      const u = ((uRaw % 1) + 1) % 1;
+      const u = (((uRaw + stadiumOffset) % 1) + 1) % 1;
       const t = loopCurve.getTangentAt(u);
       t.y = 0;
       t.normalize();
@@ -1726,7 +1729,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       const snap = {
         t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done,
         splits: payload.splits || {}, checkpoints: payload.checkpoints || {}, shootSpeed: payload.shootSpeed || {},
-        shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
+        energies: payload.energies || {}, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
         speed: payload.speed || speedRef.current,
       };
       snapshotRef.current = snap;
@@ -1854,6 +1857,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         rangeLeft: row[6] || 0, misses: row[7] || 0, rank: row[8] || 0, finishTime: row[9] || 0,
         leg: row[10] || 0, started: !!row[11], rangeTotal: row[12] || 0,
         draft: row[13] || 0, draftBy: row[14] || '',
+        shortEnergy: snapshot?.energies?.[row[0]]?.short ?? 100,
+        effortLimit: snapshot?.energies?.[row[0]]?.effortLimit ?? 100,
         meta: entrantByKey[row[0]],
       }))
       .filter((r: any) => r.meta);
@@ -2179,6 +2184,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     <div className="live-effort">
       {isMine ? (
         <>
+          <p className="muted tiny">Sous 70 % : recharge courte. Au-dessus : consommation croissante. À vide : effort plafonné à 50 %. La réserve longue ne remonte pas.</p>
           <div className="live-effort-head">
             <strong>🎚️ Effort de {focusRow.meta.name}</strong>
             <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
@@ -2356,6 +2362,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             </div>
           )}
           {speedErr && <span className="live-speed-err" role="alert">{speedErr}</span>}
+          {course.layout?.source && (
+            <a className="live-weather" href={course.layout.source} target="_blank" rel="noopener noreferrer"
+              title={`Tracé simplifié et adapté au jeu · ${course.layout.variant}${course.layout.page ? ` · page ${course.layout.page}` : ''}`}>
+              🗺 Plan du circuit ↗
+            </a>
+          )}
           <span className="live-weather" title="Conditions météo">🌡️ {race.courseInfo?.temp} °C</span>
           <span className="live-weather" title="Qualité de la neige">❄️ {race.courseInfo?.snow}</span>
           {wind && (
@@ -2453,7 +2465,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       </span>
                     </div>
                     <div className="live-hud-bars">
-                      <span className="live-hud-bar"><em>Énergie</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
+                      <span className="live-hud-bar" title="Réserve longue : diminue pendant la course et ne se recharge jamais."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
+                      <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort, coût exponentiel au-dessus. Recharge plus lente sous 50 %, rapide pendant le tir. Elle influe sur la précision."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
+                      {focusRow.effortLimit === 50 && <span className="muted small" role="status">Réserve courte épuisée : effort limité à 50 %.</span>}
                       <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
                       <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
                       <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : shootSpeedVal}</strong></span>
@@ -2599,7 +2613,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                   </button>
                 </div>
                 <div className="live-board-cols">
-                  <span>#</span><span></span><span>{isRelay ? 'Équipe' : 'Athlète'}</span><span>État</span><span>Énergie</span><span>F.</span>
+                  <span>#</span><span></span><span>{isRelay ? 'Équipe' : 'Athlète'}</span><span>État</span><span title="Énergie longue / énergie courte">Én. L/C</span><span>F.</span>
                 </div>
               </>
             )}
@@ -2655,7 +2669,10 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                         </span>
                       )}
                     </span>
-                    <span className="live-energy"><Bar value={r.energy} color={energyColor(r.energy)} height={5} /></span>
+                    <span className="live-energy" title={`Longue : ${Math.round(r.energy)} % · Courte : ${Math.round(r.shortEnergy)} %`}>
+                      <Bar value={r.energy} color={energyColor(r.energy)} height={3} />
+                      <Bar value={r.shortEnergy} color={energyColor(r.shortEnergy)} height={3} />
+                    </span>
                     <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
                   </button>
                 );

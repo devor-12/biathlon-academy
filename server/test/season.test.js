@@ -654,7 +654,7 @@ if (pendingRace) {
   developWeekly(weeklyFatigue, {
     rng: makeWeeklyRng(77), plan: { intensity: 1, focus: 'equilibre' }, infra: { training: 2, shooting: 1, gym: 1, recovery: 1 }, raced: true,
   });
-  assert(60 - weeklyFatigue.fatigue <= 7 && 60 - weeklyFatigue.fatigue >= 4, `récupération hebdomadaire mesurée (-${(60 - weeklyFatigue.fatigue).toFixed(1)} pts)`);
+  assert(60 - weeklyFatigue.fatigue <= 16 && 60 - weeklyFatigue.fatigue >= 14, `récupération hebdomadaire renforcée (-${(60 - weeklyFatigue.fatigue).toFixed(1)} pts)`);
   const weeklyA = mkMoral({ morale: 20, fatigue: 0 });
   weeklyMoraleUpdate(weeklyA, { raced: false, status: null, teamMaxRaces: 0 });
   assert(weeklyA.morale - 20 <= 2.1, `retour vers la base hebdomadaire ralenti (+${(weeklyA.morale - 20).toFixed(1)} pts)`);
@@ -748,7 +748,7 @@ if (pendingRace) {
     assert(sumEnergy(relayDrainA) < sumEnergy(relayDrainB), 'relais : dépense d’énergie supérieure par rapport à un facteur neutre');
     const effortRunner = relayDrainB.runners[0];
     effortRunner.dist = effortRunner.legStart + relayDrainB.legLen * 0.5;
-    effortRunner.energy = 100; effortRunner.noise = 0; effortRunner.draft = 0; effortRunner.misses = 0;
+    effortRunner.energy = 100; effortRunner.shortEnergy = 100; effortRunner.noise = 0; effortRunner.draft = 0; effortRunner.misses = 0;
     relayDrainB.relayEffortBonus = 0.08;
     const effortWithBonus = relayDrainB.autoEffort(effortRunner, { grad: 0 });
     relayDrainB.relayEffortBonus = 0;

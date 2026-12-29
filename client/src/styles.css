@@ -2060,7 +2060,7 @@ input[type='range'].effort-slider {
 .live-speed { color: #bae6fd; font-variant-numeric: tabular-nums; font-size: 10.5px; }
 .shoot-badge { color: #fde68a; font-weight: 700; font-size: 10px; }
 .done-badge { color: #6ee7b7; font-weight: 700; font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.live-energy { display: block; }
+.live-energy { display: flex; flex-direction: column; gap: 3px; }
 .live-miss { font-size: 11px; font-weight: 700; color: #fca5a5; text-align: right; }
 .pen-badge { color: #fdba74; font-weight: 700; font-size: 10.5px; white-space: nowrap; }
 .live-row.in-penalty { background: rgba(251, 146, 60, 0.07); }

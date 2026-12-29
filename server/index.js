@@ -1135,7 +1135,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
   res.json({
     ...meta,
     gameId: race.game_id,
-    course: closeCourse(JSON.parse(race.course)),
+    course: closeCourse({ ...JSON.parse(race.course), venue: race.venue }),
     rawResults: liveInfo ? null : race.results ? JSON.parse(race.results) : null,
     liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed } : null,
     myTeamId,

@@ -219,7 +219,7 @@ export function assignIntervalStarts(entrants, seedKey, interval = 10) {
 }
 
 function courseOf(race) {
-  return closeCourse(typeof race.course === 'string' ? JSON.parse(race.course) : race.course);
+  return closeCourse({ ...(typeof race.course === 'string' ? JSON.parse(race.course) : race.course), venue: race.venue });
 }
 
 // ---------------------------------------------------------------------------

@@ -53,7 +53,7 @@ const FINISH_APPROACH_MIN = 1000;
 // Chaque tour de boucle comporte exactement un pas de tir. La distance totale est
 // la distance officielle du format (10 km sprint, 12,5 km poursuite, 20 km individuel,
 // 15 km mass start, 4 × 7,5 km relais).
-export function generateCourse(rng, type, kind) {
+export function generateCourse(rng, type, kind, venue = null) {
   const def = RACE_TYPES[type];
   const isRelay = type === 'relay';
   const lapCount = isRelay ? def.legs * def.lapsPerLeg : def.laps;
@@ -184,6 +184,7 @@ export function generateCourse(rng, type, kind) {
   const course = {
     type,
     kind,
+    venue,
     total: def.distance,
     lapLen: Math.round(lapLen),
     lapCount,

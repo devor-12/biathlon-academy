@@ -251,7 +251,7 @@ export function weeklyMoraleUpdate(a, opts = {}) {
 
 // Retour d'une étape sans courir :
 // - amené mais laissé au repos (non aligné) : déception plus forte pour un cadre/meneur que pour un second rôle ;
-// - laissé à la maison : récupération légèrement meilleure, moral qui dépend du statut.
+// - laissé à la maison : récupération renforcée, moral qui dépend du statut.
 const STAGE_BROUGHT_MORALE = { meneur: -1.3, cadre: -1.0, rotation: -0.55, espoir: -0.3 };
 const STAGE_HOME_MORALE = { meneur: -0.45, cadre: -0.15, rotation: 0.25, espoir: 0.5 };
 
@@ -266,7 +266,7 @@ export function applyStageParticipation(a, { brought = false, status = null } = 
   } else {
     mood = (STAGE_HOME_MORALE[st] ?? 0) * scale;
     // Rester à domicile permet une récupération nettement plus forte qu'en déplacement.
-    const recoveryBonus = clamp(3.4 + (a.attrs?.recovery ?? 50) / 60, 3.8, 5.6);
+    const recoveryBonus = clamp(6.5 + (a.attrs?.recovery ?? 50) / 50, 7, 9);
     const traitFactor = hasTrait(a, 'travailleur') ? 0.75 : 1;
     a.fatigue = clamp(round1((a.fatigue ?? 0) - recoveryBonus * traitFactor), 0, 100);
   }
@@ -323,16 +323,16 @@ export function developWeekly(a, opts) {
   // La récupération est plus rapide qu'auparavant, avec un bonus net les semaines sans course
   // (athlètes restés à domicile ou laissés au repos).
   const recoveryAttr = a.attrs.recovery ?? 50;
-  let recovery = 6.5 + 2.5 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.12;
+  let recovery = 15 + 3.5 * (recoveryLevel - 1) + (recoveryAttr - 50) * 0.16;
   if (plan.intensity === 2) recovery -= 2;
-  else if (plan.intensity === 0) recovery += 2;
+  else if (plan.intensity === 0) recovery += 4;
   recovery += (focus.recoveryBonus || 0) * 0.65;
   if (hasTrait(a, 'travailleur')) recovery -= 1.5;
   if (hasTrait(a, 'jovial')) recovery += 1.5;
   if (hasTrait(a, 'stable')) recovery += 0.75;
-  if (!raced) recovery += 0.75;
+  if (!raced) recovery += 2;
   // Un remplaçant en déplacement récupère moins qu'un athlète resté au club.
-  if (!traveled) recovery += 3.75;
+  if (!traveled) recovery += 6;
   a.fatigue = clamp(round1(a.fatigue - recovery), 0, 100);
 
   if (a.morale == null) a.morale = a.teamConf ?? 50;

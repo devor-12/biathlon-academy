@@ -1,3 +1,5 @@
+import { canonicalVenue, venueLayout } from './venues.js';
+
 // Métadonnées communes à la simulation et au rendu, y compris les anciens parcours.
 export function timingPoints(course) {
   const length = course.total / (course.lapCount || 1);
@@ -42,18 +44,17 @@ export function closeCourse(course) {
       }
     }
   }
-  return { ...course, lapLen, loop: { ...course.loop, length: lapLen }, segments, timingPoints: timingPoints(course) };
+  const layout = venueLayout(course);
+  return { ...course, venue: canonicalVenue(course.venue), layout: {
+    source: layout.source, page: layout.page, variant: layout.variant, schematic: true,
+  }, lapLen, loop: { ...course.loop, length: lapLen }, segments, timingPoints: timingPoints(course) };
 }
 
 export function loopControlPoints(course) {
-  let seed = 0;
-  const signature = `${course.kind}:${course.wind?.dir}:${course.temp}`;
-  for (const c of signature) seed = (seed * 31 + c.charCodeAt(0)) >>> 0;
-  const phase = (seed % 1000) / 1000 * Math.PI * 2;
-  const lobes = course.kind === 'technicien' ? 5 : course.kind === 'montagne' ? 4 : 3;
-  return Array.from({ length: 24 }, (_, i) => {
-    const angle = i * Math.PI * 2 / 24;
-    const radius = 1 + 0.27 * Math.sin(lobes * angle + phase) + 0.12 * Math.sin(2 * angle - phase);
-    return [Math.sin(angle) * radius, Math.cos(angle) * radius * 1.15];
-  });
+  const points = venueLayout(course).points;
+  const xs = points.map((p) => p[0]), zs = points.map((p) => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+  const scale = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs));
+  return points.map(([x, z]) => [(x - cx) / scale, (z - cz) / scale]);
 }

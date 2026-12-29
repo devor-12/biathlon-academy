@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { advanceShortEnergy, shortEnergyRate, shortEnergyAccuracyPenalty } from '../engine/energy.js';
+import { RaceSim } from '../engine/race.js';
+import { createRng } from '../engine/rng.js';
+import { PURE_ATTRS } from '../engine/data.js';
+import { generateAthlete, developWeekly, applyStageParticipation } from '../engine/athletes.js';
+
+// Seuil neutre, récupération linéaire et coût qui augmente plus vite que l'effort.
+assert.equal(shortEnergyRate(0.7), 0);
+assert(Math.abs(shortEnergyRate(0.5) - 2 * shortEnergyRate(0.6)) < 1e-10);
+assert(-shortEnergyRate(1) > 4 * -shortEnergyRate(0.85));
+assert(advanceShortEnergy(100, 1, 30) === 0, 'un effort maximal vide la réserve en moins de 30 secondes');
+assert(advanceShortEnergy(60, 0.6, 10) - 60 > advanceShortEnergy(20, 0.6, 10) - 20);
+assert(advanceShortEnergy(0, 0, 30, true) >= 90, 'récupération rapide sur le tapis');
+// Une intégration longue ou découpée donne la même récupération à travers le seuil de 50 %.
+const split = advanceShortEnergy(advanceShortEnergy(45, 0.5, 15), 0.5, 15);
+assert(Math.abs(split - advanceShortEnergy(45, 0.5, 30)) < 1e-9);
+assert(shortEnergyAccuracyPenalty(10) > shortEnergyAccuracyPenalty(70));
+assert.equal(shortEnergyAccuracyPenalty(100), 0);
+
+const course = {
+  total: 12000, lapLen: 12000, lapCount: 1, kind: 'rouleur', wind: { speed: 0, dir: 0 },
+  segments: [{ start: 0, len: 12000, grad: 0, kind: 'flat', lap: 0 }],
+};
+function make(type = 'mass') {
+  return new RaceSim({ race: { type }, course, entrants: [{
+    key: 'a', athleteId: 'a', teamId: 't', attrs: Object.fromEntries(PURE_ATTRS.map((a) => [a, 50])),
+    hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50,
+  }], rng: createRng(1) });
+}
+for (const type of ['mass', 'sprint']) {
+  const sim = make(type), r = sim.runners[0];
+  sim.setEffort('a', { min: 100, max: 100 });
+  r.shortEnergy = 0;
+  sim.step(0.5);
+  assert(r.effort <= 0.5, `${type} : la consigne manuelle respecte le plafond à vide`);
+  assert(r.shortEnergy > 0);
+  const energyBefore = r.energy;
+  sim.setEffort('a', { min: 50, max: 50 });
+  r.shortEnergy = 10;
+  sim.step(20);
+  assert(r.shortEnergy > 10 && r.energy < energyBefore, 'la courte remonte, la longue continue de baisser');
+}
+{
+  const sim = make(), r = sim.runners[0];
+  r.shortEnergy = 0;
+  sim.step(0.5);
+  assert(r.effort <= 0.5, 'le plafond vaut aussi pour les IA');
+}
+{
+  const sim = make(), r = sim.runners[0];
+  sim.setEffort('a', { min: 100, max: 100 });
+  r.shortEnergy = 1;
+  sim.step(10);
+  assert(r.effort <= 0.5 && r.shortEnergy > 0, 'la réserve peut se vider au milieu d’un grand tick sans perdre le temps restant');
+  assert(Math.abs(r.skiTime - 10) < 1e-8);
+  const snap = sim.snapshot();
+  assert.equal(snap.r[0][3], Math.round(r.energy * 10) / 10, 'ancienne colonne conservée pour l’énergie longue');
+  assert(snap.energies.a.short > 0 && snap.energies.a.effortLimit === 50);
+}
+{
+  const sim = make(), r = sim.runners[0];
+  r.inPenalty = true; r.penaltyLeft = 100; r.penaltyTotal = 100; r.shortEnergy = 0;
+  sim.step(0.5);
+  assert(r.effort <= 0.5 && r.shortEnergy > 0, 'la pénalité respecte aussi la limite et la récupération');
+}
+{
+  const full = make(), depleted = make();
+  full.rng = depleted.rng = () => 0.9;
+  full.runners[0].shortEnergy = 100;
+  depleted.runners[0].shortEnergy = 0;
+  const stop = { start: 0, end: 100, shoot: 'prone', lap: 0 };
+  const a = full.enterRange(full.runners[0], stop, 0);
+  const b = depleted.enterRange(depleted.runners[0], stop, 0);
+  assert(b.misses > a.misses, 'à tirage identique, la réserve courte affecte la précision');
+  const r = depleted.runners[0];
+  r.energy = 40;
+  depleted.step(5);
+  assert(r.inRange && r.shortEnergy > 0 && r.energy === 40, 'au tir seule la courte se recharge');
+}
+// Vérifier l’invariant sur une course complète, à effort élevé, y compris les tirs/pénalités.
+{
+  const { generateCourse } = await import('../engine/course.js');
+  const sim = make('sprint');
+  const race = new RaceSim({ race: { type: 'sprint' }, course: generateCourse(createRng(5), 'sprint', 'rouleur'),
+    entrants: [{ key: 'a', athleteId: 'a', teamId: 't', attrs: sim.runners[0].rawAttrs, hidden: {}, character: [],
+      form: 50, fatigue: 0, confShort: 50, morale: 50 }], rng: createRng(9) });
+  race.setEffort('a', { min: 100, max: 100 });
+  let previous = 100;
+  for (let i = 0; i < 3000 && !race.done; i++) {
+    race.step(2);
+    const r = race.runners[0];
+    assert(r.energy <= previous && r.shortEnergy >= 0 && r.shortEnergy <= 100);
+    previous = r.energy;
+  }
+  assert(race.done);
+}
+// Une semaine au club rend nettement plus de fraîcheur qu’un déplacement.
+{
+  const base = generateAthlete(createRng(4), { age: 26 });
+  base.attrs.recovery = 50; base.fatigue = 60; base.character = [];
+  const away = structuredClone(base), home = structuredClone(base), raced = structuredClone(base);
+  for (const [a, didRace, traveled] of [[away, false, true], [home, false, false], [raced, true, true]]) {
+    developWeekly(a, { rng: createRng(8), plan: { intensity: 1, focus: 'equilibre' }, raced: didRace, traveled });
+  }
+  assert(60 - raced.fatigue >= 14, 'récupération renforcée même avec une course');
+  assert(60 - home.fatigue >= 22 && away.fatigue - home.fatigue >= 5.9);
+  const before = home.fatigue;
+  applyStageParticipation(home, { brought: false, raced: false, status: 'rotation' });
+  assert(before - home.fatigue >= 7, 'bonus supplémentaire par étape passée au club');
+}
+console.log('✓ Énergies longue/courte, effort limité, précision du tir et récupération entre courses');

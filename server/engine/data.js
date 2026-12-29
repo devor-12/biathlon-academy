@@ -381,7 +381,7 @@ const COUNTRIES_RAW = [
       'Orcières', 'Valloire', 'Orelle', 'Valmeinier', 'Albiez', 'Les Karellis',
     ],
     patterns: ['BC', 'Ski Club', 'Team', 'Étoile', 'Nordic'],
-    eventNames: ['Annecy', 'Chamonix', 'La Clusaz', 'Le Grand-Bornand', 'Les Saisies', 'Méribel', 'Val Thorens', 'Font-Romeu', 'La Féclaz', 'Les Rousses'],
+    eventNames: ['Le Grand-Bornand', 'Les Rousses'],
     firstNames: [
       'Lucas', 'Hugo', 'Théo', 'Louis', 'Gabriel', 'Arthur', 'Jules', 'Adam', 'Raphaël', 'Nathan', 'Enzo', 'Léo',
       'Mathis', 'Tom', 'Noah', 'Ethan', 'Maxime', 'Antoine', 'Clément', 'Quentin', 'Baptiste', 'Romain', 'Valentin',
@@ -418,7 +418,7 @@ const COUNTRIES_RAW = [
       'Obermaiselstein', 'Burgberg', 'Blaichach',
     ],
     patterns: ['SC', 'Skiclub', 'Team', 'SV', 'WSV'],
-    eventNames: ['Oberhof', 'Ruhpolding', 'Oberstdorf', 'Winterberg', 'Garmisch', 'Altenberg', 'Schonach', 'Klingenthal', 'Titisee', 'Willingen'],
+    eventNames: ['Oberhof', 'Ruhpolding', 'Altenberg'],
     firstNames: [
       'Lukas', 'Jonas', 'Felix', 'Leon', 'Finn', 'Elias', 'Niklas', 'Julian', 'Maximilian', 'Paul', 'Moritz', 'Benedikt',
       'Florian', 'Tobias', 'Sebastian', 'Andreas', 'Stefan', 'Markus', 'Simon', 'Daniel', 'Erik', 'Jan', 'Tim', 'Nico',
@@ -452,7 +452,7 @@ const COUNTRIES_RAW = [
       'Bodø', 'Narvik', 'Harstad', 'Sortland', 'Finnsnes', 'Hammerfest', 'Kirkenes',
     ],
     patterns: ['IL', 'Skiklubb', 'Team', 'BK', 'IF'],
-    eventNames: ['Holmenkollen', 'Lillehammer', 'Beitostølen', 'Trondheim', 'Sjusjøen', 'Meråker', 'Geilo', 'Hovden', 'Trysil', 'Røros'],
+    eventNames: ['Holmenkollen', 'Beitostølen'],
     firstNames: [
       'Emil', 'Ola', 'Magnus', 'Henrik', 'Sander', 'Mathias', 'Jonas', 'Johannes', 'Lars', 'Even', 'Tarjei', 'Vetle',
       'Filip', 'Sturla', 'Endre', 'Sivert', 'Martin', 'Sigurd', 'Aleksander', 'Erlend', 'Håvard', 'Kristian', 'Anders',
@@ -486,18 +486,9 @@ export const VENUE_NAMES = COUNTRIES_RAW.flatMap((c) => c.eventNames);
 // Hiérarchie des sites : catégorie 1 = sites les plus prestigieux, catégorie 2 = intermédiaires,
 // catégorie 3 = sites secondaires. Chaque saison comporte 10 étapes de chaque catégorie.
 export const VENUE_TIERS = {
-  1: [
-    'Annecy', 'Chamonix', 'Le Grand-Bornand', 'Val Thorens', 'Oberhof',
-    'Ruhpolding', 'Oberstdorf', 'Holmenkollen', 'Lillehammer', 'Beitostølen',
-  ],
-  2: [
-    'La Clusaz', 'Les Saisies', 'Méribel', 'Font-Romeu', 'Garmisch',
-    'Winterberg', 'Altenberg', 'Trondheim', 'Sjusjøen', 'Trysil',
-  ],
-  3: [
-    'La Féclaz', 'Les Rousses', 'Schonach', 'Klingenthal', 'Titisee',
-    'Willingen', 'Meråker', 'Geilo', 'Hovden', 'Røros',
-  ],
+  1: ['Le Grand-Bornand', 'Oberhof', 'Holmenkollen'],
+  2: ['Ruhpolding', 'Beitostølen'],
+  3: ['Les Rousses', 'Altenberg'],
 };
 
 export const VENUE_INFO = {};

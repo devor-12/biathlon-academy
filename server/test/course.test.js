@@ -3,6 +3,7 @@ import { closeCourse, timingPoints, loopControlPoints } from '../../shared/cours
 import { generateCourse } from '../engine/course.js';
 import { RaceSim } from '../engine/race.js';
 import { createRng } from '../engine/rng.js';
+import { VENUE_LAYOUTS, canonicalVenue } from '../../shared/venues.js';
 import { PURE_ATTRS, RACE_TYPES } from '../engine/data.js';
 
 const entrant = (id, leg = 0, startAt = 0) => ({
@@ -39,6 +40,23 @@ for (const course of [repaired, closeCourse(repaired)]) {
 assert.equal(timingPoints(repaired).length, 5);
 assert.deepEqual(loopControlPoints(repaired), loopControlPoints(repaired));
 assert.notDeepEqual(loopControlPoints({ ...repaired, kind: 'montagne' }), loopControlPoints({ ...repaired, kind: 'technicien' }));
+
+// Le plan du site reste le même quand la météo ou le profil de jeu change.
+const layouts = new Set();
+for (const [venue, layout] of Object.entries(VENUE_LAYOUTS)) {
+  const c = generateCourse(createRng(7), 'sprint', layout.kind, venue);
+  assert.equal(c.venue, venue);
+  assert.equal(c.layout.source, layout.source);
+  assert(c.layout.schematic && layout.source.startsWith('https://') && layout.variant);
+  const points = loopControlPoints(c);
+  assert(points.length >= 24 && points.every((p) => p.length === 2 && p.every(Number.isFinite)));
+  assert.deepEqual(points, loopControlPoints({ ...c, kind: 'autre', temp: 20, wind: { dir: 47 } }));
+  layouts.add(JSON.stringify(points));
+}
+assert.equal(layouts.size, Object.keys(VENUE_LAYOUTS).length, 'un tracé distinct par site');
+assert.equal(canonicalVenue('Val Thorens'), 'Le Grand-Bornand');
+assert.equal(canonicalVenue('Garmisch'), 'Ruhpolding');
+assert.deepEqual(loopControlPoints({ ...repaired, venue: 'Garmisch' }), loopControlPoints({ ...repaired, venue: 'Ruhpolding' }));
 
 // Le franchissement est interpolé, et l'écart ne dépend ni de la vitesse ni de la caméra.
 const course = generateCourse(createRng(1), 'sprint', 'rouleur');

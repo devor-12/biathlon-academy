@@ -1,0 +1,23 @@
+# Circuits de biathlon
+
+Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des plans de compétition ci-dessous. Le premier point est au stade, à hauteur du pas de tir. Le rendu aligne ce point sur les tapis et utilise la longueur réelle de la courbe pour placer les athlètes.
+
+| Site | Plan de référence | Variante retenue |
+| --- | --- | --- |
+| Le Grand-Bornand | [Programme officiel de la Coupe du monde 2024, page 14](https://www.legrandbornand.com/app/uploads/legrandbornand/2025/05/WC_ALGB24_PROGRAMME-OFFICIEL_FR.pdf) | Boucle bleue, 3,3 km |
+| Les Rousses / Les Tuffes | [Programme SAMSE National Tour, janvier 2025, page 7](https://www.skiclubagy.fr/wp-content/uploads/2024/12/BIATHLON-SBNT3-Les-Tuffes.pdf) | Piste 3,3 km |
+| Oberhof | [Plans de l’organisateur, Coupe du monde 2027](https://www.biathlon-oberhof.de/programm/streckenplaene/) | 3,3 km, Kulle-Kurve, Hochwald-Abfahrt et Sägespäne |
+| Ruhpolding | [Plan officiel de la Chiemgau Arena](https://www.ruhpolding.de/fileadmin/ruhpolding/Veranstaltungen/Biathlon/Weltcup/BMW-IBU-Biathlon-Streckenplan-course-map-3_3km-ruhpolding-chiemgau-arena.pdf) | 3,3 km |
+| Altenberg | [Skiverband Sachsen, championnats d’Allemagne 2018, page 7](https://skiverbandsachsen.de/media/Default/Dateien/BIA/Ausschreibungen/Einladung_und_Ausschreibung_BIA-DM_2018.pdf) | Sprint hommes, boucle jaune 3/3,4 km |
+| Holmenkollen | [Plans de l’organisateur 2026, page 5](https://holmenkollenskifestival.no/wp-content/uploads/2026/01/Media-biathlon-arena-and-courses-map.pdf) | Sprint hommes, 3,3 km |
+| Beitostølen | [Invitation officielle IBU Cup 2016, page 11](https://osil.no/wp-content/uploads/Invitation-IBU-cup-2016.pdf) | 3,3 km |
+
+## Adaptations pour le jeu
+
+- Les points décrivent la forme générale et les virages des plans, sans précision GPS. Les plans et leurs illustrations ne sont pas embarqués dans le jeu.
+- Une variante par site est redimensionnée pour chaque format existant. La longueur visuelle représente 90 % de la distance logique par tour. Les distances et séquences de tirs du jeu restent les mêmes.
+- Le relief reste un profil de simulation correspondant au type du site ; il ne s’agit pas d’un relevé altimétrique de terrain. Les montées compensent les descentes. Les 150 premiers et derniers mètres de chaque tour restent plats.
+- Le stade, les trajets vers les tapis et la boucle de pénalité sont adaptés aux animations existantes. Les portions communes et croisements des plans sont schématisés ; ponts et tunnels ne sont pas reproduits.
+- Les 30 étapes restent réparties en trois catégories. Les sites documentés accueillent plusieurs étapes. Les anciens noms de lieux sont remplacés au démarrage, ainsi que les préférences des athlètes, sans modifier les résultats historiques ni les dates.
+
+Pour ajouter un site, conserver un lien vers un plan de compétition vérifiable, indiquer sa page et sa variante, relever les points dans leur ordre de parcours et mettre à jour le calendrier et les tests. La météo ne doit jamais changer le tracé du site.

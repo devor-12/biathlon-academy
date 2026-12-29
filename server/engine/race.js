@@ -1,3 +1,4 @@
+import { advanceShortEnergy, shortEnergyRate, shortEnergyAccuracyPenalty } from './energy.js';
 import { timingPoints } from '../../shared/course.js';
 import { RACE_TYPES } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
@@ -164,6 +165,8 @@ export class RaceSim {
       rangeExitDist: null,
       dist: legStart,
       energy: 100,
+      shortEnergy: 100,
+      shortLimitedUntil: -1,
       speed: 0,
       effort: base,
       manual: false,
@@ -267,12 +270,12 @@ export class RaceSim {
     return extra;
   }
 
-  penaltySpeed(r) {
+  penaltySpeed(r, effort = r.effort ?? 0.75) {
     const a = r.attrs;
     let v = (4.8 + (a.speed || 50) * 0.03) * (0.74 + 0.26 * ((a.sprint || 50) / 100));
     if (r.energy < 25) v *= 0.84 + 0.16 * (r.energy / 25);
     v *= 1 - Math.min(0.1, (r.fatigue || 0) / 900);
-    return Math.max(3.4, v);
+    return Math.max(1.7, v * (0.55 + 0.55 * effort) / 1.1);
   }
 
   segmentFor(r) {
@@ -287,6 +290,12 @@ export class RaceSim {
   autoEffort(r, seg) {
     const frac = clamp((r.legEnd - r.dist) / this.legLen, 0, 1);
     let e = r.autoBase + r.noise + this.relayEffortBonus;
+    if (r.shortEnergy < 25) {
+      r.tactic = 'recover';
+      r.tacticUntil = 0;
+      return Math.min(e, 0.58);
+    }
+    if (r.shortEnergy < 50) e = Math.min(e, 0.65);
     if (r.energy < 28 && frac > 0.15) e -= 0.14;
     else if (r.energy < 48 && frac > 0.4) e -= 0.07;
     if (frac < 0.1) e += 0.28;
@@ -300,16 +309,16 @@ export class RaceSim {
     if (frac < 0.1 || nearRange || seg.kind === 'range') {
       r.tactic = frac < 0.1 ? 'sprint' : 'pace';
       r.tacticUntil = 0;
-      return baseEffort;
+      return nearRange && r.shortEnergy < 85 ? Math.min(baseEffort, 0.62) : baseEffort;
     }
 
     const reserve = 20 + frac * 55;
     const surplus = r.energy - reserve;
     const rivalAhead = r.ahead && r.aheadGap <= 40 && r.ahead.teamId !== r.teamId;
     const rivalBehind = r.behind && r.behindGap <= 12 && r.behind.teamId !== r.teamId;
-    if (r.tactic === 'attack' && (this.t >= r.tacticUntil || r.energy < 42)) r.tactic = 'pace';
+    if (r.tactic === 'attack' && (this.t >= r.tacticUntil || r.energy < 42 || r.shortEnergy < 30)) r.tactic = 'pace';
     if (r.tactic !== 'attack' && this.t >= r.nextAttackAt && frac < 0.75
-      && r.energy >= 62 && surplus > 18 && (rivalAhead || rivalBehind)) {
+      && r.energy >= 62 && r.shortEnergy >= 75 && surplus > 18 && (rivalAhead || rivalBehind)) {
       r.tactic = 'attack';
       r.tacticUntil = this.t + 14 + r.mental * 0.12;
       r.nextAttackAt = r.tacticUntil + 90 + (r.index % 5) * 7;
@@ -321,9 +330,9 @@ export class RaceSim {
       r.tactic = 'follow';
       const aheadSpeed = Math.max(1, r.ahead.prevSpeed || r.ahead.speed || 4.8);
       const correction = clamp((r.aheadGap - PACK_TARGET_GAP) * 0.08, -0.3, 0.65);
-      return this.effortForSpeed(r, seg, aheadSpeed + correction, 0.35, Math.min(0.92, baseEffort + 0.12));
+      return this.effortForSpeed(r, seg, aheadSpeed + correction, 0.35, Math.min(r.shortEnergy < 50 ? 0.66 : 0.92, baseEffort + 0.12));
     }
-    if (r.ahead && r.aheadGap <= 80 && r.energy > 38) {
+    if (r.ahead && r.aheadGap <= 80 && r.energy > 38 && r.shortEnergy >= 50) {
       r.tactic = 'bridge';
       const aheadSpeed = Math.max(1, r.ahead.prevSpeed || r.ahead.speed || 4.8);
       return this.effortForSpeed(r, seg, aheadSpeed + Math.min(1, (r.aheadGap - PACK_TARGET_GAP) * 0.025), baseEffort, Math.max(baseEffort, Math.min(0.94, baseEffort + 0.16)));
@@ -349,9 +358,25 @@ export class RaceSim {
     drain *= 1 - draftSave;
     drain *= 1 + r.fatigue / 400;
     drain *= this.relayEnergyFactor;
-    // La récupération exige un effort modéré : une attaque en aspiration consomme toujours de l'énergie.
-    const recovery = r.draft * clamp((0.78 - effort) * 0.2, 0, 0.06) * (0.7 + a.aspiration / 100 * 0.6);
-    return drain - recovery;
+    return Math.max(0, drain);
+  }
+
+  limitEffort(r, requested, at) {
+    return Math.min(requested, r.shortEnergy <= 1e-8 || at < r.shortLimitedUntil - 1e-8 ? 0.5 : 1);
+  }
+
+  limitEnergyStep(r, seconds) {
+    const rate = shortEnergyRate(r.effort);
+    return rate < 0 && r.shortEnergy > 1e-8 ? Math.min(seconds, r.shortEnergy / -rate) : seconds;
+  }
+
+  useShortEnergy(r, seconds, tickEnd) {
+    r.shortEnergy = advanceShortEnergy(r.shortEnergy, r.effort, seconds);
+    if (r.shortEnergy <= 1e-8) {
+      r.shortEnergy = 0;
+      r.shortLimitedUntil = tickEnd;
+      r.effort = Math.min(r.effort, 0.5);
+    }
   }
 
   // Effort manuel en course de peloton : entre min et max, on cherche à rester
@@ -441,13 +466,7 @@ export class RaceSim {
     // Tirer plus vite dégrade la précision, tirer plus lentement l'améliore.
     const speedAccuracyDelta = -rapidityDelta * 0.085;
     const p = clamp(base + (prec - 50) / 210 + confBonus + mentalBonus - windPenalty - fatPenalty + speedAccuracyDelta, 0.05, 0.985);
-    const shots = [];
-    let misses = 0;
-    for (let s = 0; s < 5; s++) {
-      const hit = this.rng() < p;
-      shots.push(hit ? 1 : 0);
-      if (!hit) misses++;
-    }
+    const shotRolls = Array.from({ length: 5 }, () => this.rng());
 
     // Temps de tir réaliste : installation au poste, puis 4 intervalles entre
     // les 5 balles, puis départ du pas de tir. Les attributs de vitesse de tir
@@ -480,6 +499,11 @@ export class RaceSim {
     // ordonnés dans la durée réelle de tir.
     const scale = shootTime > 0 ? shootTime / Math.max(0.001, clock + exitDelay) : 1;
     const finalShotsAt = shotsAt.map((x) => round2(Math.min(shootTime - 0.2, Math.max(0.1, x * scale))));
+    const shots = finalShotsAt.map((at, i) => {
+      const recovered = advanceShortEnergy(r.shortEnergy, 0, at, true);
+      return shotRolls[i] < clamp(p - shortEnergyAccuracyPenalty(recovered), 0.05, 0.985) ? 1 : 0;
+    });
+    const misses = shots.filter((hit) => !hit).length;
     const loopPenalty = this.penaltyMode === 'loop';
     const penValue = loopPenalty ? this.penaltyLoop : this.penaltySeconds;
     r.shootTime = round1(shootTime);
@@ -663,7 +687,7 @@ export class RaceSim {
         let avail = newT - curT;
         if (r.inRange) {
           const stepTime = Math.min(avail, Math.max(0, r.rangeLeft));
-          r.energy = clamp(r.energy + stepTime * 0.035, 0, 100);
+          r.shortEnergy = advanceShortEnergy(r.shortEnergy, 0, stepTime, true);
           r.rangeLeft = Math.max(0, r.rangeLeft - stepTime);
           curT += stepTime;
           if (r.rangeLeft <= 1e-9) {
@@ -676,14 +700,16 @@ export class RaceSim {
           continue;
         }
         if (r.inPenalty) {
+          r.effort = this.limitEffort(r, r.shortEnergy < 35 ? 0.6 : 0.75, curT);
+          avail = this.limitEnergyStep(r, avail);
           const vPen = this.penaltySpeed(r);
           const aPen = r.attrs;
           r.speed = vPen;
-          r.effort = 1;
           let drainPen = (0.012 + 0.022 * Math.pow((aPen.speed || 50) / 100, 1.2)) * (1.35 - (aPen.endurance || 50) / 160);
           drainPen *= 1 + r.fatigue / 400;
           const moveTime = vPen > 0 ? Math.min(avail, Math.max(0, r.penaltyLeft) / vPen) : avail;
           r.energy = clamp(r.energy - drainPen * moveTime, 0, 100);
+          this.useShortEnergy(r, moveTime, newT);
           r.penaltyLeft = Math.max(0, r.penaltyLeft - vPen * moveTime);
           r.rangeLeft = Math.max(0, r.penaltyLeft);
           curT += moveTime;
@@ -711,6 +737,8 @@ export class RaceSim {
         r.effort = r.manual
           ? (this.pack ? this.manualPackEffort(r, seg) : clamp(r.manualEffort, 0.3, 1.0))
           : this.autoEffort(r, seg);
+        r.effort = this.limitEffort(r, r.effort, curT);
+        avail = this.limitEnergyStep(r, avail);
         const v = this.computeSpeed(r, seg);
         r.speed = v;
 
@@ -739,6 +767,7 @@ export class RaceSim {
         if (timeToTarget <= avail + 1e-9) {
           const dtMove = Math.min(avail, Math.max(0, timeToTarget));
           r.energy = clamp(r.energy - drain * dtMove, 0, 100);
+          this.useShortEnergy(r, dtMove, newT);
           r.skied += v * dtMove;
           r.skiTime += dtMove;
           r.avgSpeed = r.skiTime > 0 ? r.skied / r.skiTime : v;
@@ -756,12 +785,13 @@ export class RaceSim {
         }
         const move = v * avail;
         r.energy = clamp(r.energy - drain * avail, 0, 100);
+        this.useShortEnergy(r, avail, newT);
         this.recordTimingPassages(r, r.dist, r.dist + move, curT, avail);
         r.dist += move;
         r.skied += move;
         r.skiTime += avail;
         r.avgSpeed = r.skied / r.skiTime;
-        curT = newT;
+        curT += avail;
       }
     }
 
@@ -1059,6 +1089,10 @@ export class RaceSim {
       ev: this.pendingEvents,
       done: this.done,
     };
+    snap.energies = Object.fromEntries(this.runners.map((r) => [r.key, {
+      long: round1(r.energy), short: round1(r.shortEnergy),
+      effortLimit: r.shortEnergy <= 1e-8 || r.shortLimitedUntil >= this.t - 1e-8 ? 50 : 100,
+    }]));
     snap.splits = Object.fromEntries(this.runners.map((r) => [r.key, r.splits]));
     snap.shootSpeed = Object.fromEntries(this.runners.map((r) => [r.key, r.shootSpeed]));
     // Tirs en cours : plan des 5 cibles (touché/manqué) et horaires des balles,

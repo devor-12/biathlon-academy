@@ -1,3 +1,4 @@
+import { canonicalVenue, venueLayout } from '../../shared/venues.js';
 import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from '../db.js';
 import {
@@ -32,11 +33,12 @@ export function athleteFromRow(row) {
   if (potentials.recovery == null) potentials.recovery = Math.min(99, attrs.recovery + 8);
   const hidden = parseJson(row.hidden, {});
   if (!hidden.preferredCourse) {
-    const legacy = hidden.preferredVenue;
+    const legacy = canonicalVenue(hidden.preferredVenue);
     hidden.preferredCourse = legacy && VENUE_INFO[legacy] ? legacy : VENUE_NAMES[hashStr(String(row.id)) % VENUE_NAMES.length];
   }
+  hidden.preferredCourse = canonicalVenue(hidden.preferredCourse);
   if (!VENUE_INFO[hidden.preferredCourse]) {
-    const mapped = { montagne: 'Chamonix', rouleur: 'Annecy', technicien: 'La Clusaz' }[hidden.preferredCourse];
+    const mapped = { montagne: 'Oberhof', rouleur: 'Ruhpolding', technicien: 'Le Grand-Bornand' }[hidden.preferredCourse];
     hidden.preferredCourse = mapped || VENUE_NAMES[hashStr(String(row.id)) % VENUE_NAMES.length];
   }
   hidden.preferredVenue = hidden.preferredCourse;
@@ -238,7 +240,7 @@ export function generateCalendar(rng) {
   for (let week = 0; week < SEASON_WEEKS; week++) {
     const monday = SEASON_START_MS + week * 7 * DAY_MS;
     const defs = catPairs[week].map((category, slot) => {
-      const venue = pools[category][used[category]++];
+      const venue = pools[category][used[category]++ % pools[category].length];
       const info = VENUE_INFO[venue];
       const vi = variantIdx[category]++;
       const variants = PROGRAM_VARIANTS[category];
@@ -246,7 +248,7 @@ export function generateCalendar(rng) {
       const program = [...base];
       const hasRelay = !!CATEGORIES[category].relayOptional && vi % 2 === 0;
       if (hasRelay) program.push('relay');
-      const kind = rng.pick(['montagne', 'rouleur', 'technicien']);
+      const kind = venueLayout({ venue }).kind;
       const rngSeed = rng.int(1, 2 ** 30);
       return { category, slot, venue, info, program, kind, rngSeed };
     });
@@ -341,7 +343,7 @@ function prepareSeasonRaces(gameId, season, calendar) {
     const weight = CATEGORIES[category]?.pointsMultiplier || 1;
     event.program.forEach((type, raceIndex) => {
       const raceRng = createRng(event.rngSeed + raceIndex * 7919 + 13);
-      const course = generateCourse(raceRng, type, event.kind);
+      const course = generateCourse(raceRng, type, event.kind, event.venue || event.name);
       const courseJson = JSON.stringify(course);
       const raceDate = event.dates?.[raceIndex] || event.date || null;
       const venue = event.venue || event.name;
@@ -1552,8 +1554,26 @@ export function migrateLegacyData() {
       saveAthleteState(a);
       changed++;
     }
+    for (const { venue } of all(`SELECT DISTINCT venue FROM races WHERE venue IS NOT NULL`)) {
+      const replacement = canonicalVenue(venue);
+      if (replacement !== venue) {
+        run(`UPDATE races SET venue=? WHERE venue=?`, replacement, venue);
+        changed++;
+      }
+    }
     for (const g of all(`SELECT id, world, phase FROM games`)) {
       const world = parseJson(g.world, {});
+      let venuesChanged = false;
+      for (const event of world.calendar || []) {
+        const venue = canonicalVenue(event.venue || event.name);
+        if (venue === (event.venue || event.name)) continue;
+        event.venue = venue;
+        event.name = venue;
+        event.hostCountry = VENUE_INFO[venue]?.country || event.hostCountry;
+        venuesChanged = true;
+        changed++;
+      }
+      if (venuesChanged) run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify(world), g.id);
       if (world.academyPoolSeeded) continue;
       const teams = all(`SELECT * FROM teams WHERE game_id=?`, g.id).map(teamFromRow);
       for (const team of teams) {
