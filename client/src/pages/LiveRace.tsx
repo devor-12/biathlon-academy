@@ -1942,7 +1942,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       overall: m.overall ?? 0,
       traitLabels: m.traitLabels || [],
       form: m.form ?? 50,
-      fatigue: m.fatigue ?? 0,
+      fatigue: m.fatigue,
       confShort: m.confShort ?? 50,
       confLong: m.confLong ?? 50,
       teamConf: m.teamConf ?? 50,

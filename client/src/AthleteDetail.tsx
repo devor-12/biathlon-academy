@@ -73,7 +73,7 @@ export default function AthleteDetail({ a, showHidden = true, raceMode = false, 
         <div>
           <h4 className="section-title">État & moral</h4>
           <StatBar label="Forme physique" value={a.form} color={attrColor(a.form)} note={(a.form >= 65 ? 'En grande forme' : a.form <= 35 ? 'En méforme' : 'Forme correcte') + ' — monte avec les bonnes courses et l’entraînement.'} />
-          <StatBar label="Fatigue" value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} note="Monte avec l’intensité des courses et entraînements, redescend chaque semaine selon la Récupération, le plan et l’infrastructure." />
+          {typeof a.fatigue === 'number' && <StatBar label="Fatigue" value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} note="Monte avec l’intensité des courses et entraînements, redescend chaque semaine selon la Récupération, le plan et l’infrastructure." />}
           <StatBar label="Confiance courte" value={a.confShort} color={attrColor(a.confShort)} note="Évolue fortement d’une course à l’autre selon les résultats." />
           <StatBar label="Confiance longue" value={a.confLong} color={attrColor(a.confLong)} note="Liée aux performances de la saison." />
           {!raceMode && <StatBar label="Moral" value={morale} color={attrColor(morale)} note="Dépend de la personnalité, des résultats, du site préféré et du temps de jeu par rapport à son statut dans l’équipe." />}

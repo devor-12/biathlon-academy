@@ -9,7 +9,7 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "start": "node server/index.js",
-    "test": "node server/test/course.test.js && node server/test/transfers.test.js && node server/test/season.test.js"
+    "test": "node server/test/tactics.test.js && node server/test/visibility.test.js && node server/test/course.test.js && node server/test/transfers.test.js && node server/test/season.test.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",

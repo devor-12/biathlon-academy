@@ -449,7 +449,7 @@ export function getLiveInfo(raceId, viewerTeamId = null) {
   const l = live.get(raceId);
   if (!l) return null;
   return {
-    raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: metaOf(l.sim, viewerTeamId),
+    raceId, gameId: l.gameId, type: l.sim.race.type, course: l.sim.course, entrants: raceEntrantMeta(l.sim, viewerTeamId),
     // Lecture non destructive : les événements en attente seront diffusés au prochain tick
     // (et ne sont pas volés par une simple synchronisation REST / reprise mobile).
     snapshot: l.sim.snapshot(false), live: true, speed: l.speed || 1,
@@ -477,7 +477,7 @@ export function discardLiveRaces(gameId) {
   return removed;
 }
 
-function metaOf(sim, viewerTeamId = null) {
+export function raceEntrantMeta(sim, viewerTeamId = null) {
   return sim.runners.map((r) => {
     const raw = r.rawAttrs || r.attrs || {};
     const c = COUNTRY_BY_CODE[r.country];
@@ -491,7 +491,7 @@ function metaOf(sim, viewerTeamId = null) {
       overall: ratingOf(raw),
       character: r.character || [],
       traitLabels: (r.character || []).map((t) => ({ key: t, ...(TRAITS[t] || {}) })),
-      form: round1(r.form ?? 50), fatigue: round1(r.fatigue ?? 0),
+      form: round1(r.form ?? 50), fatigue: own ? round1(r.fatigue ?? 0) : undefined,
       confShort: round1(r.confShort ?? 50), confLong: round1(r.confLong ?? 50), teamConf: round1(r.teamConf ?? 50),
       morale: round1(r.morale ?? r.teamConf ?? 50),
       value: r.value, salary: r.salary,
@@ -564,7 +564,7 @@ export function startRace({ raceId, mode }) {
     return { live: false, result, advancement };
   }
   run(`UPDATE races SET status='live' WHERE id=?`, raceId);
-  const meta = metaOf(sim, null);
+  const meta = raceEntrantMeta(sim, null);
   const entry = { sim, raceId, gameId: race.game_id, timer: null, speed: 1 };
   live.set(raceId, entry);
   if (ioRef) {
