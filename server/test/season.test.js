@@ -570,7 +570,9 @@ if (pendingRace) {
   const evSlowAttr = shootSlowAttr.enterRange(shootSlowAttr.runners[0], shootSlowAttr.stops[0]);
   assert(evSkilled.shootDur < evSlowAttr.shootDur - 4, `tir : vitesse de tir de l’athlète prise en compte (${evSkilled.shootDur} s vs ${evSlowAttr.shootDur} s)`);
   assert(shootSlow.setShootSpeed('1', 999) && shootSlow.runners[0].shootSpeed === 100, 'rapidité de tir bornée à 100');
-  assert(shootFast.setShootSpeed('1', 'auto') && shootFast.runners[0].shootSpeed === null && shootFast.shootRapidity(shootFast.runners[0]) === 50, 'rapidité de tir : retour automatique (50)');
+  assert(shootFast.setShootSpeed('1', 'auto') && shootFast.runners[0].shootSpeed === null
+    && shootFast.shootRapidity(shootFast.runners[0]) >= 10 && shootFast.shootRapidity(shootFast.runners[0]) <= 50,
+  'rapidité de tir : retour automatique adapté au vent');
   assert(!shootSlow.setShootSpeed('inconnu', 50), 'rapidité de tir refusée pour un athlète inconnu');
   const shootSnap = shootSlow.snapshot(false);
   assert(shootSlow.pendingEvents.length > 0, 'snapshot(false) conserve les événements en attente');

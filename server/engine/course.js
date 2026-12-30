@@ -1,4 +1,5 @@
 import { closeCourse } from '../../shared/course.js';
+import { describeWind } from '../../shared/wind.js';
 import { RACE_TYPES, COURSE_KINDS } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 
@@ -270,20 +271,7 @@ export function normalizeCourse(course, type = course.type) {
 }
 
 export function windInfo(wind) {
-  const rad = (wind.dir * Math.PI) / 180;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  let label;
-  if (Math.abs(c) >= 0.7) label = c > 0 ? 'Vent de face' : 'Vent de dos';
-  else if (Math.abs(s) >= 0.7) label = 'Vent latéral';
-  else label = c > 0 ? 'Vent de face-latéral' : 'Vent de dos-latéral';
-  return {
-    label,
-    head: round2(wind.speed * c),
-    cross: round2(wind.speed * Math.abs(s)),
-    speed: wind.speed,
-    dir: wind.dir,
-  };
+  return describeWind(wind);
 }
 
 export function segmentAt(course, dist) {

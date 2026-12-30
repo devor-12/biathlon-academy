@@ -4,6 +4,8 @@ import { RACE_TYPES } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 import { effectiveAttrs, isPreferredVenue } from './athletes.js';
 import { windInfo } from './course.js';
+import { courseHeadings } from '../../shared/courseHeading.js';
+import { createWindField, relativeWind, shootingWindPenalty } from '../../shared/wind.js';
 
 const has = (r, t) => r.character.includes(t);
 
@@ -77,7 +79,9 @@ export class RaceSim {
     this.raceLengthFactor = this.isRelay ? clamp(this.total / 10000, 1, 4) : 1;
     this.relayEffortBonus = this.isRelay ? clamp(0.04 * (this.raceLengthFactor - 1), 0, 0.08) : 0;
     this.relayEnergyFactor = this.isRelay ? 0.85 + 0.15 * this.raceLengthFactor : 1;
-    this.wind = windInfo(course.wind);
+    this.headings = courseHeadings(course);
+    this.windAt = createWindField(course.wind, `${course.venue || ''}:${course.kind || ''}`);
+    this.wind = this.windAt(0);
     this.t = 0;
     this.done = false;
     this.pendingEvents = [];
@@ -513,12 +517,13 @@ export class RaceSim {
       v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'gagneur') ? 1.35 : 1);
     }
     const asp = a.aspiration / 100;
-    if (this.wind.head > 0) {
+    const wind = relativeWind(this.wind, this.headings.tangentAt(r.dist));
+    if (wind.head > 0) {
       // L'aspiration protège partiellement du vent de face.
       const shelter = r.draft * (0.35 + 0.45 * asp);
-      v *= 1 - 0.012 * this.wind.head * (1 - shelter);
+      v *= 1 - 0.012 * wind.head * (1 - shelter);
     } else {
-      v *= 1 - 0.012 * this.wind.head;
+      v *= 1 - 0.012 * wind.head;
     }
     // Léger gain de vitesse dû à l'aspiration.
     if (r.draft > 0) v *= 1 + 0.02 * r.draft * asp;
@@ -532,9 +537,15 @@ export class RaceSim {
   }
 
   // Rapidité de tir réglée par le manager (0 = très lent et précis, 100 = très rapide
-  // et imprécis, null = automatique/neutre). La précision du tir en dépend directement.
-  shootRapidity(r) {
-    return r.shootSpeed == null ? 50 : clamp(r.shootSpeed, 0, 100);
+  // et imprécis, null = automatique). Les IA prennent davantage de temps pour
+  // stabiliser leur visée par vent gênant, particulièrement au tir debout.
+  shootRapidity(r, stage = r.stage || 'prone', at = this.t) {
+    if (r.shootSpeed != null) return clamp(r.shootSpeed, 0, 100);
+    if (r.playerControlled) return 50;
+    const prone = stage === 'prone';
+    const precision = prone ? r.attrs.pronePrecision : r.attrs.standingPrecision;
+    const penalty = shootingWindPenalty(this.windAt(at), this.headings.rangeDirection, precision, prone);
+    return clamp(50 - penalty * 220, 10, 50);
   }
 
   setShootSpeed(athleteId, speed) {
@@ -558,18 +569,14 @@ export class RaceSim {
     const runT = atT != null ? atT : this.t;
     const prec = isProne ? r.attrs.pronePrecision : r.attrs.standingPrecision;
     const spd = isProne ? r.attrs.proneSpeed : r.attrs.standingSpeed;
-    const rapidity = this.shootRapidity(r);
+    const rapidity = this.shootRapidity(r, stop.shoot, runT);
     const rapidityDelta = (rapidity - 50) / 50; // -1 (lent) .. +1 (rapide)
-    const w = this.wind;
-    const windPenalty =
-      w.cross * (isProne ? 0.014 : 0.024) * clamp(1.25 - prec / 180, 0.35, 1.2) + Math.max(0, w.head) * (isProne ? 0.004 : 0.007);
     const fatPenalty = r.fatigue / 600 + (r.energy < 25 ? 0.05 : 0);
     const confBonus = (r.confShort - 50) / 450;
     const mentalBonus = (r.mental - 50) / 650;
     const base = isProne ? 0.94 : 0.87;
     // Tirer plus vite dégrade la précision, tirer plus lentement l'améliore.
-    const speedAccuracyDelta = -rapidityDelta * 0.085;
-    const p = clamp(base + (prec - 50) / 210 + confBonus + mentalBonus - windPenalty - fatPenalty + speedAccuracyDelta, 0.05, 0.985);
+    const accuracy = base + (prec - 50) / 210 + confBonus + mentalBonus - fatPenalty;
     const shotRolls = Array.from({ length: 5 }, () => this.rng());
 
     // Temps de tir réaliste : installation au poste, puis 4 intervalles entre
@@ -590,13 +597,16 @@ export class RaceSim {
       1.0, 3.6,
     );
     const shotsAt = [];
+    const rapidities = [];
     let clock = setup;
     for (let s = 0; s < 5; s++) {
+      const shotRapidity = this.shootRapidity(r, stop.shoot, runT + clock);
       if (s > 0) {
         const jitter = (this.rng() - 0.5) * 0.45;
-        clock += clamp(baseInterval + jitter, 1.6, 7.4);
+        clock += clamp(baseInterval + jitter - (shotRapidity - rapidity) / 50 * 1.15, 1.6, 7.4);
       }
       shotsAt.push(round2(clock));
+      rapidities.push(shotRapidity);
     }
     const shootTime = clamp(clock + exitDelay, 10, 55);
     // Si le bornage global a raccourci/allongé le passage, on garde des tirs
@@ -604,6 +614,8 @@ export class RaceSim {
     const scale = shootTime > 0 ? shootTime / Math.max(0.001, clock + exitDelay) : 1;
     const finalShotsAt = shotsAt.map((x) => round2(Math.min(shootTime - 0.2, Math.max(0.1, x * scale))));
     const shots = finalShotsAt.map((at, i) => {
+      const windPenalty = shootingWindPenalty(this.windAt(runT + at), this.headings.rangeDirection, prec, isProne);
+      const p = clamp(accuracy - windPenalty - (rapidities[i] - 50) / 50 * 0.085, 0.05, 0.985);
       const recovered = advanceShortEnergy(r.shortEnergy, 0, at, true);
       return shotRolls[i] < clamp(p - shortEnergyAccuracyPenalty(recovered), 0.05, 0.985) ? 1 : 0;
     });
@@ -619,6 +631,7 @@ export class RaceSim {
       misses,
       shotsAt: finalShotsAt,
       shootDur: r.shootTime,
+      rapidity: round1(rapidity),
     };
     r.rangeTotal = round1(loopPenalty ? shootTime : shootTime + misses * this.penaltySeconds);
     r.rangeLeft = r.rangeTotal;
@@ -735,6 +748,7 @@ export class RaceSim {
   step(dt) {
     if (this.done) return;
     const oldT = this.t;
+    this.wind = this.windAt(oldT);
     const newT = round2(oldT + dt);
     const events = this.pendingEvents;
     const moveFrom = new Map();
@@ -1202,6 +1216,7 @@ export class RaceSim {
       ]),
       ev: this.pendingEvents,
       done: this.done,
+      wind: windInfo(this.windAt(this.t)),
     };
     snap.energies = Object.fromEntries(this.runners.map((r) => [r.key, {
       long: round1(r.energy), short: round1(r.shortEnergy),
@@ -1221,6 +1236,7 @@ export class RaceSim {
           misses: r.shootSchedule.misses,
           shotsAt: r.shootSchedule.shotsAt.slice(),
           shootDur: r.shootSchedule.shootDur,
+          rapidity: r.shootSchedule.rapidity,
           dur: r.rangeTotal,
           startT: round2(r.shootStartT ?? this.t),
         }]),

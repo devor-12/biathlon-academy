@@ -7,6 +7,8 @@ import { createRacePresentationClock } from '../racePresentationClock.js';
 import { turnLaneOffset } from '../../../shared/trackLane.js';
 import { placePenaltyLoop } from '../../../shared/penaltyLoop.js';
 import { closeCourse, loopControlPoints, timingPoints } from '../../../shared/course.js';
+import { courseHeadings } from '../../../shared/courseHeading.js';
+import { describeWind, relativeWind } from '../../../shared/wind.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { api, getToken } from '../api';
@@ -571,6 +573,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.35, 0.85), flagMat);
         flag.position.set(fx + tm.x * 0.7, baseY + 3.0, fz + tm.z * 0.7);
         flag.rotation.y = Math.atan2(nm.x, nm.z);
+        flag.userData.pole = [fx, fz];
         scene.add(flag);
 
         const legNo = Math.floor(idx / 2) + 1;
@@ -1157,6 +1160,16 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         stMat.flagMat.emissive.copy(on ? activeRangeColor : stMat.baseColor);
         stMat.flagMat.emissiveIntensity = on ? 0.9 : 0.35;
         const station = rangeStations[stMat.index];
+        const weather = snap?.wind || course.wind;
+        if (station && weather) {
+          const angle = weather.dir * Math.PI / 180;
+          const flowX = -Math.sin(angle), flowZ = Math.cos(angle);
+          const flag = station.flag, strength = Math.min(1, weather.speed / 5);
+          flag.scale.x = 0.45 + strength * 0.55;
+          flag.position.x = flag.userData.pole[0] + flowX * 0.675 * flag.scale.x;
+          flag.position.z = flag.userData.pole[1] + flowZ * 0.675 * flag.scale.x;
+          flag.rotation.y = Math.atan2(-flowZ, flowX) + Math.sin(now * 0.006 + stMat.index) * strength * 0.12;
+        }
         for (let ti = 0; ti < stMat.targetMats.length; ti++) {
           const tm = station?.targetMeshes[ti];
           const mat = stMat.targetMats[ti];
@@ -1943,7 +1956,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       const snap = {
         t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, paused: !!payload.paused,
         splits: payload.splits || {}, checkpoints: payload.checkpoints || {}, shootSpeed: payload.shootSpeed || {},
-        energies: energiesRef.current, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {},
+        energies: energiesRef.current, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {}, wind: payload.wind,
         speed: payload.speed || speedRef.current,
       };
       snapshotRef.current = snap;
@@ -2385,9 +2398,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   }
 
   const t = snapshot?.t || 0;
-  const wind = race.courseInfo?.wind;
+  const wind = snapshot?.wind || (course.wind ? describeWind(course.wind) : race.courseInfo?.wind);
   const seg = focusRow ? segmentAt(course, Math.min(focusRow.dist, course.total)) : null;
   const inRange = focusRow ? !!(focusRow.flags & 1) : false;
+  const focusWind = focusRow && wind ? relativeWind(wind, inRange
+    ? courseHeadings(course).rangeDirection : courseHeadings(course).tangentAt(focusRow.dist)) : null;
   const focusShootInfo = focusRow ? snapshot?.shooting?.[focusRow.key] : null;
   const focusStoredShoot = focusRow ? shootSessions[focusRow.key] : null;
   const focusShootMatches = !!focusStoredShoot
@@ -2643,9 +2658,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <span className="live-weather" title="Conditions météo">🌡️ {race.courseInfo?.temp} °C</span>
           <span className="live-weather" title="Qualité de la neige">❄️ {race.courseInfo?.snow}</span>
           {wind && (
-            <span className="live-weather live-wind" title="Vent">
+            <span className="live-weather live-wind" title="Direction de provenance du vent sur le circuit · nord en haut de la vue du stade">
               <i className="wind-arrow" style={{ transform: `rotate(${wind.dir}deg)` }}>↑</i>
-              {wind.label} {wind.speed} m/s
+              {wind.label} {Number(wind.speed).toFixed(1)} m/s
             </span>
           )}
         </div>
@@ -2750,6 +2765,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       <span>
                         📐 Pente {seg ? `${Math.round(seg.grad) > 0 ? '+' : ''}${Math.round(seg.grad)} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
                       </span>
+                      {focusWind && <span>💨 {focusWind.label} · {Number(wind.speed).toFixed(1)} m/s</span>}
                     </div>
                     <div className="live-hud-bars">
                       {isMine && focusRow.energy != null && focusRow.shortEnergy != null && <>

@@ -22,6 +22,12 @@ Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des
 
 Pour ajouter un site, conserver un lien vers un plan de compétition vérifiable, indiquer sa page et sa variante, relever les points dans leur ordre de parcours et mettre à jour le calendrier et les tests. La météo ne doit jamais changer le tracé du site.
 
+## Vent pendant la course
+
+Le vent utilise le repère du rendu : le nord est `-Z`, l'est `+X`. Sa direction indique sa provenance (0° = nord, 90° = est). Ce repère est celui du plan simplifié du jeu. `shared/courseHeading.js` retrouve les tangentes de la spline centripète utilisée par Three.js, avec le même décalage entre le départ et le stade. Le vent est projeté sur la direction locale de déplacement pour calculer son effet de face ou de dos ; l'aspiration protège partiellement du vent de face. Au pas de tir, la projection suit l'axe des cibles, orienté vers l'intérieur du stade.
+
+`shared/wind.js` fait évoluer progressivement la force et la direction à partir des conditions initiales et du temps de simulation. Le champ est commun à tous les athlètes, indépendant du découpage des ticks, et reste stable en pause. Les snapshots transmettent les conditions actuelles ; la météo initiale du parcours enregistré reste intacte. La précision est calculée avec le vent à l'instant de chaque balle. Les IA ralentissent leur cadence lorsque le vent gêne la visée, davantage au tir debout, tout en respectant les consignes manuelles de tir.
+
 ## Compatibilité des anciens parcours
 
 Le premier générateur pouvait réserver toute la longueur du tour au terrain, puis enregistrer un segment de tir de longueur nulle ou négative après arrondi. La fermeture du parcours supprimait ces segments et les anciennes données ne décrivaient pas encore les boucles de pénalité.
