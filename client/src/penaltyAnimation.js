@@ -5,17 +5,29 @@ export function advancePenaltyAnimation(visual, now, playbackSpeed, liveRate) {
   visual.lastAt = now;
   const speed = Math.max(1, Number(playbackSpeed) || 1);
   const pace = visual.pace > 0 ? visual.pace : 4.8;
-  visual.done = Math.min(visual.total, visual.done + elapsed * pace * liveRate * speed);
+  if (visual.serverDone != null) {
+    // Interpoler vers les mètres autoritaires, sans les dépasser. Prédire la
+    // position à ×16 faisait prendre de l'avance à l'image, puis immobilisait
+    // l'athlète le temps que le serveur la rattrape après un ralentissement.
+    visual.done = Math.min(visual.total, visual.serverDone, visual.done + elapsed * pace * liveRate * speed);
+  } else {
+    visual.done = Math.min(visual.total, visual.done + elapsed * pace * liveRate * speed);
+  }
   return visual.total > 0 ? visual.done / visual.total : 1;
 }
 
 // Les mètres restants du serveur recalent l'animation après une accélération,
 // une reconnexion ou un tir dont l'animation s'est terminée après la simulation.
-export function syncPenaltyAnimation(visual, { inPenalty, remaining, total, pace, t }) {
+export function syncPenaltyAnimation(visual, { inPenalty, remaining, total, pace, t }, now) {
   if (!inPenalty || !(total > 0) || t === visual.serverT) return;
+  const firstSync = visual.serverT == null;
   visual.serverT = t;
   visual.total = total;
-  visual.done = Math.max(visual.done, Math.max(0, total - remaining));
+  visual.serverDone = Math.max(visual.serverDone || 0, total - remaining);
+  if (firstSync) {
+    if (now != null) visual.lastAt = now;
+    visual.done = Math.max(visual.done, visual.serverDone);
+  }
   if (pace > 0) visual.pace = pace;
 }
 

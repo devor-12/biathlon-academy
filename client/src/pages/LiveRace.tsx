@@ -1,4 +1,5 @@
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
+import { createArticulatedSkier, animateArticulatedSkier } from '../skierAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
 import { raceProgress } from '../raceProgress.js';
 import { fitRaceCamera, fixedRaceCamera } from '../raceCamera.js';
@@ -332,7 +333,7 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef, graphicsLevelRef }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -928,6 +929,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const skiMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.6 });
     const headMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 });
     const teamMats = new Map<string, THREE.MeshStandardMaterial>();
+    const animatedTeamMats = new Map<string, THREE.MeshStandardMaterial>();
     const getTeamMat = (teamId: string) => {
       let m = teamMats.get(teamId);
       if (!m) {
@@ -1048,6 +1050,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const snap = snapshotRef.current;
       const view = viewRef.current || {};
       const playbackSpeed = playbackSpeedRef.current;
+      const graphicsLevel = graphicsLevelRef.current;
+      container.dataset.graphicsLevel = String(graphicsLevel);
       const activeStages = new Set<number>();
       let labelRanksDirty = false;
       let anyPenalty = false;
@@ -1115,7 +1119,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.shotTimes = shotsAt.map((off) => now + approachMs + clampNumber(off / shootDur, 0, 1.05) * animMs);
               evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
-            } else if (ev.type === 'penalty' && evRunner) {
+            } else if (ev.type === 'penalty' && evRunner && (evRunner.flags & 8)) {
               // La pénalité commence dès la sortie du pas de tir dans la simulation.
               // Couper l'animation de tir et le départ évite de retenir l'athlète au
               // tapis pendant que la boucle défile déjà, surtout à ×8 et ×16.
@@ -1128,6 +1132,13 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
                 total: ev.distance, done: 0, lastAt: null,
                 pace: evRunner.speed > 0 ? evRunner.speed : undefined,
               };
+            } else if (ev.type === 'penaltyEnd' && evRunner) {
+              evRunner.visualPenalty = null;
+              evRunner.visualRangeUntil = 0;
+              evRunner.approachUntil = 0;
+              evRunner.shotTimes = null;
+              evRunner.visualDeparture = null;
+              evRunner.inRangePrev = false;
             } else if (ev.type === 'rangeEnter') {
               rangeGatePulses.entry = now;
               if (evRunner) evRunner.rangeStartAt = now;
@@ -1266,6 +1277,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       container.dataset.shooters = String(shooterLanes.size);
       for (const [key, st] of runners) {
         if (st.target === undefined) continue;
+        // L'état reçu fait foi, même si les événements d'entrée et de sortie
+        // arrivent dans le même tick à ×16. Ne pas rejouer une boucle déjà finie.
+        if (!(st.flags & 8)) st.visualPenalty = null;
         const penaltyVisual = !(st.flags & 1) && (!!(st.flags & 8) || !!st.visualPenalty);
         const holdingShot = (st.flags & 1) || (!penaltyVisual && now < st.visualRangeUntil);
         const matDist = st.shootStageIndex * lapLen + (rangePrimary?.start || 0) + (rangePrimary?.len || 0) / 2;
@@ -1368,7 +1382,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             pace: st.speed > 0 ? st.speed : undefined,
           };
           const visual = st.visualPenalty;
-          syncPenaltyAnimation(visual, { inPenalty: !!(st.flags & 8), remaining: st.rangeLeft, total: st.rangeTotal, pace: st.speed, t: snap?.t });
+          syncPenaltyAnimation(visual, { inPenalty: !!(st.flags & 8), remaining: st.rangeLeft, total: st.rangeTotal, pace: st.speed, t: snap?.t }, now);
           const progress = advancePenaltyAnimation(visual, now, playbackSpeed, LIVE_RATE);
           const donePen = visual.done;
           const u = progress >= 1 ? 0 : (donePen % loopLen) / loopLen;
@@ -1426,6 +1440,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.inRangePrev = false;
         }
         st.group.position.set(x, y + 0.05, z);
+        // Le niveau 0 conserve les silhouettes d'origine. Le personnage articulé
+        // est créé à la demande sans reconstruire le stade ni déplacer la caméra.
+        if (graphicsLevel === 1 && !st.articulated) {
+          let material = animatedTeamMats.get(st.teamId);
+          if (!material) {
+            material = getTeamMat(st.teamId).clone();
+            material.emissiveIntensity = st.isMine ? 0.12 : 0;
+            material.roughness = 0.8;
+            animatedTeamMats.set(st.teamId, material);
+          }
+          st.articulated = createArticulatedSkier(material);
+          st.group.add(st.articulated.group);
+        }
+        for (const mesh of [st.body, st.head, st.skis]) mesh.visible = graphicsLevel === 0;
+        if (st.articulated) st.articulated.group.visible = graphicsLevel === 1;
         if (st.pose === 'prone') {
           st.group.rotation.y = st.yaw;
           st.body.rotation.x = Math.PI / 2;
@@ -1465,6 +1494,30 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             st.flash.scale.setScalar(fs);
           }
         }
+        if (graphicsLevel === 1) {
+          st.rifle.visible = false;
+          st.flash.visible = false;
+          // Pente exprimée en pourcentage réel, indépendamment de l'exagération
+          // verticale du décor. Les tapis et la boucle de pénalité sont plats.
+          const grade = st.pose === 'ski' && !penaltyVisual && !departing
+            ? (elevAt(st.displayDist + 2) - elevAt(st.displayDist - 2)) / (4 * ELEV_SCALE) * 100 : 0;
+          const yaw = Math.atan2(st.tX, st.tZ);
+          const deltaYaw = st.previousYaw == null ? 0 : Math.atan2(Math.sin(yaw - st.previousYaw), Math.cos(yaw - st.previousYaw));
+          st.previousYaw = yaw;
+          const turnTarget = st.pose === 'ski' && dt > 0 ? Math.max(-0.3, Math.min(0.3, -deltaYaw / Math.max(0.001, dt * LIVE_RATE * playbackSpeed) * 0.22)) : 0;
+          st.turnLean = (st.turnLean || 0) + (turnTarget - (st.turnLean || 0)) * (1 - Math.exp(-dt * 10));
+          // L'inclinaison agit sur le haut du corps ; les skis restent sur la neige.
+          animateArticulatedSkier(st.articulated, {
+            pose: st.pose, speed: st.speed, grade, turn: st.turnLean,
+            recoil: st.recoil, flash: now < st.flashUntil,
+            seed: (hashStr(key) % 628) / 100, rate: LIVE_RATE * playbackSpeed,
+          }, dt);
+          const pitch = st.pose === 'ski' ? -Math.atan(grade * ELEV_SCALE / 100) : 0;
+          st.articulated.group.rotation.x += (pitch - st.articulated.group.rotation.x) * (1 - Math.exp(-dt * 10));
+          // Le mouvement vertical des anciennes silhouettes n'est pas appliqué
+          // au modèle articulé : les pieds doivent rester posés sur la piste.
+          st.group.position.y = y + 0.05;
+        }
         const isSel = key === view.selectedKey;
         st.label.visible = false;
         if (isSel || st.teamId === myTeamId || st.rank <= 8 || !!(st.flags & 9)) {
@@ -1476,6 +1529,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         }
         if (isSel) {
           ring.visible = true;
+          ring.scale.setScalar(graphicsLevel === 1 ? 0.72 : 1);
           ring.position.set(x, y + 0.28, z);
           const ringMat = ring.material as THREE.MeshBasicMaterial;
           ringMat.color.set((st.flags & 8) ? '#fb923c' : '#fde047');
@@ -1563,11 +1617,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         const wx = st.group.position.x;
         const wy = st.group.position.y + 3.35;
         const wz = st.group.position.z;
+        // En vue rapprochée, une étiquette de 7,6 mètres cachait le personnage.
+        // Borner sa taille à l'écran pour pouvoir observer la nouvelle gestuelle.
+        const labelDistance = Math.hypot(wx - camera.position.x, wy - camera.position.y, wz - camera.position.z);
+        const labelWidth = graphicsLevel === 1
+          ? Math.min(7.6, labelDistance * 2 * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, container.clientHeight) * 160) : 7.6;
+        st.label.scale.set(labelWidth, labelWidth / 4, 1);
         projCenter.set(wx, wy, wz).project(camera);
         if (projCenter.z > 1 || projCenter.z < -1 || Math.abs(projCenter.x) > 1.06 || Math.abs(projCenter.y) > 1.06) continue;
-        projEdge.set(wx + camRight.x * 3.9, wy + camRight.y * 3.9, wz + camRight.z * 3.9).project(camera);
+        projEdge.set(wx + camRight.x * labelWidth / 2, wy + camRight.y * labelWidth / 2, wz + camRight.z * labelWidth / 2).project(camera);
         const hw = Math.abs(projEdge.x - projCenter.x) + 0.008;
-        projEdge.set(wx + camUp.x * 1.0, wy + camUp.y * 1.0, wz + camUp.z * 1.0).project(camera);
+        projEdge.set(wx + camUp.x * labelWidth / 8, wy + camUp.y * labelWidth / 8, wz + camUp.z * labelWidth / 8).project(camera);
         const hh = Math.abs(projEdge.y - projCenter.y) + 0.014;
         const rect = { x0: projCenter.x - hw, x1: projCenter.x + hw, y0: projCenter.y - hh, y1: projCenter.y + hh };
         let clash = false;
@@ -1722,6 +1782,17 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [shootSpeed, setShootSpeed] = useState<Record<string, number | null>>({});
   const [shootSessions, setShootSessions] = useState<Record<string, any>>({});
   const [speed, setSpeed] = useState(1);
+  const [graphicsLevel, setGraphicsLevel] = useState(() => {
+    try { return localStorage.getItem('race-graphics-level') === '0' ? 0 : 1; }
+    catch { return 1; }
+  });
+  const graphicsLevelRef = useRef(graphicsLevel);
+  graphicsLevelRef.current = graphicsLevel;
+  function changeGraphicsLevel(value: number) {
+    if (value !== 0 && value !== 1) return;
+    setGraphicsLevel(value);
+    try { localStorage.setItem('race-graphics-level', String(value)); } catch { /* Stockage privé indisponible. */ }
+  }
   const [speedErr, setSpeedErr] = useState('');
   const [handoff, setHandoff] = useState<any>(null);
 
@@ -2531,6 +2602,14 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
         </div>
         <div className="live-top-right">
+          <label className="live-graphics-setting">
+            Graphismes
+            <select aria-label="Niveau de graphismes" value={graphicsLevel} onChange={(e) => changeGraphicsLevel(Number(e.target.value))}>
+              <option value={0}>0 · Classiques</option>
+              <option value={1}>1 · Athlètes animés</option>
+              <option value={2} disabled>2 · Modèles GLB (à venir)</option>
+            </select>
+          </label>
           {!finished && (
             <div className="live-speed-controls" role="group" aria-label="Vitesse de diffusion de la course">
               <button type="button" className={`live-speed-btn ${paused ? 'active' : ''}`}
@@ -2585,6 +2664,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             handoffRef={handoffRef}
             presentationClock={presentationClock}
             playbackSpeedRef={speedRef}
+            graphicsLevelRef={graphicsLevelRef}
           />
 
           {!finished && (
@@ -2987,7 +3067,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           ['camera', '🎥', 'Caméras'],
           ['board', '🏁', 'Classement'],
           ['feed', '📣', 'Fil de la course'],
-          ['settings', '⚙️', 'Vitesse et météo'],
+          ['settings', '⚙️', 'Vitesse, graphismes et météo'],
         ] as const).map(([panel, icon, label]) => (
           <button key={panel} type="button" className={mobilePanel === panel ? 'active' : ''}
             onClick={() => toggleMobilePanel(panel)} aria-label={label} title={label} aria-expanded={mobilePanel === panel}>

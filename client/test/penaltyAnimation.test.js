@@ -57,10 +57,12 @@ const late = { total: 300, done: 10, lastAt: 0 };
 syncPenaltyAnimation(late, { inPenalty: true, remaining: 100, total: 300, pace: 6, t: 100 });
 close(late.done, 200);
 advancePenaltyAnimation(late, 100, 16, rate);
-close(late.done, 224);
+close(late.done, 200);
 syncPenaltyAnimation(late, { inPenalty: true, remaining: 100, total: 300, pace: 6, t: 100 });
-close(late.done, 224); // un tick déjà vu ne fait pas reculer l'athlète
+close(late.done, 200); // un tick déjà vu ne fait pas reculer l'athlète
 syncPenaltyAnimation(late, { inPenalty: true, remaining: 50, total: 300, pace: 6, t: 108 });
+close(late.done, 200); // le prochain tick est interpolé, sans téléportation
+advancePenaltyAnimation(late, 600, 16, rate);
 close(late.done, 250);
 syncPenaltyAnimation(late, { inPenalty: false, remaining: 20, total: 20, pace: 0, t: 110 });
 close(late.total, 300); // ne pas confondre un tir en secondes avec des mètres de pénalité
@@ -73,3 +75,32 @@ close(advanceRaceAccess(access, 1250, 16), 5 / 6);
 close(advanceRaceAccess(access, 1500, 1), 5.25 / 6);
 close(advanceRaceAccess(access, 1600, 16), 1);
 console.log('✓ Accès aux pénalités accéléré et recalage sur la progression réelle du serveur');
+
+// Rejouer les ticks autoritaires à chaque multiplicateur, comme RaceScene :
+// sans nouvelles données, ne pas inventer des tours supplémentaires.
+for (const multiplier of [1, 2, 4, 8, 16]) {
+  const state = { total: 750, done: 0, lastAt: null };
+  const pace = 6;
+  for (let frame = 0; frame <= 60; frame++) {
+    const now = frame * 1000 / 60;
+    if (frame % 12 === 0) {
+      const t = frame / 60 * rate * multiplier;
+      syncPenaltyAnimation(state, { inPenalty: true, remaining: 750 - pace * t, total: 750, pace, t }, now);
+    }
+    advancePenaltyAnimation(state, now, multiplier, rate);
+  }
+  assert(state.done > pace * rate * multiplier * 0.79);
+  assert(state.done <= pace * rate * multiplier);
+  advancePenaltyAnimation(state, 2000, multiplier, rate);
+  close(state.done, pace * rate * multiplier);
+}
+// Un ralentissement doit agir immédiatement, sans attendre qu'une prédiction
+// à ×16 soit rattrapée par le serveur.
+const slowdown = { total: 750, done: 0, lastAt: 0 };
+syncPenaltyAnimation(slowdown, { inPenalty: true, remaining: 650, total: 750, pace: 6, t: 10 }, 0);
+advancePenaltyAnimation(slowdown, 1000, 16, rate);
+close(slowdown.done, 100);
+syncPenaltyAnimation(slowdown, { inPenalty: true, remaining: 647, total: 750, pace: 6, t: 10.5 }, 1000);
+advancePenaltyAnimation(slowdown, 1100, 2, rate);
+close(slowdown.done, 103);
+console.log('✓ Progression autoritaire à ×1–×16, ralentissement immédiat et arrêt lors d’une coupure réseau');

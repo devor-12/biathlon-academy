@@ -1455,6 +1455,8 @@ input[type='checkbox'] {
 }
 .live-top-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .live-top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.live-graphics-setting { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.live-graphics-setting select { max-width: 190px; padding: 5px 6px; color: #e2e8f0; background: #17243b; border: 1px solid #475569; border-radius: 6px; }
 .live-speed-controls {
   display: inline-flex;
   align-items: center;
