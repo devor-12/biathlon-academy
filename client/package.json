@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "test:geometry": "node test/penaltyLoop.test.js",
-    "test": "node test/presentation.test.js && node test/progress.test.js && node test/scenery.test.js && node test/turns.test.js && node test/penaltyLoop.test.js"
+    "test": "node test/presentation.test.js && node test/penaltyAnimation.test.js && node test/progress.test.js && node test/scenery.test.js && node test/turns.test.js && node test/penaltyLoop.test.js"
   },
   "dependencies": {
     "react": "^18.3.1",

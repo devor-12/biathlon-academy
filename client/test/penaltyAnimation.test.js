@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import { advancePenaltyAnimation } from '../src/penaltyAnimation.js';
+import { createRacePresentationClock } from '../src/racePresentationClock.js';
+const rate = 2.5;
+const close = (actual, expected) => assert(Math.abs(actual - expected) < 1e-8, `${actual} ≠ ${expected}`);
+for (const multiplier of [1, 2, 4, 8, 16]) {
+  const visual = { total: 150, done: 0, pace: 6, lastAt: null };
+  advancePenaltyAnimation(visual, 0, multiplier, rate);
+  advancePenaltyAnimation(visual, 100, multiplier, rate);
+  close(visual.done, 6 * rate * multiplier * 0.1);
+}
+
+const visual = { total: 450, done: 0, pace: 6, lastAt: null };
+advancePenaltyAnimation(visual, 0, 1, rate);
+advancePenaltyAnimation(visual, 1000, 1, rate);
+close(visual.done, 15);
+advancePenaltyAnimation(visual, 1000, 8, rate);
+close(visual.done, 15); // changer le multiplicateur ne déplace pas l'athlète
+advancePenaltyAnimation(visual, 2000, 8, rate);
+close(visual.done, 135);
+advancePenaltyAnimation(visual, 3000, 1, rate);
+close(visual.done, 150); // retour à ×1 immédiatement, sans recalcul de tout le trajet
+visual.pace = 4;
+advancePenaltyAnimation(visual, 4000, 1, rate);
+close(visual.done, 160); // suivre aussi l'allure réelle de cet athlète
+
+// Une boucle peut être parcourue en moins d'une seconde à ×16.
+const fast = { total: 150, done: 0, pace: 6, lastAt: null };
+advancePenaltyAnimation(fast, 0, 16, rate);
+close(advancePenaltyAnimation(fast, 625, 16, rate), 1);
+close(fast.done, 150);
+advancePenaltyAnimation(fast, 10000, 16, rate);
+close(fast.done, 150);
+
+let wallTime = 0;
+const clock = createRacePresentationClock(() => wallTime);
+const paused = { total: 300, done: 75, lastAt: null };
+advancePenaltyAnimation(paused, clock.now(), 4, rate);
+close(paused.done, 75); // reprise du direct au milieu des pénalités
+wallTime = 500;
+advancePenaltyAnimation(paused, clock.now(), 4, rate);
+close(paused.done, 99);
+clock.setPaused(true);
+wallTime += 10000;
+advancePenaltyAnimation(paused, clock.now(), 16, rate);
+close(paused.done, 99);
+clock.setPaused(false);
+advancePenaltyAnimation(paused, clock.now(), 16, rate);
+close(paused.done, 99);
+wallTime += 100;
+advancePenaltyAnimation(paused, clock.now(), 16, rate);
+close(paused.done, 118.2);
+console.log('✓ Pénalités : multiplicateurs ×1 à ×16, changements en cours de boucle, allure réelle et pause');

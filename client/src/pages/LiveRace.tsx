@@ -1,3 +1,4 @@
+import { advancePenaltyAnimation } from '../penaltyAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
 import { raceProgress } from '../raceProgress.js';
 import { fitRaceCamera } from '../raceCamera.js';
@@ -1112,7 +1113,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'penalty' && evRunner) {
-              evRunner.visualPenalty = { total: ev.distance, done: 0, start: null };
+              evRunner.visualPenalty = { total: ev.distance, done: 0, lastAt: null };
             } else if (ev.type === 'rangeEnter') {
               rangeGatePulses.entry = now;
               if (evRunner) evRunner.rangeStartAt = now;
@@ -1341,16 +1342,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const loopLen = Math.max(1, penaltyLen || 150);
           if (!st.visualPenalty) st.visualPenalty = {
             total: st.rangeTotal || loopLen,
-            done: Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0)), start: null,
+            done: Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0)), lastAt: null,
           };
           const visual = st.visualPenalty;
-          if (visual.start == null) {
-            visual.start = now;
-            const remaining = Math.max(0, visual.total - visual.done);
-            visual.duration = Math.max(remaining / 4.8 / (LIVE_RATE * (Number(snap?.speed) || 1)) * 1000, remaining / loopLen * 1000);
-          }
-          const progress = clampNumber((now - visual.start) / Math.max(1, visual.duration), 0, 1);
-          const donePen = visual.done + (visual.total - visual.done) * progress;
+          if ((st.flags & 8) && st.speed > 0) visual.pace = st.speed;
+          const progress = advancePenaltyAnimation(visual, now, view.playbackSpeed ?? snap?.speed, LIVE_RATE);
+          const donePen = visual.done;
           const u = progress >= 1 ? 0 : (donePen % loopLen) / loopLen;
           const p = penaltyCurve.getPointAt(u);
           const t = penaltyCurve.getTangentAt(u);
@@ -2021,7 +2018,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     return board[0];
   }, [board, liveRows, selectedKey, race?.type]);
 
-  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode };
+  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode, playbackSpeed: speed };
 
   // Bascule automatiquement sur « Tous » si aucun athlète de mon équipe n'est engagé
   useEffect(() => {
