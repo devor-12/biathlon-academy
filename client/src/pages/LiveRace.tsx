@@ -2748,12 +2748,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                         {' '}· {(progress.distance / 1000).toFixed(2)} km / {(progress.length / 1000).toFixed(1)} km · Tour {focusLap}/{focusLapCount}
                       </span>
                       <span>
-                        📐 Pente {seg ? `${seg.grad > 0 ? '+' : ''}${seg.grad} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
+                        📐 Pente {seg ? `${Math.round(seg.grad) > 0 ? '+' : ''}${Math.round(seg.grad)} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
                       </span>
                     </div>
                     <div className="live-hud-bars">
                       {isMine && focusRow.energy != null && focusRow.shortEnergy != null && <>
-                        <span className="live-hud-bar" title="Réserve longue : diminue pendant la course et ne se recharge jamais."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
+                        <span className="live-hud-bar" title="Réserve longue : économisée en descente, avec récupération selon la pente et l’effort."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
                         <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort, coût exponentiel au-dessus. Recharge plus lente sous 50 %, rapide pendant le tir. Elle influe sur la précision."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
                         {focusRow.effortLimit === 50 && <span className="muted small" role="status">Réserve courte épuisée : effort limité à 50 %.</span>}
                       </>}

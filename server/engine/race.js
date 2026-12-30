@@ -1,4 +1,4 @@
-import { advanceShortEnergy, shortEnergyRate, shortEnergyAccuracyPenalty } from './energy.js';
+import { advanceShortEnergy, shortEnergyRate, shortEnergyAccuracyPenalty, downhillLongEnergyDrain } from './energy.js';
 import { timingPoints } from '../../shared/course.js';
 import { RACE_TYPES } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
@@ -457,7 +457,7 @@ export class RaceSim {
     drain *= 1 - draftSave;
     drain *= 1 + r.fatigue / 400;
     drain *= this.relayEnergyFactor;
-    return Math.max(0, drain);
+    return downhillLongEnergyDrain(drain, effort, seg.grad);
   }
 
   limitEffort(r, requested, at) {
@@ -466,16 +466,16 @@ export class RaceSim {
     return Math.min(requested, r.manual ? r.manualMin ?? requested : requested, 0.5);
   }
 
-  limitEnergyStep(r, seconds) {
-    const rate = shortEnergyRate(r.effort);
+  limitEnergyStep(r, seconds, grade = 0) {
+    const rate = shortEnergyRate(r.effort, grade);
     if (rate < 0 && r.attackReason === 'uncooperative' && r.shortEnergy > 40 + 1e-8) {
       return Math.min(seconds, (r.shortEnergy - 40) / -rate);
     }
     return rate < 0 && r.shortEnergy > 1e-8 ? Math.min(seconds, r.shortEnergy / -rate) : seconds;
   }
 
-  useShortEnergy(r, seconds, tickEnd) {
-    r.shortEnergy = advanceShortEnergy(r.shortEnergy, r.effort, seconds);
+  useShortEnergy(r, seconds, tickEnd, grade = 0) {
+    r.shortEnergy = advanceShortEnergy(r.shortEnergy, r.effort, seconds, false, grade);
     if (r.shortEnergy <= 1e-8) {
       r.shortEnergy = 0;
       r.shortLimitedUntil = tickEnd;
@@ -843,7 +843,7 @@ export class RaceSim {
           ? this.manualPackEffort(r, seg)
           : this.autoEffort(r, seg);
         r.effort = this.limitEffort(r, r.effort, curT);
-        avail = this.limitEnergyStep(r, avail);
+        avail = this.limitEnergyStep(r, avail, seg.grad);
         const v = this.computeSpeed(r, seg);
         r.speed = v;
 
@@ -872,7 +872,7 @@ export class RaceSim {
         if (timeToTarget <= avail + 1e-9) {
           const dtMove = Math.min(avail, Math.max(0, timeToTarget));
           r.energy = clamp(r.energy - drain * dtMove, 0, 100);
-          this.useShortEnergy(r, dtMove, newT);
+          this.useShortEnergy(r, dtMove, newT, seg.grad);
           r.skied += v * dtMove;
           r.skiTime += dtMove;
           r.avgSpeed = r.skiTime > 0 ? r.skied / r.skiTime : v;
@@ -890,7 +890,7 @@ export class RaceSim {
         }
         const move = v * avail;
         r.energy = clamp(r.energy - drain * avail, 0, 100);
-        this.useShortEnergy(r, avail, newT);
+        this.useShortEnergy(r, avail, newT, seg.grad);
         this.recordTimingPassages(r, r.dist, r.dist + move, curT, avail);
         r.dist += move;
         r.skied += move;

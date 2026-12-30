@@ -22,11 +22,42 @@ const course = {
   total: 12000, lapLen: 12000, lapCount: 1, kind: 'rouleur', wind: { speed: 0, dir: 0 },
   segments: [{ start: 0, len: 12000, grad: 0, kind: 'flat', lap: 0 }],
 };
-function make(type = 'mass') {
-  return new RaceSim({ race: { type }, course, entrants: [{
+function make(type = 'mass', grade = 0) {
+  return new RaceSim({ race: { type }, course: { ...course, segments: [{ ...course.segments[0], grad: grade }] }, entrants: [{
     key: 'a', athleteId: 'a', teamId: 't', attrs: Object.fromEntries(PURE_ATTRS.map((a) => [a, 50])),
     hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50,
   }], rng: createRng(1) });
+}
+// La pente réduit progressivement le coût des deux réserves. Les fortes
+// descentes rendent de l'énergie à effort modéré, sans dépasser 100 %.
+{
+  const states = [0, -1, -3, -5].map((grade) => {
+    const sim = make('mass', grade), r = sim.runners[0];
+    sim.setEffort('a', { min: 75, max: 75 });
+    r.energy = 60; r.shortEnergy = 60;
+    sim.step(20);
+    return r;
+  });
+  for (let i = 1; i < states.length; i++) {
+    assert(states[i].energy > states[i - 1].energy, 'économie longue croissante avec la descente');
+    assert(states[i].shortEnergy > states[i - 1].shortEnergy, 'récupération courte croissante avec la descente');
+  }
+  assert(states[0].energy < 60 && states[0].shortEnergy < 60, 'sur le plat, les règles habituelles restent applicables');
+  assert(states[3].energy > 60 && states[3].shortEnergy > 60, 'récupération des deux réserves en forte descente');
+  const maximal = make('mass', -5), r = maximal.runners[0];
+  maximal.setEffort('a', { min: 100, max: 100 });
+  r.energy = 60; r.shortEnergy = 60;
+  maximal.step(20);
+  assert(r.energy < 60 && r.shortEnergy < 60, 'un effort maximal continue de coûter de l’énergie');
+  const capped = make('mass', -5), full = capped.runners[0];
+  capped.setEffort('a', { min: 50, max: 50 });
+  full.energy = 99.999; full.shortEnergy = 99.999;
+  capped.step(20);
+  assert.equal(full.energy, 100); assert.equal(full.shortEnergy, 100);
+  assert(shortEnergyRate(0.75, 4) === shortEnergyRate(0.75), 'pas de bonus de descente en montée');
+  const low = advanceShortEnergy(20, 0.75, 10, false, -5);
+  const high = advanceShortEnergy(60, 0.75, 10, false, -5);
+  assert(Math.abs((low - 20) * 2 - (high - 60)) < 1e-9, 'la recharge reste plus lente sous 50 %');
 }
 // À réserve courte vide, le minimum manuel prime sur un maximum demandé par l'aspiration.
 for (const min of [30, 45, 50, 80]) {
@@ -93,7 +124,7 @@ for (const type of ['mass', 'sprint']) {
   depleted.step(5);
   assert(r.inRange && r.shortEnergy > 0 && r.energy === 40, 'au tir seule la courte se recharge');
 }
-// Vérifier l’invariant sur une course complète, à effort élevé, y compris les tirs/pénalités.
+// Vérifier les bornes sur une course complète, avec tirs, pénalités et descentes.
 {
   const { generateCourse } = await import('../engine/course.js');
   const sim = make('sprint');
@@ -101,12 +132,10 @@ for (const type of ['mass', 'sprint']) {
     entrants: [{ key: 'a', athleteId: 'a', teamId: 't', attrs: sim.runners[0].rawAttrs, hidden: {}, character: [],
       form: 50, fatigue: 0, confShort: 50, morale: 50 }], rng: createRng(9) });
   race.setEffort('a', { min: 100, max: 100 });
-  let previous = 100;
   for (let i = 0; i < 3000 && !race.done; i++) {
     race.step(2);
     const r = race.runners[0];
-    assert(r.energy <= previous && r.shortEnergy >= 0 && r.shortEnergy <= 100);
-    previous = r.energy;
+    assert(r.energy >= 0 && r.energy <= 100 && r.shortEnergy >= 0 && r.shortEnergy <= 100);
   }
   assert(race.done);
 }
