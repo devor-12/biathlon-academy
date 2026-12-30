@@ -657,8 +657,10 @@ export function applySpeed({ raceId, userId, speed, multiplier }) {
   const value = Number(raw);
   if (!LIVE_SPEEDS.includes(value)) return { ok: false, error: 'Vitesse invalide (x1, x2, x4, x8 ou x16).' };
   entry.speed = value;
-  if (ioRef) ioRef.to(`game:${entry.gameId}`).emit('race:speed', { raceId, speed: value });
-  return { ok: true, speed: value };
+  if (entry.paused) applyPause({ raceId, userId, paused: false });
+  const state = { speed: value, paused: entry.paused, pauseVersion: entry.pauseVersion };
+  if (ioRef) ioRef.to(`game:${entry.gameId}`).emit('race:speed', { raceId, ...state });
+  return { ok: true, ...state };
 }
 
 export function applyEffort({ raceId, userId, athleteId, effort, effortMin, effortMax, min, max }) {

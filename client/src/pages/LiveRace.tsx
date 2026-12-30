@@ -1,4 +1,4 @@
-import { advancePenaltyAnimation } from '../penaltyAnimation.js';
+import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
 import { raceProgress } from '../raceProgress.js';
 import { fitRaceCamera } from '../raceCamera.js';
@@ -332,7 +332,7 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -983,7 +983,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         rangeStartAt: 0, shotIndex: -1, shotsPlan: null as number[] | null, shotsLap: null as number | null,
         shotTimes: null as number[] | null, visualDone: false,
         recoil: 0, flashUntil: 0, routeStage: -1, stationLane: 0,
-        approachFrom: 0, approachStart: 0, approachUntil: 0, departureStart: 0, departureUntil: 0, visualPenalty: null,
+        approachFrom: 0, approachStart: 0, approachUntil: 0, visualDeparture: null, visualPenalty: null,
       });
     }
 
@@ -1046,6 +1046,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       lastT = now;
       const snap = snapshotRef.current;
       const view = viewRef.current || {};
+      const playbackSpeed = playbackSpeedRef.current;
       const activeStages = new Set<number>();
       let labelRanksDirty = false;
       let anyPenalty = false;
@@ -1099,7 +1100,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.rangeStartAt = now;
               evRunner.inRangePrev = false;
               evRunner.visualDone = false;
-              evRunner.departureUntil = 0;
+              evRunner.visualDeparture = null;
               const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
               const spd = Number(snap.speed) || 1;
               const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, spd)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
@@ -1274,10 +1275,14 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         // son poste jusqu'à ce que ses 5 cibles aient été montrées.
         const laneInfo = holdingShot && now >= st.approachUntil ? shooterLanes.get(key) : null;
         if (!laneInfo && st.inRangePrev) {
-          st.departureStart = now;
-          st.departureUntil = now + clampNumber((rangePrimary?.len || 100) / 2 / Math.max(1, st.speed || 5) / (LIVE_RATE * (Number(snap?.speed) || 1)) * 1000, 350, 6000);
+          st.visualDeparture = {
+            duration: clampNumber((rangePrimary?.len || 100) / 2 / Math.max(1, st.speed || 5) / LIVE_RATE * 1000, 350, 6000),
+            elapsed: 0, lastAt: now,
+          };
         }
-        const departing = now < st.departureUntil && rangeStations[st.shootStageIndex];
+        const departureProgress = st.visualDeparture ? advanceRaceAccess(st.visualDeparture, now, playbackSpeed) : 1;
+        const departing = departureProgress < 1 && rangeStations[st.shootStageIndex];
+        if (!departing) st.visualDeparture = null;
         if (laneInfo && rangeStations[laneInfo.stage]) {
           // Animation de tir : l'athlète est positionné à son poste, couché ou debout, et vise vers les cibles.
           const station = rangeStations[laneInfo.stage];
@@ -1325,7 +1330,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.inRangePrev = true;
         } else if (departing) {
           const station = rangeStations[st.shootStageIndex];
-          const progress = clampNumber((now - st.departureStart) / Math.max(1, st.departureUntil - st.departureStart), 0, 1);
+          const progress = departureProgress;
           const p = station.departure.getPointAt(progress);
           const t = station.departure.getTangentAt(progress);
           const n = normalOf(t).lerp(station.tm, 1 - progress).normalize();
@@ -1345,8 +1350,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             done: Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0)), lastAt: null,
           };
           const visual = st.visualPenalty;
-          if ((st.flags & 8) && st.speed > 0) visual.pace = st.speed;
-          const progress = advancePenaltyAnimation(visual, now, view.playbackSpeed ?? snap?.speed, LIVE_RATE);
+          syncPenaltyAnimation(visual, { inPenalty: !!(st.flags & 8), remaining: st.rangeLeft, total: st.rangeTotal, pace: st.speed, t: snap?.t });
+          const progress = advancePenaltyAnimation(visual, now, playbackSpeed, LIVE_RATE);
           const donePen = visual.done;
           const u = progress >= 1 ? 0 : (donePen % loopLen) / loopLen;
           const p = penaltyCurve.getPointAt(u);
@@ -1477,8 +1482,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           lookTarget.copy(targetPos);
           camInit = true;
         }
-        const onPenalty = !!((follow.flags & 8) || follow.visualPenalty) && !follow.inRangePrev && now >= follow.departureUntil && !penaltyBounds.isEmpty();
-        const onRange = !!(follow.flags & 1) || now < follow.visualRangeUntil || now < follow.approachUntil || now < follow.departureUntil;
+        const onPenalty = !!((follow.flags & 8) || follow.visualPenalty) && !follow.inRangePrev && !follow.visualDeparture && !penaltyBounds.isEmpty();
+        const onRange = !!(follow.flags & 1) || now < follow.visualRangeUntil || now < follow.approachUntil || !!follow.visualDeparture;
         framingStadium = onPenalty || onRange || view.cameraMode === 'stadium';
         (scene.fog as THREE.Fog).near = extent * 1.8;
         (scene.fog as THREE.Fog).far = extent * 5;
@@ -1880,15 +1885,23 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         speedRef.current = p.speed;
         setSpeed(p.speed);
         setSpeedErr('');
+        if (typeof p.paused === 'boolean') {
+          updatePauseState(p.paused, p.pauseVersion);
+          setPauseErr('');
+        }
       }
     };
     const onSpeedAck = (p: any) => {
-      if (!p) return;
+      if (!p || (p.raceId && p.raceId !== raceId)) return;
       if (p.ok) {
         setSpeedErr('');
         if (LIVE_SPEEDS.includes(p.speed)) {
           speedRef.current = p.speed;
           setSpeed(p.speed);
+        }
+        if (typeof p.paused === 'boolean') {
+          updatePauseState(p.paused, p.pauseVersion);
+          setPauseErr('');
         }
       } else {
         setSpeedErr(p.error || 'Vitesse refusée.');
@@ -2018,7 +2031,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     return board[0];
   }, [board, liveRows, selectedKey, race?.type]);
 
-  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode, playbackSpeed: speed };
+  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode };
 
   // Bascule automatiquement sur « Tous » si aucun athlète de mon équipe n'est engagé
   useEffect(() => {
@@ -2127,8 +2140,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
   function changeShootSpeed(v: number) {
     if (!focusId) return;
-    setShootSpeed((m) => ({ ...m, [focusId]: v }));
-    sendShootSpeed(v);
+    const value = Math.max(1, Math.min(10, Math.round(v))) * 10;
+    setShootSpeed((m) => ({ ...m, [focusId]: value }));
+    sendShootSpeed(value);
   }
 
   function autoShootSpeed() {
@@ -2192,6 +2206,10 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         if (LIVE_SPEEDS.includes(r?.speed)) {
           speedRef.current = r.speed;
           setSpeed(r.speed);
+        }
+        if (typeof r?.paused === 'boolean') {
+          updatePauseState(r.paused, r.pauseVersion);
+          setPauseErr('');
         }
       })
       .catch((e: any) => {
@@ -2299,16 +2317,16 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
 
   const serverShoot = focusRow ? snapshot?.shootSpeed?.[focusRow.key] : null;
   const shootSetting = focusId ? shootSpeed[focusId] : undefined;
-  const shootSpeedVal = shootSetting === undefined
-    ? (typeof serverShoot === 'number' ? Math.round(serverShoot) : 50)
-    : (shootSetting == null ? 50 : Math.round(shootSetting));
+  // L'interface affiche dix crans ; le protocole et la simulation gardent
+  // leur échelle existante, avec le réglage automatique neutre à 50 (cran 5).
+  const shootRapidity = shootSetting === undefined ? serverShoot ?? 50 : shootSetting ?? 50;
+  const shootSpeedVal = Math.max(1, Math.min(10, Math.round(shootRapidity / 10)));
   const isShootAuto = shootSetting === undefined ? serverShoot == null : shootSetting === null;
 
   const effortBlock = focusRow ? (
     <div className="live-effort">
       {isMine ? (
         <>
-          <p className="muted tiny">Sous 70 % : recharge courte. Au-dessus : consommation croissante. À vide : effort plafonné à 50 %. La réserve longue ne remonte pas.</p>
           <div className="live-effort-head">
             <strong>🎚️ Effort de {focusRow.meta.name}</strong>
             <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
@@ -2346,9 +2364,6 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 <strong className="effort-val">{sliderMaxVal}%</strong>
               </div>
               <div className="live-effort-foot">
-                <span className="muted tiny">
-                  Course de peloton : entre <strong>min</strong> et <strong>max</strong>, l’athlète se cale dans l’aspiration du skieur devant pour économiser son énergie et monte vers le <strong>max</strong> pour rester dans ses skis. Hors aspiration, il tient l’effort minimum, même si un coureur est devant lui. Effort actuel : {Math.round((focusRow.effort ?? 0.7) * 100)} %.
-                </span>
                 <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
               </div>
             </>
@@ -2370,7 +2385,6 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 <strong className="effort-val">{sliderVal}%</strong>
               </div>
               <div className="live-effort-foot">
-                <span className="muted tiny">Plus l’effort est élevé, plus l’athlète va vite… mais plus son énergie baisse vite. Rester dans les skis d’un skieur devant (aspiration) réduit la dépense d’énergie.</span>
                 <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
               </div>
             </>
@@ -2402,8 +2416,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             <span className="muted tiny">Lent · précis</span>
             <input
               type="range"
-              min={0}
-              max={100}
+              min={1}
+              max={10}
               step={1}
               value={shootSpeedVal}
               onChange={(e) => changeShootSpeed(Number(e.target.value))}
@@ -2411,13 +2425,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               aria-label="Rapidité de tir"
             />
             <span className="muted tiny">Rapide · imprécis</span>
-            <strong className="shoot-val">{shootSpeedVal}</strong>
+            <strong className="shoot-val">{shootSpeedVal}/10</strong>
           </div>
           <div className="live-shoot-foot">
-            <span className="muted tiny">
-              Plus la rapidité est élevée, plus le tir est rapide mais moins il est précis (et inversement).
-              {shootSpeedVal < 50 ? ' Réglage actuel : lent et précis.' : shootSpeedVal > 50 ? ' Réglage actuel : rapide et risqué.' : ' Réglage actuel : neutre.'}
-            </span>
             <button className="btn btn-sm btn-secondary" onClick={autoShootSpeed} disabled={isShootAuto} title="Revenir à la rapidité de tir automatique (neutre)">Auto tir</button>
           </div>
           {shootErr && <div className="live-shoot-err">{shootErr}</div>}
@@ -2525,6 +2535,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             viewRef={viewRef}
             handoffRef={handoffRef}
             presentationClock={presentationClock}
+            playbackSpeedRef={speedRef}
           />
 
           {!finished && (
@@ -2619,7 +2630,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       </>}
                       <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
                       <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
-                      <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : shootSpeedVal}</strong></span>
+                      <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : `${shootSpeedVal}/10`}</strong></span>
                       <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
                     </div>
                     <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>

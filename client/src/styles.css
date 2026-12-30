@@ -2354,12 +2354,16 @@ input[type='range'].effort-slider {
 .live-final-km span { font-size: 11px; white-space: nowrap; }
 @media (max-width: 900px) {
   .athlete-detail-race > .ad-columns { display: none; }
-  .live-effort > p, .live-effort-foot .tiny, .live-shoot-foot .tiny,
-  .live-effort-spectator > span, .live-shoot-spectator > span,
-  .live-splits > .tiny { display: none; }
   .live-final-km { bottom: 8px; padding: 5px 10px; }
   .live-final-km strong { font-size: 19px; }
 }
 /* Les dialogues restent devant les en-têtes et le direct, y compris avec le clavier mobile. */
 .modal-backdrop { z-index: 200; }
 .modal { max-height: calc(100dvh - 36px); }
+
+/* Fiche de course : conserver les valeurs et réglages, sans notices explicatives. */
+.live-characteristics .statbar-note,
+.live-effort-spectator > span, .live-shoot-spectator > span,
+.live-splits > .tiny,
+.effort-slider-row .tiny, .shoot-slider-row .tiny { display: none; }
+.live-effort-foot .btn, .live-shoot-foot .btn { margin-left: auto; }

@@ -28,6 +28,21 @@ function make(type = 'mass') {
     hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50,
   }], rng: createRng(1) });
 }
+// À réserve courte vide, le minimum manuel prime sur un maximum demandé par l'aspiration.
+for (const min of [30, 45, 50, 80]) {
+  const sim = make(), r = sim.runners[0];
+  sim.setEffort('a', { min, max: 100 });
+  r.shortEnergy = 0;
+  assert.equal(sim.limitEffort(r, 1, sim.t), Math.min(min / 100, 0.5));
+  r.shortEnergy = 1;
+  r.effort = 1;
+  sim.useShortEnergy(r, 1, sim.t + 1);
+  assert.equal(r.shortEnergy, 0);
+  assert.equal(r.effort, Math.min(min / 100, 0.5), 'dès l’épuisement en cours de tick');
+  r.shortEnergy = 0.1;
+  assert.equal(sim.limitEffort(r, 1, sim.t + 0.5), Math.min(min / 100, 0.5), 'le minimum est conservé pendant le plafond de récupération');
+}
+
 for (const type of ['mass', 'sprint']) {
   const sim = make(type), r = sim.runners[0];
   sim.setEffort('a', { min: 100, max: 100 });

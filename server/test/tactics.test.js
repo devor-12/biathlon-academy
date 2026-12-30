@@ -21,6 +21,21 @@ function pair() {
 }
 const seg = course.segments[0];
 
+// Épuisement au milieu d'une accélération pour rester dans les skis :
+// récupérer au minimum manuel, même si le coureur devant exige le maximum.
+{
+  const sim = pair();
+  const [front, back] = sim.runners;
+  sim.setEffort(front.athleteId, { min: 100, max: 100 });
+  sim.setEffort(back.athleteId, { min: 30, max: 100 });
+  front.speed = front.prevSpeed = 10;
+  back.shortEnergy = 0.001;
+  sim.step(0.5);
+  assert.equal(back.effort, 0.3);
+  assert(back.shortEnergy > 0);
+}
+
+
 // Une minute derrière un skieur à allure modérée : écart tenu et énergie récupérée.
 {
   const sim = pair();

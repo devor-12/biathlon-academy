@@ -8,3 +8,22 @@ export function advancePenaltyAnimation(visual, now, playbackSpeed, liveRate) {
   visual.done = Math.min(visual.total, visual.done + elapsed * pace * liveRate * speed);
   return visual.total > 0 ? visual.done / visual.total : 1;
 }
+
+// Les mètres restants du serveur recalent l'animation après une accélération,
+// une reconnexion ou un tir dont l'animation s'est terminée après la simulation.
+export function syncPenaltyAnimation(visual, { inPenalty, remaining, total, pace, t }) {
+  if (!inPenalty || !(total > 0) || t === visual.serverT) return;
+  visual.serverT = t;
+  visual.total = total;
+  visual.done = Math.max(visual.done, Math.max(0, total - remaining));
+  if (pace > 0) visual.pace = pace;
+}
+
+// Les accès au pas de tir utilisent aussi une durée à ×1, consommée selon
+// la vitesse courante, plutôt qu'une heure de fin figée à leur entrée.
+export function advanceRaceAccess(visual, now, playbackSpeed) {
+  const elapsed = visual.lastAt == null ? 0 : Math.max(0, now - visual.lastAt);
+  visual.lastAt = now;
+  visual.elapsed = Math.min(visual.duration, (visual.elapsed || 0) + elapsed * Math.max(1, Number(playbackSpeed) || 1));
+  return visual.duration > 0 ? visual.elapsed / visual.duration : 1;
+}

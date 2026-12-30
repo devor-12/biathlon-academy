@@ -1181,7 +1181,7 @@ app.post('/api/races/:raceId/speed', auth, wrap((req, res) => {
   requireMember(game.id, req.user);
   const out = RS.applySpeed({ raceId: race.id, userId: req.user.id, speed: req.body?.speed, multiplier: req.body?.multiplier });
   if (!out.ok) throw new Error(out.error || 'Vitesse invalide.');
-  return { ok: true, speed: out.speed };
+  return out;
 }));
 
 // ---------------------------------------------------------------------------
@@ -1237,7 +1237,7 @@ io.on('connection', (socket) => {
       const r = RS.applySpeed({
         raceId: payload.raceId, userId: socket.user.id, speed: payload.speed, multiplier: payload.multiplier,
       });
-      if (payload.reqId) socket.emit('race:speed:ack', { reqId: payload.reqId, ok: r.ok, error: r.error, speed: r.speed });
+      if (payload.reqId) socket.emit('race:speed:ack', { reqId: payload.reqId, raceId: payload.raceId, ...r });
     } catch (err) {
       if (payload.reqId) socket.emit('race:speed:ack', { reqId: payload.reqId, ok: false, error: err.message });
     }

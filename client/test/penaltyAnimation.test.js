@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { advancePenaltyAnimation } from '../src/penaltyAnimation.js';
+import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../src/penaltyAnimation.js';
 import { createRacePresentationClock } from '../src/racePresentationClock.js';
 const rate = 2.5;
 const close = (actual, expected) => assert(Math.abs(actual - expected) < 1e-8, `${actual} ≠ ${expected}`);
@@ -51,3 +51,25 @@ wallTime += 100;
 advancePenaltyAnimation(paused, clock.now(), 16, rate);
 close(paused.done, 118.2);
 console.log('✓ Pénalités : multiplicateurs ×1 à ×16, changements en cours de boucle, allure réelle et pause');
+
+// Une animation locale en retard se recale sur les mètres restants réels.
+const late = { total: 300, done: 10, lastAt: 0 };
+syncPenaltyAnimation(late, { inPenalty: true, remaining: 100, total: 300, pace: 6, t: 100 });
+close(late.done, 200);
+advancePenaltyAnimation(late, 100, 16, rate);
+close(late.done, 224);
+syncPenaltyAnimation(late, { inPenalty: true, remaining: 100, total: 300, pace: 6, t: 100 });
+close(late.done, 224); // un tick déjà vu ne fait pas reculer l'athlète
+syncPenaltyAnimation(late, { inPenalty: true, remaining: 50, total: 300, pace: 6, t: 108 });
+close(late.done, 250);
+syncPenaltyAnimation(late, { inPenalty: false, remaining: 20, total: 20, pace: 0, t: 110 });
+close(late.total, 300); // ne pas confondre un tir en secondes avec des mètres de pénalité
+
+// L'accès à la boucle doit lui aussi accélérer au changement de vitesse.
+const access = { duration: 6000, elapsed: 0, lastAt: 0 };
+close(advanceRaceAccess(access, 1000, 1), 1 / 6);
+close(advanceRaceAccess(access, 1000, 16), 1 / 6);
+close(advanceRaceAccess(access, 1250, 16), 5 / 6);
+close(advanceRaceAccess(access, 1500, 1), 5.25 / 6);
+close(advanceRaceAccess(access, 1600, 16), 1);
+console.log('✓ Accès aux pénalités accéléré et recalage sur la progression réelle du serveur');

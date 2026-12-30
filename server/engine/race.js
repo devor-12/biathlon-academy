@@ -461,7 +461,9 @@ export class RaceSim {
   }
 
   limitEffort(r, requested, at) {
-    return Math.min(requested, r.shortEnergy <= 1e-8 || at < r.shortLimitedUntil - 1e-8 ? 0.5 : 1);
+    const exhausted = r.shortEnergy <= 1e-8 || at < r.shortLimitedUntil - 1e-8;
+    if (!exhausted) return requested;
+    return Math.min(requested, r.manual ? r.manualMin ?? requested : requested, 0.5);
   }
 
   limitEnergyStep(r, seconds) {
@@ -477,7 +479,7 @@ export class RaceSim {
     if (r.shortEnergy <= 1e-8) {
       r.shortEnergy = 0;
       r.shortLimitedUntil = tickEnd;
-      r.effort = Math.min(r.effort, 0.5);
+      r.effort = this.limitEffort(r, r.effort, tickEnd);
     }
   }
 
