@@ -206,6 +206,69 @@ export function generateCourse(rng, type, kind, venue = null) {
   return closeCourse(course);
 }
 
+// Les premières sauvegardes réservaient tout le tour au terrain, puis ajoutaient
+// un segment de tir de longueur 0 (ou -1 m après arrondi). Réserver une vraie
+// zone dans le terrain existant, sans changer distance, météo ni nombre de tours.
+export function repairCourseFacilities(course, type = course.type) {
+  const def = RACE_TYPES[type];
+  if (!def) return course;
+  let changed = false;
+  const repaired = { ...course };
+  for (const [key, value] of Object.entries({
+    type, total: def.distance,
+    lapCount: type === 'relay' ? def.legs * def.lapsPerLeg : def.laps,
+  })) {
+    if (repaired[key] == null) { repaired[key] = value; changed = true; }
+  }
+  const lapLen = repaired.total / repaired.lapCount;
+  if (repaired.lapLen == null) { repaired.lapLen = lapLen; changed = true; }
+  const penalty = { mode: def.penaltyMode, loop: def.penaltyMode === 'loop' ? def.penaltyLoop : 0, seconds: def.penaltyMode === 'time' ? def.penaltySeconds : 0 };
+  if (Object.entries(penalty).some(([key, value]) => repaired.penalty?.[key] !== value)) {
+    repaired.penalty = { ...repaired.penalty, ...penalty };
+    changed = true;
+  }
+  const original = course.segments || [];
+  const segments = [];
+  let rangesChanged = false;
+  for (let lap = 0; lap < repaired.lapCount; lap++) {
+    const base = lap * lapLen, end = base + lapLen;
+    const source = original.filter((s) => (s.lap ?? Math.floor(s.start / lapLen)) === lap);
+    if (source.some((s) => s.kind === 'range' && s.len > 0 && s.start >= base - 1e-6 && s.start + s.len <= end + 1e-6)) {
+      segments.push(...source);
+      continue;
+    }
+    rangesChanged = true;
+    const marker = source.find((s) => s.kind === 'range');
+    const rangeLen = Math.min(150, Math.max(90, Math.round(lapLen * 0.035)));
+    const rangeEnd = clamp(marker?.start ?? end - 150, base + 150 + rangeLen, end - 150);
+    const rangeStart = rangeEnd - rangeLen;
+    const terrain = source.filter((s) => s.kind !== 'range' && s.len > 0);
+    const cuts = new Set([base, rangeStart, rangeEnd, end]);
+    for (const s of terrain) {
+      for (const distance of [s.start, s.start + s.len]) {
+        if (distance > base && distance < end && (distance < rangeStart || distance > rangeEnd)) cuts.add(distance);
+      }
+    }
+    const ordered = [...cuts].sort((a, b) => a - b);
+    for (let i = 1; i < ordered.length; i++) {
+      const start = ordered[i - 1], finish = ordered[i], middle = (start + finish) / 2;
+      if (middle > rangeStart && middle < rangeEnd) {
+        const stage = type === 'relay' ? def.stages[lap % def.stages.length] : def.stages[lap];
+        segments.push({ ...marker, start, len: finish - start, localStart: start - base, lap, kind: 'range', grad: 0, shoot: marker?.shoot ?? stage });
+      } else {
+        const sourceSegment = terrain.find((s) => middle >= s.start && middle < s.start + s.len);
+        segments.push({ ...sourceSegment, start, len: finish - start, localStart: start - base, lap, kind: sourceSegment?.kind || 'flat', grad: sourceSegment?.grad || 0, shoot: null });
+      }
+    }
+  }
+  if (rangesChanged) { repaired.segments = segments; changed = true; }
+  return changed ? repaired : course;
+}
+
+export function normalizeCourse(course, type = course.type) {
+  return closeCourse(repairCourseFacilities(course, type));
+}
+
 export function windInfo(wind) {
   const rad = (wind.dir * Math.PI) / 180;
   const c = Math.cos(rad);

@@ -12,7 +12,7 @@ import {
   generateAthlete, raceScore, developWeekly, ageOffseason, ratingOf, normalizeTraining,
   teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline,
 } from './athletes.js';
-import { generateCourse } from './course.js';
+import { generateCourse, repairCourseFacilities, normalizeCourse } from './course.js';
 
 const now = () => Date.now();
 
@@ -1558,6 +1558,15 @@ export function migrateLegacyData() {
       const replacement = canonicalVenue(venue);
       if (replacement !== venue) {
         run(`UPDATE races SET venue=? WHERE venue=?`, replacement, venue);
+        changed++;
+      }
+    }
+    for (const race of all(`SELECT id,type,course,venue FROM races WHERE status IN ('pending','live')`)) {
+      const course = parseJson(race.course, null);
+      if (!course) continue;
+      const repaired = repairCourseFacilities(course, race.type);
+      if (repaired !== course) {
+        run(`UPDATE races SET course=? WHERE id=?`, JSON.stringify(normalizeCourse({ ...repaired, venue: race.venue }, race.type)), race.id);
         changed++;
       }
     }

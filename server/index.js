@@ -1,5 +1,4 @@
 import { notifyAcceptedCounterOffer } from './transferNotifications.js';
-import { closeCourse } from '../shared/course.js';
 import 'dotenv/config';
 import { serializeAthlete } from './serializers.js';
 import express from 'express';
@@ -19,7 +18,7 @@ import {
   EVENT_COUNT, SEASON_WEEKS,
 } from './engine/data.js';
 import { fullName, ratingOf, computeSalary, computeValue, raceScore, normalizeTraining, teamStatuses } from './engine/athletes.js';
-import { windInfo } from './engine/course.js';
+import { windInfo, normalizeCourse } from './engine/course.js';
 import { formatTime, racePoints, racePrize } from './engine/race.js';
 import { createRng, round1, clamp } from './engine/rng.js';
 
@@ -1137,7 +1136,7 @@ app.get('/api/races/:raceId', auth, wrap((req, res) => {
   res.json({
     ...meta,
     gameId: race.game_id,
-    course: closeCourse({ ...JSON.parse(race.course), venue: race.venue }),
+    course: normalizeCourse({ ...JSON.parse(race.course), venue: race.venue }, race.type),
     rawResults: liveInfo ? null : race.results ? JSON.parse(race.results) : null,
     liveInfo: liveInfo ? { t: liveInfo.snapshot.t, snap: liveInfo.snapshot, entrants: liveInfo.entrants, course: liveInfo.course, type: liveInfo.type, speed: liveInfo.speed, paused: liveInfo.paused, pauseVersion: liveInfo.pauseVersion } : null,
     myTeamId,
@@ -1266,7 +1265,7 @@ app.use((err, req, res, next) => {
 const migratedNames = W.migrateToMaleOnlyNames();
 if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
 const migratedLegacy = W.migrateLegacyData();
-if (migratedLegacy) console.log(`Migration des données (récupération, traits, sites, moral, entraînement) : ${migratedLegacy} athlète(s) mis à jour.`);
+if (migratedLegacy) console.log(`Migration des données (récupération, traits, sites, circuits, moral, entraînement) : ${migratedLegacy} athlète(s) mis à jour.`);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🎿 Biathlon Academy server prêt sur http://0.0.0.0:${PORT}`);

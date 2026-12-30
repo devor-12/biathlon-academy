@@ -21,3 +21,9 @@ Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des
 - Les 30 étapes restent réparties en trois catégories. Les sites documentés accueillent plusieurs étapes. Les anciens noms de lieux sont remplacés au démarrage, ainsi que les préférences des athlètes, sans modifier les résultats historiques ni les dates.
 
 Pour ajouter un site, conserver un lien vers un plan de compétition vérifiable, indiquer sa page et sa variante, relever les points dans leur ordre de parcours et mettre à jour le calendrier et les tests. La météo ne doit jamais changer le tracé du site.
+
+## Compatibilité des anciens parcours
+
+Le premier générateur pouvait réserver toute la longueur du tour au terrain, puis enregistrer un segment de tir de longueur nulle ou négative après arrondi. La fermeture du parcours supprimait ces segments et les anciennes données ne décrivaient pas encore les boucles de pénalité.
+
+À la lecture et au démarrage du serveur, les zones de tir manquantes sont rétablies en prélevant leur longueur sur le terrain existant, avec 150 m plats à l'arrivée. Les distances, le nombre de tours, les séquences de tir et la météo sont conservés. Les métadonnées de pénalité sont alignées sur les règles du format utilisées par la simulation. La migration enregistre la correction pour les courses à venir ou en direct ; les parcours enregistrés et résultats des courses terminées restent inchangés.

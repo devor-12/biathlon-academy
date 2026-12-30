@@ -1,4 +1,4 @@
-import { closeCourse } from '../shared/course.js';
+import { normalizeCourse } from './engine/course.js';
 import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from './db.js';
 import {
@@ -220,7 +220,7 @@ export function assignIntervalStarts(entrants, seedKey, interval = 10) {
 }
 
 function courseOf(race) {
-  return closeCourse({ ...(typeof race.course === 'string' ? JSON.parse(race.course) : race.course), venue: race.venue });
+  return normalizeCourse({ ...(typeof race.course === 'string' ? JSON.parse(race.course) : race.course), venue: race.venue }, race.type);
 }
 
 // ---------------------------------------------------------------------------
