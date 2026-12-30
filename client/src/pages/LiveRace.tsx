@@ -1102,6 +1102,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.inRangePrev = false;
               evRunner.visualDone = false;
               evRunner.visualDeparture = null;
+              evRunner.visualPenalty = null;
               const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
               const spd = Number(snap.speed) || 1;
               const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, spd)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
@@ -1115,7 +1116,18 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'penalty' && evRunner) {
-              evRunner.visualPenalty = { total: ev.distance, done: 0, lastAt: null };
+              // La pénalité commence dès la sortie du pas de tir dans la simulation.
+              // Couper l'animation de tir et le départ évite de retenir l'athlète au
+              // tapis pendant que la boucle défile déjà, surtout à ×8 et ×16.
+              evRunner.visualRangeUntil = 0;
+              evRunner.approachUntil = 0;
+              evRunner.shotTimes = null;
+              evRunner.visualDeparture = null;
+              evRunner.inRangePrev = false;
+              evRunner.visualPenalty = {
+                total: ev.distance, done: 0, lastAt: null,
+                pace: evRunner.speed > 0 ? evRunner.speed : undefined,
+              };
             } else if (ev.type === 'rangeEnter') {
               rangeGatePulses.entry = now;
               if (evRunner) evRunner.rangeStartAt = now;
@@ -1227,7 +1239,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         if (!st.started || !rangeStations.length) continue;
         const localDist = ((st.target || 0) % lapLen + lapLen) % lapLen;
         const inZone = rangePrimary && localDist >= rangePrimary.start && localDist <= rangePrimary.start + rangePrimary.len;
-        const inShoot = (st.flags & 1) || now < st.visualRangeUntil || inZone;
+        const penaltyVisual = !(st.flags & 1) && (!!(st.flags & 8) || !!st.visualPenalty);
+        const inShoot = (st.flags & 1) || (!penaltyVisual && (now < st.visualRangeUntil || inZone));
         if (!inShoot) continue;
         const stage = ((st.flags & 1) || inZone)
           ? Math.min(rangeStations.length - 1, Math.max(0, Math.floor((st.target || 0) / lapLen)))
@@ -1253,7 +1266,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       container.dataset.shooters = String(shooterLanes.size);
       for (const [key, st] of runners) {
         if (st.target === undefined) continue;
-        const holdingShot = (st.flags & 1) || now < st.visualRangeUntil;
+        const penaltyVisual = !(st.flags & 1) && (!!(st.flags & 8) || !!st.visualPenalty);
+        const holdingShot = (st.flags & 1) || (!penaltyVisual && now < st.visualRangeUntil);
         const matDist = st.shootStageIndex * lapLen + (rangePrimary?.start || 0) + (rangePrimary?.len || 0) / 2;
         const visualTarget = holdingShot ? matDist : st.target;
         const diff = visualTarget - st.displayDist;
@@ -1273,16 +1287,18 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         let y = 0;
         let z = 0;
         // Pendant l'animation d'un passage éclair (×8/×16), on garde le tireur à
-        // son poste jusqu'à ce que ses 5 cibles aient été montrées.
+        // son poste jusqu'à ce que ses 5 cibles aient été montrées, sauf si la
+        // boucle de pénalité a déjà commencé côté serveur.
         const laneInfo = holdingShot && now >= st.approachUntil ? shooterLanes.get(key) : null;
-        if (!laneInfo && st.inRangePrev) {
+        if (!laneInfo && st.inRangePrev && !penaltyVisual) {
           st.visualDeparture = {
             duration: clampNumber((rangePrimary?.len || 100) / 2 / Math.max(1, st.speed || 5) / LIVE_RATE * 1000, 350, 6000),
             elapsed: 0, lastAt: now,
           };
         }
+        if (penaltyVisual) st.visualDeparture = null;
         const departureProgress = st.visualDeparture ? advanceRaceAccess(st.visualDeparture, now, playbackSpeed) : 1;
-        const departing = departureProgress < 1 && rangeStations[st.shootStageIndex];
+        const departing = !penaltyVisual && departureProgress < 1 && rangeStations[st.shootStageIndex];
         if (!departing) st.visualDeparture = null;
         if (laneInfo && rangeStations[laneInfo.stage]) {
           // Animation de tir : l'athlète est positionné à son poste, couché ou debout, et vise vers les cibles.
@@ -1349,6 +1365,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           if (!st.visualPenalty) st.visualPenalty = {
             total: st.rangeTotal || loopLen,
             done: Math.max(0, (st.rangeTotal || loopLen) - (st.rangeLeft || 0)), lastAt: null,
+            pace: st.speed > 0 ? st.speed : undefined,
           };
           const visual = st.visualPenalty;
           syncPenaltyAnimation(visual, { inPenalty: !!(st.flags & 8), remaining: st.rangeLeft, total: st.rangeTotal, pace: st.speed, t: snap?.t });
