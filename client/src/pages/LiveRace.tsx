@@ -1,7 +1,7 @@
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
 import { raceProgress } from '../raceProgress.js';
-import { fitRaceCamera } from '../raceCamera.js';
+import { fitRaceCamera, fixedRaceCamera } from '../raceCamera.js';
 import { createRacePresentationClock } from '../racePresentationClock.js';
 import { turnLaneOffset } from '../../../shared/trackLane.js';
 import { placePenaltyLoop } from '../../../shared/penaltyLoop.js';
@@ -337,7 +337,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
   useEffect(() => {
     const container = mountRef.current;
-    if (!container || !course || !entrants?.length) return;
+    if (!container || !course) return;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0b1e36');
@@ -947,7 +947,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const gunMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.45 });
     const flashGeo = new THREE.SphereGeometry(0.24, 8, 6);
     const runners = new Map<string, any>();
-    for (const e of entrants) {
+    for (const e of entrants || []) {
       const g = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, getTeamMat(e.teamId));
       body.position.y = 1.2;
@@ -1008,6 +1008,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const projEdge = new THREE.Vector3();
     const labelOrder: { key: string; st: any; priority: number }[] = [];
     let camInit = false;
+    let lastFixedView = '';
     let lastT = presentationClock.now();
     let lastFrameT = 0;
     let raf = 0;
@@ -1474,8 +1475,30 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           if (!follow || st.displayDist > follow.displayDist) follow = st;
         }
       }
-      let framingStadium = false;
-      if (follow) {
+      const fixed = fixedRaceCamera(view.cameraMode, view.stadiumFocus, {
+        overview: overviewBounds, stadium: stadiumBounds, range: rangeBounds, penalty: penaltyBounds,
+      }, camera.aspect || 1, camera.fov);
+      let framingStadium = view.cameraMode === 'stadium';
+      (scene.fog as THREE.Fog).near = extent * 1.8;
+      (scene.fog as THREE.Fog).far = extent * 5;
+      if (fixed) {
+        // Un clic sur Stade cadre immédiatement les installations, même avant
+        // le départ, pendant la pause ou lorsque le relayeur suivi est masqué.
+        const fixedView = `${view.cameraMode}:${view.stadiumFocus || 'all'}`;
+        if (fixedView !== lastFixedView || !camInit) {
+          camPos.copy(fixed.position);
+          lookTarget.copy(fixed.target);
+        } else {
+          const k = 1 - Math.exp(-cameraDt * 4);
+          camPos.lerp(fixed.position, k);
+          lookTarget.lerp(fixed.target, k);
+        }
+        lastFixedView = fixedView;
+        camInit = true;
+        (scene.fog as THREE.Fog).near = Math.max(extent * 1.8, fixed.distance * 1.5);
+        (scene.fog as THREE.Fog).far = Math.max(extent * 5, fixed.distance * 3);
+      } else if (follow && view.cameraMode !== 'stadium' && view.cameraMode !== 'overview') {
+        lastFixedView = '';
         targetPos.set(follow.group.position.x, follow.group.position.y + 1.2, follow.group.position.z);
         if (!camInit) {
           camPos.set(targetPos.x - follow.tX * 22 + follow.nX * 4, targetPos.y + 12, targetPos.z - follow.tZ * 22 + follow.nZ * 4);
@@ -1484,12 +1507,10 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         }
         const onPenalty = !!((follow.flags & 8) || follow.visualPenalty) && !follow.inRangePrev && !follow.visualDeparture && !penaltyBounds.isEmpty();
         const onRange = !!(follow.flags & 1) || now < follow.visualRangeUntil || now < follow.approachUntil || !!follow.visualDeparture;
-        framingStadium = onPenalty || onRange || view.cameraMode === 'stadium';
+        framingStadium = onPenalty || onRange;
         (scene.fog as THREE.Fog).near = extent * 1.8;
         (scene.fog as THREE.Fog).far = extent * 5;
-        const bounds = view.cameraMode === 'overview' ? overviewBounds
-          : view.cameraMode === 'stadium' ? stadiumBounds
-          : onPenalty ? penaltyBounds : onRange ? rangeBounds : null;
+        const bounds = onPenalty ? penaltyBounds : onRange ? rangeBounds : null;
         if (bounds && !bounds.isEmpty()) {
           const framing = fitRaceCamera(bounds, camera.aspect || 1, camera.fov);
           tmpDesired.copy(framing.position);
@@ -1541,6 +1562,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         st.label.visible = true;
       }
 
+      container.dataset.cameraMode = view.cameraMode || 'follow';
+      container.dataset.stadiumFocus = view.stadiumFocus || 'all';
       renderer.render(scene, camera);
     };
     raf = requestAnimationFrame(frame);
@@ -1656,6 +1679,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [selectedKey, setSelectedKey] = useState('');
   const [viewTab, setViewTab] = useState<'mine' | 'all'>(myTeamId ? 'mine' : 'all');
   const [cameraMode, setCameraMode] = useState<'follow' | 'close' | 'overview' | 'stadium'>('follow');
+  const [stadiumFocus, setStadiumFocus] = useState<'all' | 'range' | 'penalty'>('all');
   const [feed, setFeed] = useState<any[]>([]);
   const [manualEffort, setManualEffort] = useState<Record<string, number>>({});
   const [manualRange, setManualRange] = useState<Record<string, { min: number; max: number }>>({});
@@ -1668,12 +1692,12 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [mobilePanel, setMobilePanel] = useState<'athlete' | 'shooting' | 'camera' | 'board' | 'feed' | 'settings' | null>(null);
 
   function toggleMobilePanel(panel: typeof mobilePanel) {
-    setMobilePanel((current) => current === panel ? null : panel);
     if (panel === 'athlete') { setShowHud(true); setShowDetails(true); }
     if (panel === 'camera') setShowCam(true);
-    if (panel === 'shooting') setCameraMode('stadium');
+    if (panel === 'shooting') selectCamera('stadium', 'range');
     if (panel === 'board') setShowBoard(true);
     if (panel === 'feed') setShowFeed(true);
+    setMobilePanel((current) => current === panel ? null : panel);
   }
 
   const [effortErr, setEffortErr] = useState('');
@@ -2031,7 +2055,15 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     return board[0];
   }, [board, liveRows, selectedKey, race?.type]);
 
-  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode };
+  viewRef.current = { selectedKey: focusRow?.key || '', cameraMode, stadiumFocus };
+
+  function selectCamera(mode: typeof cameraMode, focus: typeof stadiumFocus = 'all') {
+    // Transmettre la commande à la boucle 3D dès le clic, puis synchroniser les boutons.
+    viewRef.current = { ...viewRef.current, cameraMode: mode, stadiumFocus: focus };
+    setCameraMode(mode);
+    setStadiumFocus(focus);
+    if (mobilePanel === 'camera') setMobilePanel(null);
+  }
 
   // Bascule automatiquement sur « Tous » si aucun athlète de mon équipe n'est engagé
   useEffect(() => {
@@ -2715,13 +2747,21 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             </button>
             {showCam && (
               <>
-                <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => setCameraMode('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
-                <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => setCameraMode('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
-                <button className={`seg-btn ${cameraMode === 'stadium' ? 'active' : ''}`} onClick={() => setCameraMode('stadium')} title="Voir les pas de tir et la boucle de pénalité">🎯 Stade</button>
-                <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => setCameraMode('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
+                <button className={`seg-btn ${cameraMode === 'follow' ? 'active' : ''}`} onClick={() => selectCamera('follow')} title="Caméra poursuite classique">🎥 Poursuite</button>
+                <button className={`seg-btn ${cameraMode === 'close' ? 'active' : ''}`} onClick={() => selectCamera('close')} title="Caméra rapprochée sur l’athlète sélectionné">🔍 Rapprochée</button>
+                <button className={`seg-btn ${cameraMode === 'stadium' ? 'active' : ''}`} onClick={() => selectCamera('stadium')} title="Voir les pas de tir et la boucle de pénalité">🎯 Stade</button>
+                <button className={`seg-btn ${cameraMode === 'overview' ? 'active' : ''}`} onClick={() => selectCamera('overview')} title="Vue d’ensemble du parcours">🗺️ Vue globale</button>
               </>
             )}
           </div>
+
+          {cameraMode === 'stadium' && (
+            <div className="live-stadium-nav" role="group" aria-label="Cadrage du stade">
+              <button type="button" className={`seg-btn ${stadiumFocus === 'all' ? 'active' : ''}`} aria-pressed={stadiumFocus === 'all'} onClick={() => selectCamera('stadium', 'all')}>Stade</button>
+              <button type="button" className={`seg-btn ${stadiumFocus === 'range' ? 'active' : ''}`} aria-pressed={stadiumFocus === 'range'} onClick={() => selectCamera('stadium', 'range')}>🎯 Pas de tir</button>
+              {course.penalty?.mode === 'loop' && <button type="button" className={`seg-btn ${stadiumFocus === 'penalty' ? 'active' : ''}`} aria-pressed={stadiumFocus === 'penalty'} onClick={() => selectCamera('stadium', 'penalty')}>🟠 Pénalité</button>}
+            </div>
+          )}
 
           {/* Fin de course */}
           {finished && (

@@ -2367,3 +2367,14 @@ input[type='range'].effort-slider {
 .live-splits > .tiny,
 .effort-slider-row .tiny, .shoot-slider-row .tiny { display: none; }
 .live-effort-foot .btn, .live-shoot-foot .btn { margin-left: auto; }
+
+.live-stadium-nav {
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+  z-index: 6; display: flex; padding: 3px; border: 1px solid var(--border-strong);
+  border-radius: 10px; background: rgba(7, 18, 33, 0.94); max-width: calc(100% - 16px);
+}
+.live-stadium-nav .seg-btn { min-height: 40px; white-space: nowrap; }
+@media (min-width: 901px) { .live-stadium-nav { bottom: 12px; } }
+@media (max-width: 900px) {
+  .live-overlay[data-mobile-panel='camera'] .live-stadium-nav { display: none; }
+}

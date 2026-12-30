@@ -21,3 +21,13 @@ export function fitRaceCamera(bounds, aspect, fov, direction = new Vector3(16, 2
   }
   return { target, position: target.clone().addScaledVector(backward, distance), distance };
 }
+
+// Les vues fixes ne dépendent jamais de la présence d'un athlète à suivre.
+export function fixedRaceCamera(mode, focus, areas, aspect, fov) {
+  const bounds = mode === 'overview' ? areas.overview
+    : mode === 'stadium' ? (focus === 'range' ? areas.range : focus === 'penalty' ? areas.penalty : areas.stadium)
+    : null;
+  if (!bounds || bounds.isEmpty()) return null;
+  return fitRaceCamera(bounds, aspect, fov,
+    mode === 'stadium' ? new Vector3(0, 1, 0.02) : new Vector3(16, 23, 35));
+}
