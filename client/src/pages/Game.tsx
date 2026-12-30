@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api';
 import { getSocket } from '../socket';
-import { Loading, useMeta } from '../ui';
+import { Loading, Modal, useMeta } from '../ui';
 import { euroShort, PHASE_LABEL } from '../util';
 import Dashboard from './Dashboard';
 import Roster from './Roster';
@@ -36,6 +36,14 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
   const [resultRace, setResultRace] = useState<any>(null);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'error'; id: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [transferNotices, setTransferNotices] = useState<any[]>([]);
+  const seenTransfers = useRef(new Set<string>());
+  const notifyTransferAccepted = useCallback((notice: any) => {
+    if (notice?.gameId !== gameId || !notice.offerId || seenTransfers.current.has(notice.offerId)) return;
+    seenTransfers.current.add(notice.offerId);
+    setTransferNotices((current) => [...current, notice]);
+  }, [gameId]);
+
   const toastTimer = useRef<any>(null);
   const refreshTimer = useRef<any>(null);
   const headerRef = useRef<HTMLElement | null>(null);
@@ -119,19 +127,21 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
     };
     s.on('connect', onConnect);
     s.on('game:update', onUpdate);
+    s.on('transfer:accepted', notifyTransferAccepted);
     s.on('race:started', onStarted);
     s.on('race:finished', onFinished);
     s.on('game:deleted', onDeleted);
     return () => {
       s.off('connect', onConnect);
       s.off('game:update', onUpdate);
+      s.off('transfer:accepted', notifyTransferAccepted);
       s.off('race:started', onStarted);
       s.off('race:finished', onFinished);
       s.off('game:deleted', onDeleted);
       clearTimeout(refreshTimer.current);
       clearTimeout(toastTimer.current);
     };
-  }, [gameId, refresh, scheduleRefresh, onLeave]);
+  }, [gameId, refresh, scheduleRefresh, onLeave, notifyTransferAccepted]);
 
   // Si une course live se termine, la bannière disparaît
   useEffect(() => {
@@ -194,7 +204,7 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
   }, [gameId, notify, refresh]);
 
   const ctx: any = {
-    gameId, user, meta, state, refresh: () => refresh(true), notify, openLive, simulateRace, advance, busy,
+    gameId, user, meta, state, refresh: () => refresh(true), notify, notifyTransferAccepted, openLive, simulateRace, advance, busy,
     openLineup: setLineupRace, openRegistration: setRegistrationEvent, openResult: setResultRace, setTab, liveRaceId,
     openLiveBanner: () => liveBanner && setLiveRaceId(liveBanner),
   };
@@ -375,6 +385,13 @@ export default function GamePage({ gameId, user, onLeave, onLogout }: { gameId: 
           }}
           onSeeResult={() => closeLiveAndSeeResult(liveRaceId)}
         />
+      )}
+
+      {transferNotices.length > 0 && (
+        <Modal title="Contre-offre acceptée" onClose={() => setTransferNotices((current) => current.slice(1))}
+          footer={<button className="btn btn-primary" onClick={() => setTransferNotices((current) => current.slice(1))}>Compris</button>}>
+          <p>{transferNotices[0].message}</p>
+        </Modal>
       )}
 
       {toast && (

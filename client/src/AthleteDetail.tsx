@@ -11,7 +11,7 @@ export default function AthleteDetail({ a, showHidden = true, raceMode = false, 
   const morale = a.morale ?? a.teamConf ?? 50;
   const preferredVenue = a.hidden?.preferredCourse || a.hidden?.preferredVenue;
   return (
-    <div className="athlete-detail">
+    <div className={`athlete-detail ${raceMode ? 'athlete-detail-race' : ''}`}>
       <div className="ad-head">
         <div className="ad-ident">
           {!raceMode && <OverallBadge value={a.overall} />}

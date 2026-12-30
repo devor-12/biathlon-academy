@@ -1,3 +1,4 @@
+import { notifyAcceptedCounterOffer } from './transferNotifications.js';
 import { closeCourse } from '../shared/course.js';
 import 'dotenv/config';
 import { serializeAthlete } from './serializers.js';
@@ -1116,6 +1117,7 @@ app.post('/api/games/:id/offers/:offerId/respond', auth, wrap((req, res) => {
   const body = req.body || {};
   const decision = body.decision || (body.accept ? 'accept' : 'reject');
   const out = W.respondToTransferOffer(game, team, req.params.offerId, decision, body.amount);
+  if (out.accepted) out.transferNotice = notifyAcceptedCounterOffer(game.id, req.params.offerId, io);
   broadcast(game.id, 'game:update', { reason: out.accepted ? 'transfer' : 'offer' });
   res.json(out);
 }));

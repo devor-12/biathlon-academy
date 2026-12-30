@@ -1,3 +1,5 @@
+import { sceneryPositionIsClear } from '../sceneryClearance.js';
+import { raceProgress } from '../raceProgress.js';
 import { fitRaceCamera } from '../raceCamera.js';
 import { createRacePresentationClock } from '../racePresentationClock.js';
 import { turnLaneOffset } from '../../../shared/trackLane.js';
@@ -586,7 +588,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         entry.y = elevLocal(rangePrimary.start) + 0.08;
         const exit = pointAtU(rangeU1).clone();
         exit.y = elevLocal(rangePrimary.start + rangePrimary.len) + 0.08;
-        const mat = new THREE.Vector3(cx - nm.x * 0.2, baseY + 0.08, cz - nm.z * 0.2);
+        const mat = new THREE.Vector3(cx - nm.x * 0.2, baseY - 0.08, cz - nm.z * 0.2);
         const approach = new THREE.CatmullRomCurve3([
           entry, entry.clone().addScaledVector(tangentAtU(rangeU0), 8), mat.clone().addScaledVector(tm, -5), mat,
         ], false, 'centripetal');
@@ -692,15 +694,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       }
     }
 
-    // Inclure les tapis, les accès et la boucle réellement placée, même quand
-    // celle-ci dépasse l'emprise du circuit principal.
+    // Cadrer les tapis eux-mêmes : les longs accès réduisaient les postes à
+    // quelques pixels en portrait. La boucle garde sa propre emprise complète.
     const rangeBounds = new THREE.Box3();
     for (const station of rangeStations) {
       rangeBounds.expandByPoint(new THREE.Vector3(station.cx - 5, station.baseY, station.cz - 5));
       rangeBounds.expandByPoint(new THREE.Vector3(station.cx + 5, station.baseY + 6, station.cz + 5));
-      for (const path of [station.approach, station.departure]) {
-        for (const p of path.getSpacedPoints(48)) rangeBounds.expandByPoint(p);
-      }
     }
     if (!rangeBounds.isEmpty()) rangeBounds.expandByScalar(3);
     const penaltyBounds = new THREE.Box3();
@@ -886,6 +885,19 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const leafGeo = new THREE.ConeGeometry(0.95, 3.4, 7);
     const leafMatA = new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.9, flatShading: true });
     const leafMatB = new THREE.MeshStandardMaterial({ color: '#14532d', roughness: 0.9, flatShading: true });
+    const sceneryPaths = [{
+      points: Array.from({ length: Math.ceil(lapLen) + 1 }, (_, i) => {
+        const p = pointAtU(i / Math.ceil(lapLen));
+        return [p.x, p.z];
+      }), halfWidth: TRACK_HALF,
+    }];
+    for (const station of rangeStations) {
+      for (const path of [station.approach, station.departure]) {
+        sceneryPaths.push({ points: path.getSpacedPoints(80).map((p) => [p.x, p.z]), halfWidth: 2.8 });
+      }
+    }
+    if (penaltyCurve) sceneryPaths.push({ points: penaltyCurve.getSpacedPoints(600).map((p) => [p.x, p.z]), halfWidth: 3.35 });
+    const sceneryAreas = rangeStations.map((station) => ({ x: station.cx, z: station.cz, radius: 5 }));
     for (let i = 0; i < 260; i++) {
       const u = rnd();
       const side = rnd() < 0.5 ? -1 : 1;
@@ -896,6 +908,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const z = p.z + n.z * off;
       const y = elevLocal(u * lapLen) - 0.2;
       const sc = 0.8 + rnd() * 0.8;
+      if (!sceneryPositionIsClear(x, z, 0.95 * sc, sceneryPaths, sceneryAreas)) continue;
       const trunk = new THREE.Mesh(trunkGeo, trunkMat);
       trunk.position.set(x, y + 0.45 * sc, z);
       trunk.scale.setScalar(sc);
@@ -1656,6 +1669,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     setMobilePanel((current) => current === panel ? null : panel);
     if (panel === 'athlete') { setShowHud(true); setShowDetails(true); }
     if (panel === 'camera') setShowCam(true);
+    if (panel === 'shooting') setCameraMode('stadium');
     if (panel === 'board') setShowBoard(true);
     if (panel === 'feed') setShowFeed(true);
   }
@@ -1976,7 +1990,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     const out: any[] = [];
     for (const [teamId, legs] of byTeam) {
       legs.sort((a, b) => a.meta.leg - b.meta.leg);
-      const active = legs.find((l) => l.started && !(l.flags & 6)) || legs.find((l) => l.finished) || legs.find((l) => l.started) || legs[0];
+      const active = legs.find((l) => l.started && !(l.flags & 6)) || legs.find((l) => l.flags & 2) || legs.find((l) => l.started) || legs[0];
       const last = legs[legs.length - 1];
       out.push({
         ...active,
@@ -1989,7 +2003,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         misses: legs.reduce((s, l) => s + l.misses, 0),
         rank: last.rank || active.rank,
         finishTime: last.finishTime || active.finishTime,
-        dist: Math.max(...legs.map((l) => l.dist)),
+        dist: active.dist,
       });
     }
     return out.sort((a, b) => (a.rank || 999) - (b.rank || 999));
@@ -2282,9 +2296,9 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const focusElapsed = focusRow ? elapsedOfRow(focusRow) : 0;
   const focusNotStarted = !!focusRow && !focusRow.started;
   const focusInPenalty = !!focusRow && !!(focusRow.flags & 8);
-  const lapLen = course.lapLen || course.total || 1;
-  const lapCount = course.lapCount || Math.max(1, Math.round((course.total || 0) / lapLen));
-  const focusLap = focusRow ? Math.max(1, Math.min(lapCount, Math.floor(Math.max(0, focusRow.dist) / lapLen) + 1)) : 1;
+  const progress = raceProgress(course, focusRow);
+  const focusLap = progress.lap;
+  const focusLapCount = progress.laps;
 
   const serverShoot = focusRow ? snapshot?.shootSpeed?.[focusRow.key] : null;
   const shootSetting = focusId ? shootSpeed[focusId] : undefined;
@@ -2530,6 +2544,13 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             />
           )}
 
+          {progress.finalKilometre && (
+            <div className="live-final-km" role="status">
+              <strong>🏁 {Math.ceil(progress.remaining)} m</strong>
+              <span>{isRelay && (focusRow?.meta?.leg || 0) < (course.legs || 4) - 1 ? 'avant le passage de relais' : 'avant l’arrivée'}</span>
+            </div>
+          )}
+
           {isRelay && handoff && (
             <div className="live-handoff-banner" role="status" aria-live="polite">
               <span className="live-handoff-icon">🤝</span>
@@ -2587,7 +2608,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                         {' '}· {focusNotStarted && isIntervalStart
                           ? `Départ dans ${Math.max(0, Math.ceil((focusRow.meta.startAt || 0) - t))} s`
                           : `⏱ ${fmtTime(focusElapsed)}`}
-                        {' '}· {(focusRow.dist / 1000).toFixed(2)} km / {(course.total / 1000).toFixed(1)} km · Tour {focusLap}/{lapCount}
+                        {' '}· {(progress.distance / 1000).toFixed(2)} km / {(progress.length / 1000).toFixed(1)} km · Tour {focusLap}/{focusLapCount}
                       </span>
                       <span>
                         📐 Pente {seg ? `${seg.grad > 0 ? '+' : ''}${seg.grad} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}

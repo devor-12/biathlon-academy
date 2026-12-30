@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { createContext, useContext, useEffect } from 'react';
 import { attrColor, overallColor, overallColor as oc } from './util';
 
@@ -38,9 +39,9 @@ export function Modal({ title, onClose, children, wide = false, footer }: { titl
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  return (
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${wide ? 'modal-wide' : ''}`}>
+      <div className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{title}</h3>
           <button className="icon-btn" onClick={onClose} aria-label="Fermer">✕</button>
@@ -48,7 +49,7 @@ export function Modal({ title, onClose, children, wide = false, footer }: { titl
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
+    </div>, document.body
   );
 }
 

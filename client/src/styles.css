@@ -2343,3 +2343,23 @@ input[type='range'].effort-slider {
 @media (max-width: 900px) {
   .live-mobile-error { display: block; padding: 4px 8px; color: #fca5a5; font-size: 11px; }
 }
+
+.live-final-km {
+  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+  z-index: 4; display: flex; flex-direction: column; align-items: center;
+  padding: 7px 14px; border: 2px solid #fbbf24; border-radius: 12px;
+  background: rgba(69, 26, 3, 0.94); color: #fef3c7; pointer-events: none;
+}
+.live-final-km strong { font-size: 22px; }
+.live-final-km span { font-size: 11px; white-space: nowrap; }
+@media (max-width: 900px) {
+  .athlete-detail-race > .ad-columns { display: none; }
+  .live-effort > p, .live-effort-foot .tiny, .live-shoot-foot .tiny,
+  .live-effort-spectator > span, .live-shoot-spectator > span,
+  .live-splits > .tiny { display: none; }
+  .live-final-km { bottom: 8px; padding: 5px 10px; }
+  .live-final-km strong { font-size: 19px; }
+}
+/* Les dialogues restent devant les en-têtes et le direct, y compris avec le clavier mobile. */
+.modal-backdrop { z-index: 200; }
+.modal { max-height: calc(100dvh - 36px); }

@@ -6,6 +6,7 @@ const { db, get, all, run } = await import('../db.js');
 const W = await import('../engine/world.js');
 const RS = await import('../raceService.js');
 const { createRng } = await import('../engine/rng.js');
+const { notifyAcceptedCounterOffer } = await import('../transferNotifications.js');
 const { generateCourse } = await import('../engine/course.js');
 const { DIVISION_RULES, RACE_TYPES } = await import('../engine/data.js');
 const { developWeekly, applyStageParticipation } = await import('../engine/athletes.js');
@@ -78,6 +79,15 @@ try {
   assert.equal(W.respondToTransferOffer(current, buyer, negotiation.id, 'counter', 15000).countered, true);
   assert.equal(get(`SELECT last_proposer FROM offers WHERE id=?`, negotiation.id).last_proposer, 'buyer');
   assert.equal(W.respondToTransferOffer(current, seller, negotiation.id, 'reject').rejected, true);
+  const notices = [];
+  const notificationIo = { to: (room) => ({ emit: (event, payload) => notices.push({ room, event, payload }) }) };
+  assert.equal(notifyAcceptedCounterOffer(game.id, negotiation.id, notificationIo), null, 'aucune popup pour une offre refusée');
+  const notice = notifyAcceptedCounterOffer(game.id, aiOffer.id, notificationIo);
+  assert.equal(notice.offerId, aiOffer.id);
+  assert(notice.message.includes('acceptée'));
+  assert.deepEqual(notices.map(({ room, event }) => ({ room, event })), [{ room: 'user:manager', event: 'transfer:accepted' }], 'seul le manager concerné reçoit cet avis, pas le manager acheteur d’une autre négociation');
+  assert.equal(notifyAcceptedCounterOffer('other-game', aiOffer.id, notificationIo), null);
+
   assert(W.ensureAiTransferListings(game.id, createRng(2)) > 0);
   assert.deepEqual([1, 2, 3].map((d) => DIVISION_RULES[d].max), [20, 10, 8]);
 

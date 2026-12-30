@@ -131,6 +131,7 @@ export default function Market({ ctx }: { ctx: any }) {
       notify(res.message || (decision === 'accept' ? `${offer.athlete.name} transféré.` : decision === 'counter' ? 'Contre-proposition envoyée.' : 'Offre refusée.'), res.rejected && decision === 'counter' ? 'error' : undefined);
       setCounterOffer(null);
       setCounterAmount('');
+      if (res.transferNotice) ctx.notifyTransferAccepted?.(res.transferNotice);
       await ctx.refresh();
       await load(page);
     } catch (e: any) {
