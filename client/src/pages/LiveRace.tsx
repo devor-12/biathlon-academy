@@ -1,3 +1,5 @@
+import { checkpointStandings } from '../checkpointStandings.js';
+import { pickRaceAthlete } from '../raceSelection.js';
 import { normalizeShotPlan, shootProgress, visibleShootingTotal } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { createArticulatedSkier, animateArticulatedSkier } from '../skierAnimation.js';
@@ -274,6 +276,39 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
   );
 }
 
+function CheckpointPanel({ course, checkpoints, entrants, selectedKey, onSelect, mobileOpen, onClose }: any) {
+  const [expanded, setExpanded] = useState(false);
+  const [selected, setSelected] = useState('latest');
+  const groups = useMemo(() => checkpointStandings(course, checkpoints, entrants), [course, checkpoints, entrants]);
+  const latest = [...groups].reverse().find((group) => group.rows.length) || groups[0];
+  const group = selected === 'latest' ? latest : groups.find((g) => String(g.id) === selected) || latest;
+  const label = (g: any) => `${course.type === 'relay' ? `Relais ${g.leg + 1} · ` : ''}Tour ${g.lap} · Inter ${g.point}/5 · ${(g.dist / 1000).toFixed(2)} km`;
+  return <section className="live-checkpoints" aria-label="Classements aux intermédiaires">
+    <button className="live-checkpoints-head" type="button" aria-expanded={mobileOpen || expanded}
+      onClick={() => mobileOpen ? onClose() : setExpanded((value) => !value)}>
+      <strong>⏱ Classements aux intermédiaires</strong><span>{mobileOpen || expanded ? '▾' : '▸'}</span>
+    </button>
+    {(mobileOpen || expanded) && <>
+      <select aria-label="Choisir un intermédiaire" value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <option value="latest">Dernier pointage disponible</option>
+        {groups.map((g) => <option key={g.id} value={g.id}>{label(g)}</option>)}
+      </select>
+      {group && <div className="live-checkpoints-caption">{label(group)} · {group.rows.length} passage{group.rows.length > 1 ? 's' : ''}</div>}
+      <div className="live-checkpoints-list">
+        {!group?.rows.length && <p className="muted small">Aucun passage enregistré à cet intermédiaire.</p>}
+        {!!group?.rows.length && <table>
+          <thead><tr><th>#</th><th>{course.type === 'relay' ? 'Équipe / athlète' : 'Athlète'}</th><th>Temps</th><th>Écart</th></tr></thead>
+          <tbody>{group.rows.map((row: any) => <tr key={row.key} className={row.key === selectedKey ? 'selected' : ''}>
+            <td>{row.rank}</td><td><button type="button" onClick={() => onSelect(row.key)}>
+              {course.type === 'relay' && <strong>{row.meta.teamName}<br /></strong>}{row.meta.name}
+            </button></td><td className="mono">{fmtTime(row.elapsed)}</td><td className="mono">{row.gap > 0 ? fmtGap(row.gap) : '—'}</td>
+          </tr>)}</tbody>
+        </table>}
+      </div>
+    </>}
+  </section>;
+}
+
 type LabelStyle = { bg?: string; fg?: string; border?: string; fontSize?: number };
 
 function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE.Sprite {
@@ -326,17 +361,18 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef, graphicsLevelRef }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef, graphicsLevelRef, onSelect }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
   const windIndicatorRef = useRef<HTMLDivElement>(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container || !course) return;
     const windIndicator = windIndicatorRef.current;
-    const windBearing = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-bearing');
+    const windBearing = windIndicator?.querySelector<SVGElement>('.live-relative-wind-bearing');
     const windSpeed = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-speed');
-    const windName = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-name');
     let windRotation = 0;
     let lastWindDescription = '';
 
@@ -952,6 +988,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     const runners = new Map<string, any>();
     for (const e of entrants || []) {
       const g = new THREE.Group();
+      g.userData.raceAthleteKey = e.key;
       const body = new THREE.Mesh(bodyGeo, getTeamMat(e.teamId));
       body.position.y = 1.2;
       const head = new THREE.Mesh(headGeo, headMat);
@@ -989,6 +1026,27 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         approachFrom: 0, approachStart: 0, approachUntil: 0, visualDeparture: null, visualPenalty: null,
       });
     }
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDown: { x: number; y: number; id: number } | null = null;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button === 0) pointerDown = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      const down = pointerDown;
+      pointerDown = null;
+      if (!down || down.id !== event.pointerId || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
+      raycaster.setFromCamera(pointer, camera);
+      const key = pickRaceAthlete(raycaster, [...runners.values()].filter((r) => r.group.visible).map((r) => r.group));
+      if (key) onSelectRef.current?.(key);
+    };
+    const onPointerCancel = () => { pointerDown = null; };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', onPointerCancel);
 
     // Anneau de sélection
     const ring = new THREE.Mesh(
@@ -1580,11 +1638,11 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const currentWind = snap?.wind || course.wind;
       if (windIndicator) {
         windIndicator.hidden = !currentWind;
-        if (currentWind && windBearing && windSpeed && windName) {
+        if (currentWind && windBearing && windSpeed) {
           const relative = relativeWind(currentWind, follow ? [follow.tX, follow.tZ] : [0, -1]);
           const delta = (relative.angle - windRotation) * Math.PI / 180;
           windRotation += Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
-          windBearing.style.transform = `rotate(${windRotation}deg)`;
+          windBearing.style.transform = `rotate(${windRotation + 90}deg) scaleX(var(--windsock-extension, 1))`;
           windIndicator.style.setProperty('--windsock-extension', String(0.35 + Math.min(1, currentWind.speed / 8) * 0.65));
           windBearing.style.opacity = currentWind.speed < 0.1 ? '0.6' : '1';
           windIndicator.dataset.angle = relative.angle.toFixed(1);
@@ -1592,7 +1650,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const description = `${relative.label} · ${speedText} · ${follow?.name || 'Nord'}`;
           if (description !== lastWindDescription) {
             windSpeed.textContent = speedText;
-            windName.textContent = follow ? shortName(follow.name) : 'Repère : nord';
             windIndicator.setAttribute('aria-label', `Manche à air : ${relative.label}, ${speedText}, repère ${follow?.name || 'nord'}`);
             lastWindDescription = description;
           }
@@ -1710,6 +1767,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     resize();
 
     return () => {
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
       cancelAnimationFrame(raf);
       ro.disconnect();
       scene.traverse((obj: any) => {
@@ -1730,32 +1790,15 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
   return <div ref={mountRef} className="live-canvas">
     <div ref={windIndicatorRef} className="live-relative-wind" role="img" aria-label="Vent relatif au biathlète" hidden>
-      <div className="live-relative-wind-dial" aria-hidden="true">
-        <span className="live-relative-wind-forward">↑</span>
-        <svg className="live-relative-wind-skier" viewBox="-16 -18 32 36">
-          <path d="M-5-14V14M5-14V14M-12 12L-9-3M12 12L9-3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-          <ellipse cx="0" cy="3" rx="4.5" ry="7" fill="currentColor" />
-          <circle cx="0" cy="-7" r="4" fill="currentColor" />
-        </svg>
-        <span className="live-relative-wind-bearing">
-          <svg className="live-relative-wind-flow" viewBox="0 0 20 24">
-            <path d="M10 2V20M4 14L10 20L16 14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      </div>
-      <span className="live-relative-wind-title">
-        <svg className="live-relative-wind-sock" viewBox="0 0 64 42" aria-hidden="true">
-          <path d="M8 7V40M3 40H13" fill="none" stroke="#cbd5e1" strokeWidth="2" />
-          <g className="live-relative-wind-fabric">
-            <path d="M10 7L59 13V22L10 29Z" fill="#f97316" stroke="#fdba74" />
-            <path d="M20 8.2L29 9.3V26.3L20 27.6ZM39 10.5L47 11.5V23.7L39 24.9Z" fill="#fff7ed" />
-            <ellipse cx="10" cy="18" rx="4" ry="11" fill="#17243b" stroke="#fed7aa" strokeWidth="2" />
-          </g>
-        </svg>
-        Vent
-      </span>
+      <svg className="live-relative-wind-sock" viewBox="-52 -52 104 104" aria-hidden="true">
+        <path d="M0 0V43M-5 43H5" fill="none" stroke="#cbd5e1" strokeWidth="2" />
+        <g className="live-relative-wind-bearing">
+          <path d="M0-12L42-5V5L0 12Z" fill="#f97316" stroke="#fdba74" />
+          <path d="M10-10.3L19-8.8V8.8L10 10.3ZM28-7.3L35-6.2V6.2L28 7.3Z" fill="#fff7ed" />
+          <ellipse cx="0" cy="0" rx="4" ry="12" fill="#17243b" stroke="#fed7aa" strokeWidth="2" />
+        </g>
+      </svg>
       <strong className="live-relative-wind-speed" />
-      <small className="live-relative-wind-name" />
     </div>
   </div>;
 }
@@ -1847,7 +1890,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [showCam, setShowCam] = useState(!smallScreenInit);
   const [showBoard, setShowBoard] = useState(true);
   const [showFeed, setShowFeed] = useState(true);
-  const [mobilePanel, setMobilePanel] = useState<'athlete' | 'shooting' | 'camera' | 'board' | 'feed' | 'settings' | null>(null);
+  const [mobilePanel, setMobilePanel] = useState<'athlete' | 'shooting' | 'camera' | 'board' | 'feed' | 'settings' | 'checkpoints' | null>(null);
 
   function toggleMobilePanel(panel: typeof mobilePanel) {
     if (panel === 'athlete') { setShowHud(true); setShowDetails(true); }
@@ -2540,146 +2583,44 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const shootSpeedVal = Math.max(1, Math.min(10, Math.round(shootRapidity / 10)));
   const isShootAuto = shootSetting === undefined ? serverShoot == null : shootSetting === null;
 
-  const effortBlock = focusRow ? (
-    <div className="live-effort">
-      {isMine ? (
-        <>
-          <div className="live-effort-head">
-            <strong>🎚️ Effort de {focusRow.meta.name}</strong>
-            <span className={`effort-mode ${isManual ? 'manual' : 'auto'}`}>{isManual ? 'Manuel' : 'Automatique'}</span>
+  const effortBlock = focusRow && isMine ? (
+    <div className="live-effort live-control-row">
+      <div className="live-control-sliders">
+        {isPackRace ? <>
+          <div className="effort-slider-row">
+            <span className="effort-slider-label">Min</span>
+            <input type="range" min={30} max={100} step={1} value={sliderMinVal}
+              onChange={(e) => changeRangeMin(Number(e.target.value))} className="effort-slider effort-slider-min" aria-label="Effort minimum" />
+            <strong className="effort-val">{sliderMinVal}%</strong>
           </div>
-          {isPackRace ? (
-            <>
-              <div className="effort-slider-row">
-                <span className="effort-slider-label">Min</span>
-                <span className="muted tiny">Économe</span>
-                <input
-                  type="range"
-                  min={30}
-                  max={100}
-                  step={1}
-                  value={sliderMinVal}
-                  onChange={(e) => changeRangeMin(Number(e.target.value))}
-                  className="effort-slider effort-slider-min"
-                  aria-label="Effort minimum"
-                />
-                <strong className="effort-val">{sliderMinVal}%</strong>
-              </div>
-              <div className="effort-slider-row">
-                <span className="effort-slider-label">Max</span>
-                <span className="muted tiny">À fond</span>
-                <input
-                  type="range"
-                  min={30}
-                  max={100}
-                  step={1}
-                  value={sliderMaxVal}
-                  onChange={(e) => changeRangeMax(Number(e.target.value))}
-                  className="effort-slider effort-slider-max"
-                  aria-label="Effort maximum"
-                />
-                <strong className="effort-val">{sliderMaxVal}%</strong>
-              </div>
-              <div className="live-effort-foot">
-                <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="effort-slider-row">
-                <span className="muted tiny">Économe</span>
-                <input
-                  type="range"
-                  min={30}
-                  max={100}
-                  step={1}
-                  value={sliderVal}
-                  onChange={(e) => changeEffort(Number(e.target.value))}
-                  className="effort-slider"
-                  aria-label="Effort"
-                />
-                <span className="muted tiny">À fond</span>
-                <strong className="effort-val">{sliderVal}%</strong>
-              </div>
-              <div className="live-effort-foot">
-                <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} title="Laisser l’athlète gérer son effort">Auto</button>
-              </div>
-            </>
-          )}
-          {effortErr && <div className="live-effort-err">{effortErr}</div>}
-        </>
-      ) : (
-        <div className="live-effort-spectator">
-          <strong>🎚️ Curseur d’effort</strong>
-          <span className="muted small">
-            {effectiveMyTeamId
-              ? 'Sélectionnez l’un de vos athlètes dans la liste pour régler son effort pendant la course.'
-              : 'Vous regardez la course en spectateur. Les managers règlent l’effort de leurs athlètes en direct.'}
-          </span>
-        </div>
-      )}
+          <div className="effort-slider-row">
+            <span className="effort-slider-label">Max</span>
+            <input type="range" min={30} max={100} step={1} value={sliderMaxVal}
+              onChange={(e) => changeRangeMax(Number(e.target.value))} className="effort-slider effort-slider-max" aria-label="Effort maximum" />
+            <strong className="effort-val">{sliderMaxVal}%</strong>
+          </div>
+        </> : <div className="effort-slider-row">
+          <span aria-hidden="true">🎚️</span>
+          <input type="range" min={30} max={100} step={1} value={sliderVal}
+            onChange={(e) => changeEffort(Number(e.target.value))} className="effort-slider" aria-label="Effort" />
+          <strong className="effort-val">{sliderVal}%</strong>
+        </div>}
+      </div>
+      <button className="btn btn-sm btn-secondary" onClick={autoEffort} disabled={!isManual} aria-label="Effort automatique" title="Effort automatique">Auto</button>
+      {effortErr && <div className="live-effort-err">{effortErr}</div>}
     </div>
   ) : null;
 
-  const shootBlock = focusRow ? (
-    <div className="live-shoot-speed" ref={shootBlockRef}>
-      {isMine ? (
-        <>
-          <div className="live-shoot-head">
-            <strong>🎯 Rapidité de tir de {focusRow.meta.name}</strong>
-            <span className={`shoot-mode ${isShootAuto ? 'auto' : 'manual'}`}>{isShootAuto ? 'Automatique' : 'Manuelle'}</span>
-          </div>
-          <div className="shoot-slider-row">
-            <span className="muted tiny">Lent · précis</span>
-            <input
-              type="range"
-              min={1}
-              max={10}
-              step={1}
-              value={shootSpeedVal}
-              onChange={(e) => changeShootSpeed(Number(e.target.value))}
-              className="shoot-slider"
-              aria-label="Rapidité de tir"
-            />
-            <span className="muted tiny">Rapide · imprécis</span>
-            <strong className="shoot-val">{shootSpeedVal}/10</strong>
-          </div>
-          <div className="live-shoot-foot">
-            <button className="btn btn-sm btn-secondary" onClick={autoShootSpeed} disabled={isShootAuto} title="Revenir à la rapidité de tir automatique (neutre)">Auto tir</button>
-          </div>
-          {shootErr && <div className="live-shoot-err">{shootErr}</div>}
-        </>
-      ) : (
-        <div className="live-shoot-spectator">
-          <strong>🎯 Rapidité de tir</strong>
-          <span className="muted small">Seul le manager de l’athlète peut régler sa rapidité de tir pendant la course.</span>
-        </div>
-      )}
-    </div>
-  ) : null;
-
-  const splitsBlock = focusRow ? (
-    <div className="live-splits">
-      <div className="live-splits-title">⏱ Temps intermédiaires · 5 par boucle</div>
-      {focusSplits.length === 0 ? (
-        <span className="muted tiny">Cinq points par boucle. Les écarts sont mesurés au passage, puis conservés jusqu’au point suivant.</span>
-      ) : (
-        <div className="live-splits-list">
-          {focusSplits.map((sp: any, i: number) => (
-            <div key={`${sp.lap}-${sp.stage}-${i}`} className="live-split-row">
-              <span>Tour {sp.lap}/{sp.laps} · Inter {sp.point}/5</span>
-              <span className="live-split-result">
-                <strong className="mono">{fmtTime(sp.elapsed)}</strong>
-                {sp.rank ? <span className="split-rank">#{sp.rank}</span> : null}
-              </span>
-              <span className="muted tiny">
-                {Math.round(sp.dist)} m
-                {sp.gap > 0 ? ` · ${fmtGap(sp.gap)}` : sp.rank === 1 ? ' · leader' : ''}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
+  const shootBlock = focusRow && isMine ? (
+    <div className="live-shoot-speed live-control-row" ref={shootBlockRef}>
+      <div className="shoot-slider-row live-control-sliders">
+        <span aria-hidden="true">🎯</span>
+        <input type="range" min={1} max={10} step={1} value={shootSpeedVal}
+          onChange={(e) => changeShootSpeed(Number(e.target.value))} className="shoot-slider" aria-label="Rapidité de tir" />
+        <strong className="shoot-val">{shootSpeedVal}/10</strong>
+      </div>
+      <button className="btn btn-sm btn-secondary" onClick={autoShootSpeed} disabled={isShootAuto} aria-label="Tir automatique" title="Tir automatique">Auto</button>
+      {shootErr && <div className="live-shoot-err">{shootErr}</div>}
     </div>
   ) : null;
 
@@ -2762,6 +2703,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             presentationClock={presentationClock}
             playbackSpeedRef={speedRef}
             graphicsLevelRef={graphicsLevelRef}
+            onSelect={setSelectedKey}
           />
 
           {!finished && (
@@ -2847,7 +2789,6 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                       <span>
                         📐 Pente {seg ? `${Math.round(seg.grad) > 0 ? '+' : ''}${Math.round(seg.grad)} %` : '—'} · {KIND_LABEL[seg?.kind] || ''}
                       </span>
-                      {focusWind && <span>💨 {focusWind.label} · {Number(wind.speed).toFixed(1)} m/s</span>}
                     </div>
                     <div className="live-hud-bars">
                       {isMine && focusRow.energy != null && focusRow.shortEnergy != null && <>
@@ -2904,11 +2845,11 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
               </div>
             )}
 
-            {/* Fiche athlète + curseur d'effort + temps intermédiaires */}
+            {/* Fiche athlète et curseurs */}
             {showDetails && selectedAthlete && (
               <div className="live-characteristics">
                 <div className="live-char-head">
-                  <span>📊 Fiche athlète & effort · {focusRow?.meta?.teamName}</span>
+                  <span>📊 Fiche athlète · {focusRow?.meta?.teamName}</span>
                   <button className="icon-btn" onClick={() => { setShowDetails(false); setMobilePanel(null); }} aria-label="Fermer la fiche">✕</button>
                 </div>
                 <AthleteDetail
@@ -2919,7 +2860,6 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     <>
                       {effortBlock}
                       {shootBlock}
-                      {splitsBlock}
                     </>
                   )}
                 />
@@ -2983,6 +2923,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         </div>
 
         <aside className={`live-panel ${showBoard ? '' : 'board-hidden'}`}>
+          <CheckpointPanel course={course} checkpoints={snapshot?.checkpoints} entrants={entrantByKey}
+            selectedKey={focusRow?.key} onSelect={setSelectedKey} mobileOpen={mobilePanel === 'checkpoints'} onClose={() => setMobilePanel(null)} />
           <div className="live-panel-head">
             <div className="live-panel-head-row">
               <strong className="live-panel-title" title="Écarts mesurés aux cinq intermédiaires de chaque boucle">🏁 Classement · écarts aux pointages</strong>
@@ -3162,6 +3104,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           ['shooting', '🎯', 'Tirs en direct'],
           ['camera', '🎥', 'Caméras'],
           ['board', '🏁', 'Classement'],
+          ['checkpoints', '⏱️', 'Classements aux intermédiaires'],
           ['feed', '📣', 'Fil de la course'],
           ['settings', '⚙️', 'Vitesse, graphismes et météo'],
         ] as const).map(([panel, icon, label]) => (

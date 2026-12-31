@@ -849,7 +849,6 @@ if (pendingRace) {
   ];
   const liveSprint = new RaceSim({ race: { id: 'unit-live-sprint', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: sprintEntrants, rng: createRng(102) });
   let liveSprintMid = null;
-  let liveSprintMidProjections = null;
   const sprintSplitEvents = [];
   let guardS = 0;
   while (!liveSprint.done && guardS++ < 3000) {
@@ -857,17 +856,15 @@ if (pendingRace) {
     const snap = liveSprint.snapshot();
     sprintSplitEvents.push(...snap.ev.filter((e) => e.type === 'split'));
     if (!liveSprintMid && snap.t >= 120) {
-      liveSprintMid = snap;
-      liveSprintMidProjections = new Map(liveSprint.runners.map((r) => [r.key, liveSprint.projection(r)]));
+      liveSprintMid = structuredClone(snap);
     }
   }
   assert(guardS < 3000, 'sprint synthétique terminé');
   assert(liveSprintMid != null, 'instantané intermédiaire du sprint capturé');
-  // Les projections doivent provenir du même instant que le classement capturé.
-  const projByKey = liveSprintMidProjections;
-  const midOrdered = [...liveSprintMid.r].sort((a, b) => a[8] - b[8]);
-  const projectionInversions = midOrdered.filter((row, i) => i > 0 && projByKey.get(row[0]) < projByKey.get(midOrdered[i - 1][0]) - 1e-6);
-  assert(projectionInversions.length === 0, 'sprint live : le rang affiché suit le temps de course projeté (pas la position sur la piste)');
+  for (const row of liveSprintMid.r) {
+    const passage = liveSprintMid.checkpoints[row[0]].at(-1);
+    assert(row[8] === (passage?.rank || 0), 'sprint live : place au dernier intermédiaire, aucune projection');
+  }
   const finalSnapSprint = liveSprint.snapshot();
   const finalResSprint = liveSprint.results();
   const sprintRankByKey = new Map(finalSnapSprint.r.map((row) => [row[0], row[8]]));

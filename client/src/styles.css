@@ -1514,23 +1514,13 @@ input[type='checkbox'] {
 .live-stage { position: relative; min-height: 0; overflow: hidden; background: #0b1e36; }
 .live-canvas { position: absolute; inset: 0; }
 .live-canvas canvas { display: block; width: 100%; height: 100%; }
-.live-relative-wind { position: absolute; z-index: 9; top: 62px; right: 12px; width: 112px; padding: 8px; display: grid; justify-items: center; gap: 3px; border: 1px solid #64748b; border-radius: 12px; background: rgba(7, 18, 33, 0.96); color: #e2e8f0; pointer-events: none; }
-.live-relative-wind[hidden], .live-relative-wind-bearing[hidden] { display: none; }
-.live-relative-wind-dial { position: relative; width: 80px; height: 80px; border: 1px solid #475569; border-radius: 50%; }
-.live-relative-wind-forward { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); padding: 0 3px; background: #0b192c; color: #e2e8f0; font-size: 15px; }
-.live-relative-wind-skier { position: absolute; top: 26px; left: 28px; width: 24px; height: 28px; color: #94a3b8; }
-.live-relative-wind-bearing { position: absolute; inset: 5px; }
-.live-relative-wind-flow { position: absolute; top: -2px; left: 50%; width: 18px; height: 24px; transform: translateX(-50%); color: #38bdf8; }
-.live-relative-wind-title { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #fdba74; }
-.live-relative-wind-sock { width: 48px; height: 32px; }
-.live-relative-wind-fabric { transform-origin: 10px 18px; transform: scaleX(var(--windsock-extension, 1)); }
-.live-relative-wind-speed { font-size: 13px; font-variant-numeric: tabular-nums; }
-.live-relative-wind-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; color: #94a3b8; }
+.live-relative-wind { position: absolute; z-index: 9; top: 62px; right: 12px; padding: 3px 8px; display: flex; align-items: center; gap: 3px; border: 1px solid #64748b; border-radius: 12px; background: rgba(7, 18, 33, 0.96); color: #e2e8f0; pointer-events: none; }
+.live-relative-wind[hidden] { display: none; }
+.live-relative-wind-sock { width: 64px; height: 64px; overflow: visible; }
+.live-relative-wind-bearing { transform-origin: 0 0; }
+.live-relative-wind-speed { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 1080px) {
-  .live-relative-wind { top: 8px; right: 8px; width: 176px; padding: 6px; grid-template-columns: 72px minmax(0, 1fr); column-gap: 6px; }
-  .live-relative-wind-dial { width: 72px; height: 72px; grid-row: span 3; }
-  .live-relative-wind-skier { left: 24px; top: 22px; }
-  .live-relative-wind-sock { width: 42px; height: 28px; }
+  .live-relative-wind { top: 8px; right: 8px; }
 }
 .shoot-spares { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: #fbbf24; white-space: nowrap; }
 .shoot-spare { display: inline-flex; width: 16px; height: 30px; color: #fbbf24; }
@@ -2338,9 +2328,9 @@ input[type='range'].effort-slider {
   .live-mobile-tools {
     display: flex;
     justify-content: space-around;
-    gap: 4px;
+    gap: 0;
     flex-shrink: 0;
-    padding: 5px 8px max(5px, env(safe-area-inset-bottom));
+    padding: 5px 4px max(5px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
     background: #081424;
   }
@@ -2351,21 +2341,27 @@ input[type='range'].effort-slider {
     border-radius: 9px; font-size: 20px; cursor: pointer;
   }
   .live-mobile-tools button.active { background: rgba(56, 189, 248, 0.18); border-color: #38bdf8; }
-  .live-top-right, .live-left-stack, .live-shoot-panel, .live-cam-toggle, .live-panel, .live-handoff-banner { display: none; }
+  .live-top-right, .live-left-stack, .live-shoot-panel, .live-cam-toggle, .live-panel, .live-handoff-banner, .live-checkpoints { display: none; }
   .live-overlay[data-mobile-panel='settings'] .live-top-right {
-    display: flex; position: absolute; z-index: 8; top: 104px; left: 8px; right: 8px;
+    display: flex; position: absolute; z-index: 8; top: 84px; left: 8px; right: 8px;
     padding: 12px; border: 1px solid var(--border-strong); border-radius: 12px;
     background: #081424; max-height: calc(100% - 130px); overflow-y: auto;
   }
-  .live-overlay[data-mobile-panel='athlete'] .live-left-stack { display: flex; top: 104px; bottom: 8px; pointer-events: auto; overflow-y: auto; }
-  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { display: flex; width: auto; top: 104px; bottom: auto; left: 8px; right: 8px; max-height: calc(100% - 112px); }
+  .live-overlay[data-mobile-panel='athlete'] .live-left-stack { display: flex; top: 84px; bottom: 8px; pointer-events: auto; overflow-y: auto; }
+  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { display: flex; width: auto; top: 84px; bottom: auto; left: 8px; right: 8px; max-height: calc(100% - 92px); }
   .live-overlay[data-mobile-panel='camera'] .live-cam-toggle { display: flex; }
+  .live-overlay[data-mobile-panel='checkpoints'] .live-panel,
   .live-overlay[data-mobile-panel='board'] .live-panel,
   .live-overlay[data-mobile-panel='feed'] .live-panel {
-    display: flex; position: absolute; z-index: 7; inset: 104px 8px 8px;
+    display: flex; position: absolute; z-index: 7; inset: 84px 8px 8px;
     border: 1px solid var(--border-strong); border-radius: 12px;
     background: rgba(7, 18, 33, 0.96); overflow: hidden;
   }
+  .live-overlay[data-mobile-panel='checkpoints'] .live-panel { bottom: auto; max-height: calc(100% - 92px); }
+  .live-overlay[data-mobile-panel='checkpoints'] .live-checkpoints { display: flex; flex: 0 1 auto; max-height: none; border: 0; }
+  .live-overlay[data-mobile-panel='checkpoints'] .live-panel-head,
+  .live-overlay[data-mobile-panel='checkpoints'] .live-board,
+  .live-overlay[data-mobile-panel='checkpoints'] .live-feed { display: none; }
   .live-overlay[data-mobile-panel='board'] .live-feed { display: none; }
   .live-overlay[data-mobile-panel='feed'] .live-panel-head,
   .live-overlay[data-mobile-panel='feed'] .live-board { display: none; }
@@ -2408,4 +2404,29 @@ input[type='range'].effort-slider {
 @media (min-width: 901px) { .live-stadium-nav { bottom: 12px; } }
 @media (max-width: 900px) {
   .live-overlay[data-mobile-panel='camera'] .live-stadium-nav { display: none; }
+}
+
+/* Curseurs compacts : une commande automatique commune à côté des réglages. */
+.live-control-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px; }
+.live-control-sliders { flex: 1; min-width: 0; }
+.live-control-row > .btn { flex: 0 0 auto; padding: 5px 8px; min-height: 36px; }
+.live-control-row .effort-slider-row, .live-control-row .shoot-slider-row { flex-wrap: nowrap; gap: 6px; min-height: 30px; }
+.live-control-row input[type='range'] { flex: 1; min-width: 0; width: 0; }
+.live-control-row .effort-val, .live-control-row .shoot-val { font-size: 12px; min-width: 36px; }
+.live-control-row .live-effort-err, .live-control-row .live-shoot-err { flex-basis: 100%; }
+.live-checkpoints { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; max-height: 40%; border-bottom: 1px solid var(--border); }
+.live-checkpoints-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 10px; border: 0; background: #102541; cursor: pointer; color: #bae6fd; font-size: 12px; flex-shrink: 0; text-align: left; }
+.live-checkpoints select { margin: 8px; width: calc(100% - 16px); min-height: 34px; font-size: 12px; flex-shrink: 0; }
+.live-checkpoints-caption { padding: 0 8px 6px; color: #94a3b8; font-size: 11px; flex-shrink: 0; }
+.live-checkpoints-list { overflow: auto; min-height: 0; }
+.live-checkpoints-list > p { padding: 0 10px; }
+.live-checkpoints table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.live-checkpoints th { position: sticky; top: 0; background: #102541; }
+.live-checkpoints th, .live-checkpoints td { padding: 6px; text-align: left; border-bottom: 1px solid var(--border); }
+.live-checkpoints td.mono { white-space: nowrap; }
+.live-checkpoints td button { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
+.live-checkpoints tr.selected { background: rgba(56, 189, 248, 0.14); }
+@media (max-width: 1080px) {
+  .live-checkpoints { display: none; }
+  .live-control-row > .btn { min-height: 44px; }
 }

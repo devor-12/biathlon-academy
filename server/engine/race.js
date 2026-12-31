@@ -1081,6 +1081,14 @@ export class RaceSim {
 
   computeRanks() {
     const rankByKey = new Map();
+    if (this.intervalStart) {
+      this.rankTimingPassages();
+      const finished = this.runners.filter((r) => r.finished)
+        .sort((a, b) => this.displayTime(a) - this.displayTime(b) || a.finishTime - b.finishTime || a.index - b.index);
+      for (const r of this.runners) rankByKey.set(r.key, r.timingPassages.at(-1)?.rank || 0);
+      finished.forEach((r, i) => rankByKey.set(r.key, i + 1));
+      return rankByKey;
+    }
     if (this.isRelay) {
       const teams = [];
       for (const [teamId, arr] of this.teamRunners.entries()) {
@@ -1112,17 +1120,6 @@ export class RaceSim {
 
     const arr = [...this.runners];
     arr.sort((a, b) => {
-      if (this.intervalStart) {
-        // Sprint / individuel : la vraie place est celle du temps total de course.
-        // Un arrivé garde son temps réel, un coureur en piste est classé sur son
-        // temps projeté et un coureur pas encore parti sur son temps prévu.
-        const pa = this.projection(a);
-        const pb = this.projection(b);
-        if (Math.abs(pa - pb) > 1e-9) return pa - pb;
-        if (a.finished && !b.finished) return -1;
-        if (!a.finished && b.finished) return 1;
-        return (a.startAt ?? 0) - (b.startAt ?? 0) || a.index - b.index;
-      }
       // Départs groupés : les arrivés par temps de course, puis la place réelle
       // sur le parcours (avancement effectif).
       if (a.finished && b.finished) {

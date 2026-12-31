@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { pickRaceAthlete } from '../src/raceSelection.js';
+const scene = new THREE.Scene();
+const group = new THREE.Group(); group.userData.raceAthleteKey = 'a';
+const body = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshBasicMaterial());
+group.add(body); scene.add(group);
+const behind = group.clone(); behind.userData.raceAthleteKey = 'b'; behind.position.z = -3; scene.add(behind);
+scene.updateMatrixWorld(true);
+const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 5), new THREE.Vector3(0, 0, -1));
+assert.equal(pickRaceAthlete(ray, [group, behind]), 'a');
+body.visible = false;
+assert.equal(pickRaceAthlete(ray, [group, behind]), 'b', 'ignorer le modèle masqué');
+behind.visible = false;
+assert.equal(pickRaceAthlete(ray, [group, behind]), null, 'ne pas sélectionner les groupes masqués');
+ray.set(new THREE.Vector3(10, 0, 5), new THREE.Vector3(0, 0, -1));
+assert.equal(pickRaceAthlete(ray, [group]), null);
+console.log('✓ Sélection 3D : athlète au premier plan, modèles masqués et clic hors des athlètes');
