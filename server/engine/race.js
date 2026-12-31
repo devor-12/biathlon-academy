@@ -5,7 +5,7 @@ import { clamp, round1, round2 } from './rng.js';
 import { effectiveAttrs, isPreferredVenue } from './athletes.js';
 import { windInfo } from './course.js';
 import { courseHeadings } from '../../shared/courseHeading.js';
-import { createWindField, relativeWind, shootingWindPenalty } from '../../shared/wind.js';
+import { createWindField, relativeWind, shootingWindPenalty, draftingWindFactor } from '../../shared/wind.js';
 
 const has = (r, t) => r.character.includes(t);
 
@@ -199,6 +199,8 @@ export class RaceSim {
       gagneur: character.includes('gagneur'),
       stable: character.includes('stable'),
       misses: 0,
+      spares: 0,
+      timePenalty: 0,
       stage: null,
       lastShootStage: null,
       lastShootLap: null,
@@ -241,7 +243,8 @@ export class RaceSim {
   // Temps de parcours total : depuis le départ individuel pour sprint/individuel,
   // depuis le coup de pistolet pour les départs en masse/poursuite/relais.
   elapsedOf(r) {
-    return this.intervalStart ? Math.max(0, (r.finishTime ?? this.t) - (r.startAt || 0)) : (r.finishTime ?? this.t);
+    const elapsed = this.intervalStart ? Math.max(0, (r.finishTime ?? this.t) - (r.startAt || 0)) : (r.finishTime ?? this.t);
+    return elapsed + (r.timePenalty || 0);
   }
 
   displayTime(r) {
@@ -253,8 +256,7 @@ export class RaceSim {
   liveTime(r) {
     if (r.finished) return this.displayTime(r);
     if (!r.started) return 0;
-    if (this.intervalStart) return round1(Math.max(0, this.t - (r.startAt || 0)));
-    return round1(this.t);
+    return this.displayTime(r);
   }
 
   // Estimation du temps restant avant l'arrivée (tirs, boucles et distance restante).
@@ -457,7 +459,8 @@ export class RaceSim {
     const effort = r.effort;
     let drain = (0.006 + 0.04 * Math.pow(effort, 1.9)) * (1.35 - a.endurance / 160) * (1 + Math.max(seg.grad, 0) * 0.06);
     if (effort > 0.9) drain *= 1 + (effort - 0.9) * 3;
-    const draftSave = r.draft * (0.08 + 0.24 * (a.aspiration / 100));
+    const wind = relativeWind(this.wind, this.headings.tangentAt(r.dist));
+    const draftSave = r.draft * (0.08 + 0.24 * (a.aspiration / 100)) * draftingWindFactor(wind);
     drain *= 1 - draftSave;
     drain *= 1 + r.fatigue / 400;
     drain *= this.relayEnergyFactor;
@@ -525,8 +528,8 @@ export class RaceSim {
     } else {
       v *= 1 - 0.012 * wind.head;
     }
-    // Léger gain de vitesse dû à l'aspiration.
-    if (r.draft > 0) v *= 1 + 0.02 * r.draft * asp;
+    // L'abri et l'économie d'énergie suivent le même effet du vent.
+    if (r.draft > 0) v *= 1 + 0.02 * r.draft * asp * draftingWindFactor(wind);
     if (r.energy < 20) v *= 0.62 + 0.38 * (r.energy / 20);
     v *= 1 - Math.min(0.12, r.fatigue / 800);
     v *= 1 + (r.confShort - 50) / 2500;
@@ -608,18 +611,39 @@ export class RaceSim {
       shotsAt.push(round2(clock));
       rapidities.push(shotRapidity);
     }
-    const shootTime = clamp(clock + exitDelay, 10, 55);
+    let shootTime = clamp(clock + exitDelay, 10, 55);
     // Si le bornage global a raccourci/allongé le passage, on garde des tirs
     // ordonnés dans la durée réelle de tir.
     const scale = shootTime > 0 ? shootTime / Math.max(0.001, clock + exitDelay) : 1;
     const finalShotsAt = shotsAt.map((x) => round2(Math.min(shootTime - 0.2, Math.max(0.1, x * scale))));
-    const shots = finalShotsAt.map((at, i) => {
+    const rollShot = (at, shotRapidity, roll) => {
       const windPenalty = shootingWindPenalty(this.windAt(runT + at), this.headings.rangeDirection, prec, isProne);
-      const p = clamp(accuracy - windPenalty - (rapidities[i] - 50) / 50 * 0.085, 0.05, 0.985);
+      const p = clamp(accuracy - windPenalty - (shotRapidity - 50) / 50 * 0.085, 0.05, 0.985);
       const recovered = advanceShortEnergy(r.shortEnergy, 0, at, true);
-      return shotRolls[i] < clamp(p - shortEnergyAccuracyPenalty(recovered), 0.05, 0.985) ? 1 : 0;
-    });
-    const misses = shots.filter((hit) => !hit).length;
+      return roll < clamp(p - shortEnergyAccuracyPenalty(recovered), 0.05, 0.985) ? 1 : 0;
+    };
+    const shots = finalShotsAt.map((at, i) => rollShot(at, rapidities[i], shotRolls[i]));
+    const targets = [0, 1, 2, 3, 4];
+    const targetHits = shots.slice();
+    const reloadsAt = [];
+    let sparesUsed = 0;
+    if (this.isRelay) {
+      clock = finalShotsAt[4];
+      while (targetHits.includes(0) && sparesUsed < 3) {
+        const target = targetHits.indexOf(0);
+        const reloadTime = clamp(4.5 + speedDelta * 0.8 + r.fatigue * 0.004, 3.5, 6.5);
+        reloadsAt.push({ start: round2(clock), end: round2(clock + reloadTime), shot: shots.length });
+        clock += reloadTime;
+        const shotRapidity = this.shootRapidity(r, stop.shoot, runT + clock);
+        clock += clamp(baseInterval - (shotRapidity - rapidity) / 50 * 1.15, 1.6, 7.4);
+        const hit = rollShot(clock, shotRapidity, this.rng());
+        targets.push(target); shots.push(hit); finalShotsAt.push(round2(clock));
+        if (hit) targetHits[target] = 1;
+        sparesUsed++;
+      }
+      shootTime = clock + exitDelay;
+    }
+    const misses = targetHits.filter((hit) => !hit).length;
     const loopPenalty = this.penaltyMode === 'loop';
     const penValue = loopPenalty ? this.penaltyLoop : this.penaltySeconds;
     r.shootTime = round1(shootTime);
@@ -628,14 +652,18 @@ export class RaceSim {
       stage: stop.shoot,
       prone: isProne,
       hits: shots.slice(),
+      targets,
+      reloadsAt,
+      sparesUsed,
+      missesBefore: r.misses,
+      timePenaltyBefore: r.timePenalty,
       misses,
       shotsAt: finalShotsAt,
       shootDur: r.shootTime,
       rapidity: round1(rapidity),
     };
-    r.rangeTotal = round1(loopPenalty ? shootTime : shootTime + misses * this.penaltySeconds);
+    r.rangeTotal = r.shootTime;
     r.rangeLeft = r.rangeTotal;
-    r.misses += misses;
     r.stage = stop.shoot;
     r.lastShootStage = stop.shoot;
     r.lastShootLap = rangeStageIndex;
@@ -646,7 +674,7 @@ export class RaceSim {
     r.pendingPenalty = loopPenalty ? misses : 0;
     r.speed = 0;
     // Temps de passage sur le tapis (les cinq pointages de piste restent distincts).
-    const elapsed = round1(this.intervalStart ? Math.max(0, runT - (r.startAt || 0)) : runT);
+    const elapsed = round1((this.intervalStart ? Math.max(0, runT - (r.startAt || 0)) : runT) + r.timePenalty);
     const prev = r.splits.length ? r.splits[r.splits.length - 1].elapsed : 0;
     const splitLap = (stop.lap % this.lapsPerLeg) + 1;
     const split = { lap: splitLap, laps: this.lapsPerLeg, leg: r.leg, stage: stop.shoot, elapsed, lapTime: round1(elapsed - prev) };
@@ -661,10 +689,20 @@ export class RaceSim {
     r.rangeEntered = false;
     return {
       k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses,
+      targets, reloadsAt, sparesUsed, missesBefore: r.misses, timePenaltyBefore: r.timePenalty,
       pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, shootDur: r.shootTime,
       shotsAt: finalShotsAt, t: round1(runT),
       lap: rangeStageIndex, lapIndex: rangeStageIndex, leg: r.leg,
     };
+  }
+
+  completeShooting(r) {
+    const plan = r.shootSchedule;
+    if (!plan || plan.committed) return;
+    r.misses += plan.misses;
+    r.spares += plan.sparesUsed || 0;
+    if (this.penaltyMode === 'time') r.timePenalty += plan.misses * this.penaltySeconds;
+    plan.committed = true;
   }
 
   nextRangeBoundary(r) {
@@ -810,6 +848,7 @@ export class RaceSim {
           r.rangeLeft = Math.max(0, r.rangeLeft - stepTime);
           curT += stepTime;
           if (r.rangeLeft <= 1e-9) {
+            this.completeShooting(r);
             r.inRange = false;
             r.stage = null;
             r.shootSchedule = null;
@@ -927,6 +966,7 @@ export class RaceSim {
       for (const r of remaining) {
         extra += 30;
         r.finished = true;
+        this.completeShooting(r);
         r.finishTime = round1(this.t + extra);
         r.inRange = false;
         r.shootSchedule = null;
@@ -1106,7 +1146,7 @@ export class RaceSim {
       r.nextTimingIndex++;
       if (point.dist < from - 1e-8) continue;
       const at = startT + duration * clamp((point.dist - from) / Math.max(1e-9, to - from), 0, 1);
-      const elapsed = round1(this.intervalStart ? at - r.startAt : at);
+      const elapsed = round1((this.intervalStart ? at - r.startAt : at) + (r.timePenalty || 0));
       const passage = {
         id: point.id, point: point.point, lap: point.lap % this.lapsPerLeg + 1,
         laps: this.lapsPerLeg, leg: r.leg, dist: round1(point.dist), elapsed,
@@ -1180,7 +1220,7 @@ export class RaceSim {
       if (r.inRange && this.penaltyMode === 'loop' && r.pendingPenalty) {
         extra += (r.pendingPenalty * this.penaltyLoop) / Math.max(3.4, this.penaltySpeed(r));
       }
-      return Math.max(0, this.t - (r.startAt || 0)) + extra;
+      return Math.max(0, this.t - (r.startAt || 0)) + (r.timePenalty || 0) + extra;
     }
     if (!r.started) return Math.max(0, r.startAt || 0) + this.total / 4.8;
     const rem = Math.max(0, r.legEnd - r.dist);
@@ -1224,6 +1264,7 @@ export class RaceSim {
     }]));
     snap.splits = Object.fromEntries(this.runners.map((r) => [r.key, r.splits]));
     snap.shootSpeed = Object.fromEntries(this.runners.map((r) => [r.key, r.shootSpeed]));
+    snap.timePenalties = Object.fromEntries(this.runners.map((r) => [r.key, r.timePenalty]));
     // Tirs en cours : plan des 5 cibles (touché/manqué) et horaires des balles,
     // exprimés dans le temps de simulation depuis l'entrée au pas de tir.
     snap.shooting = Object.fromEntries(
@@ -1233,6 +1274,11 @@ export class RaceSim {
           stage: r.shootSchedule.stage,
           prone: !!r.shootSchedule.prone,
           hits: r.shootSchedule.hits.slice(),
+          targets: r.shootSchedule.targets.slice(),
+          reloadsAt: r.shootSchedule.reloadsAt,
+          sparesUsed: r.shootSchedule.sparesUsed,
+          missesBefore: r.shootSchedule.missesBefore,
+          timePenaltyBefore: r.shootSchedule.timePenaltyBefore,
           misses: r.shootSchedule.misses,
           shotsAt: r.shootSchedule.shotsAt.slice(),
           shootDur: r.shootSchedule.shootDur,
@@ -1261,11 +1307,13 @@ export class RaceSim {
           country: last.country,
           time: round1(last.finishTime ?? this.t),
           misses: arr.reduce((s, x) => s + x.misses, 0),
+          spares: arr.reduce((s, x) => s + x.spares, 0),
           members: arr.map((x) => ({
             athleteId: x.athleteId,
             name: x.name,
             leg: x.leg,
             misses: x.misses,
+            spares: x.spares,
             time: round1(x.finishTime ?? x.legFinishTime ?? this.t),
             splits: x.splits || [],
             checkpoints: x.timingPassages || [],
@@ -1300,6 +1348,7 @@ export class RaceSim {
           gap,
           gapLabel: formatGap(gap),
           misses: r.misses,
+          timePenalty: r.timePenalty,
           leg: 0,
           startAt: round1(r.startAt || 0),
           splits: r.splits || [],

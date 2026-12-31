@@ -8,8 +8,17 @@ export function relativeWind(wind, heading) {
   const x = Math.sin(rad) * (wind?.speed || 0), z = -Math.cos(rad) * (wind?.speed || 0);
   const length = Math.hypot(...heading) || 1;
   const head = (x * heading[0] + z * heading[1]) / length;
-  const cross = Math.abs((x * heading[1] - z * heading[0]) / length);
-  return { head, cross, label: Math.abs(head) >= cross ? head >= 0 ? 'Vent de face' : 'Vent de dos' : 'Vent latéral' };
+  const right = (z * heading[0] - x * heading[1]) / length;
+  const cross = Math.abs(right);
+  return { head, cross, right, angle: Math.atan2(right, head) * 180 / Math.PI,
+    label: Math.hypot(head, cross) < 0.1 ? 'Vent calme' : Math.abs(head) >= cross
+      ? head >= 0 ? 'Vent de face' : 'Vent de dos' : right > 0 ? 'Vent de droite' : 'Vent de gauche' };
+}
+
+// Gain de l'abri dans les skis : renforcé de face, réduit de dos et par vent
+// latéral (la formation reste dans l'axe de la piste, sans éventail).
+export function draftingWindFactor({ head, cross }) {
+  return clamp((1 + Math.max(0, head) * 0.12) / (1 + Math.max(0, -head) * 0.18 + cross * 0.12), 0.2, 2.2);
 }
 
 export function describeWind(wind) {

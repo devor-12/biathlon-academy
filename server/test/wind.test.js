@@ -20,6 +20,12 @@ assert.equal(createWindField({ speed: 0, dir: 0 })(500).speed, 0);
 close(relativeWind({ speed: 5, dir: 0 }, [0, -1]).head, 5);
 close(relativeWind({ speed: 5, dir: 0 }, [0, 1]).head, -5);
 close(relativeWind({ speed: 5, dir: 0 }, [1, 0]).cross, 5);
+close(relativeWind({ speed: 5, dir: 0 }, [0, -1]).angle, 0);
+close(relativeWind({ speed: 5, dir: 90 }, [0, -1]).angle, 90);
+close(relativeWind({ speed: 5, dir: 270 }, [0, -1]).angle, -90);
+assert.equal(relativeWind({ speed: 5, dir: 90 }, [0, -1]).label, 'Vent de droite');
+assert.equal(relativeWind({ speed: 5, dir: 270 }, [0, -1]).label, 'Vent de gauche');
+assert.equal(relativeWind({ speed: 0, dir: 90 }, [0, -1]).label, 'Vent calme');
 
 const course = {
   total: 12000, lapLen: 6000, lapCount: 2, venue: 'Oberhof', kind: 'rouleur',
@@ -52,6 +58,22 @@ function make(weather = course.wind, playerControlled = false) {
   close(sim.headings.tangentAt(300)[0], sim.headings.tangentAt(6300)[0]);
 }
 const rangeAxis = courseHeadings(course).rangeDirection;
+// L'intérêt des skis varie avec le vent, à effort et attributs identiques.
+{
+  const sim = make(), r = sim.runners[0], axis = sim.headings.tangentAt(0);
+  r.effort = 0.8; r.noise = 0;
+  const gains = [[0, 0], [6, direction(axis)], [6, direction(axis) + 180], [6, direction(axis) + 90]].map(([speed, dir]) => {
+    sim.wind = { speed, dir }; r.draft = 0;
+    const soloSpeed = sim.computeSpeed(r, { grad: 0 }), soloDrain = sim.skiEnergyDrain(r, { grad: 0 });
+    r.draft = 1;
+    return { speed: sim.computeSpeed(r, { grad: 0 }) / soloSpeed - 1,
+      saving: 1 - sim.skiEnergyDrain(r, { grad: 0 }) / soloDrain };
+  });
+  const [calm, head, tail, cross] = gains;
+  assert(head.speed > calm.speed && calm.speed > tail.speed && calm.speed > cross.speed);
+  assert(head.saving > calm.saving && calm.saving > tail.saving && calm.saving > cross.saving);
+  assert(gains.every((g) => g.saving > 0 && g.saving < 1));
+}
 const crosswind = { speed: 9, dir: direction([rangeAxis[1], -rangeAxis[0]]), variable: false };
 const stop = { start: 0, end: 100, shoot: 'standing', lap: 0 };
 {

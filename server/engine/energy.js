@@ -5,13 +5,15 @@ export const SHORT_ENERGY_THRESHOLD = 0.7;
 // Points d'énergie par seconde simulée : récupération linéaire et coût exponentiel.
 export function shortEnergyRate(effort, grade = 0) {
   const intensity = clamp(effort, 0, 1);
-  const rate = intensity <= SHORT_ENERGY_THRESHOLD
-    ? (SHORT_ENERGY_THRESHOLD - intensity) * 4
-    : -0.16 * Math.expm1(3.2 * (intensity - SHORT_ENERGY_THRESHOLD) / 0.3);
   const descent = clamp(-grade, 0, 12);
-  // La gravité réduit le coût du ski ; relâcher l'effort favorise la recharge.
-  // À 100 % l'athlète continue à puiser dans sa réserve, même en descente.
-  return Math.max(0, rate) + Math.min(0, rate) * Math.exp(-descent * 0.45) + descent * 0.18 * (1 - intensity);
+  const climb = clamp(grade, 0, 12);
+  // +4 points de seuil par % de descente, jusqu'à 92 % d'effort. Le bonus
+  // accélère aussi la recharge à effort égal ; 100 % reste toujours coûteux.
+  const threshold = SHORT_ENERGY_THRESHOLD + Math.min(0.22, descent * 0.04);
+  if (intensity <= threshold) return (threshold - intensity) * 4 * (1 + descent * 0.18);
+  const drain = 0.16 * Math.expm1(3.2 * (intensity - threshold) / 0.3);
+  // Au-delà de 70 %, chaque point de montée augmente encore le coût.
+  return -drain * Math.exp(climb * 0.25);
 }
 
 // Valeur signée : un coût négatif rend de l'énergie longue en descente.

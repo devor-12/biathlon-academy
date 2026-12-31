@@ -1,3 +1,4 @@
+import { normalizeShotPlan, shootProgress, visibleShootingTotal } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { createArticulatedSkier, animateArticulatedSkier } from '../skierAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
@@ -8,7 +9,7 @@ import { turnLaneOffset } from '../../../shared/trackLane.js';
 import { placePenaltyLoop } from '../../../shared/penaltyLoop.js';
 import { closeCourse, loopControlPoints, timingPoints } from '../../../shared/course.js';
 import { courseHeadings } from '../../../shared/courseHeading.js';
-import { describeWind, relativeWind } from '../../../shared/wind.js';
+import { describeWind, relativeWind, draftingWindFactor } from '../../../shared/wind.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { api, getToken } from '../api';
@@ -66,7 +67,7 @@ const LIVE_SPEEDS = [1, 2, 4, 8, 16];
 // les 200 ms) : 1 s de simulation de tir = 400 ms réelles à ×1.
 const LIVE_RATE = 2.5;
 const SHOOT_ANIM_MIN_MS = 1600;
-const SHOOT_ANIM_MAX_MS = 20000;
+const SHOOT_ANIM_MAX_MS = 60000;
 const SHOOT_HOLD_MS = 900;
 const RANGE_APPROACH_MS = 650;
 
@@ -74,23 +75,11 @@ function clampNumber(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function normalizeShotPlan(rawHits: any, rawShotsAt: any, shootDur: number): { hits: number[]; shotsAt: number[]; shootDur: number } {
-  const hits = Array.isArray(rawHits) && rawHits.length >= 5
-    ? rawHits.slice(0, 5).map((h: any) => (h ? 1 : 0))
-    : [1, 1, 1, 1, 1];
-  const dur = Math.max(1, Number(shootDur) || 24);
-  const fallback = [0.22, 0.4, 0.58, 0.76, 0.9].map((f) => f * dur);
-  const shotsAt = Array.isArray(rawShotsAt) && rawShotsAt.length >= 5
-    ? rawShotsAt.slice(0, 5).map((x: any) => Math.max(0.1, Number(x) || 0))
-    : fallback;
-  return { hits, shotsAt, shootDur: dur };
-}
-
 // Session d'animation en temps réel d'un passage au pas de tir. Le serveur
 // fournit les horaires réalistes des 5 balles ; à vitesse élevée (×8/×16) on
 // garantit une durée minimale pour que les cibles restent observables.
 function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: number) {
-  const { hits, shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
+  const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
   const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, speed || 1)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
   const fireAt = shotsAt.map((off) => now + RANGE_APPROACH_MS + clampNumber(off / shootDur, 0, 1.05) * animMs);
   const lastFire = Math.max(...fireAt);
@@ -101,10 +90,12 @@ function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: numb
     name,
     short: shortName(name),
     teamId: meta?.teamId || '',
+    missesBefore: ev.missesBefore, timePenaltyBefore: ev.timePenaltyBefore,
+    reloadWindows: (ev.reloadsAt || []).map((r: any) => ({ start: now + RANGE_APPROACH_MS + r.start / shootDur * animMs, end: now + RANGE_APPROACH_MS + r.end / shootDur * animMs })),
     stage: ev.stage || 'prone',
     prone: ev.stage === 'prone',
     hits,
-    misses: hits.filter((h: number) => !h).length,
+    misses, targets,
     shotsAt,
     shootDur,
     totalDur: Number(ev.dur) || shootDur,
@@ -112,13 +103,13 @@ function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: numb
     startedAt: now,
     completedAt: now + RANGE_APPROACH_MS + animMs,
     fireAt,
-    expiresAt: lastFire + SHOOT_HOLD_MS,
+    expiresAt: now + RANGE_APPROACH_MS + animMs + SHOOT_HOLD_MS,
     synthetic: false,
   };
 }
 
 function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT: number, now: number, speed: number) {
-  const { hits, shotsAt, shootDur } = normalizeShotPlan(info.hits, info.shotsAt, Number(info.shootDur ?? info.dur ?? 24));
+  const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(info.hits, info.shotsAt, Number(info.shootDur ?? info.dur ?? 24), info.targets);
   const elapsed = Math.max(0, Number(snapT) - Number(info.startT ?? snapT));
   const remaining = Math.max(0, shootDur - elapsed);
   const realRemMs = clampNumber((remaining * 1000) / (LIVE_RATE * Math.max(1, speed || 1)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
@@ -135,10 +126,12 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     name,
     short: shortName(name),
     teamId: meta?.teamId || '',
+    missesBefore: info.missesBefore, timePenaltyBefore: info.timePenaltyBefore,
+    reloadWindows: (info.reloadsAt || []).map((r: any) => ({ start: now + (r.start - elapsed) / Math.max(0.05, remaining) * realRemMs, end: now + (r.end - elapsed) / Math.max(0.05, remaining) * realRemMs })),
     stage: info.stage || (info.prone ? 'prone' : 'standing'),
     prone: !!info.prone,
     hits,
-    misses: hits.filter((h: number) => !h).length,
+    misses, targets,
     shotsAt,
     shootDur,
     totalDur: Number(info.dur) || shootDur,
@@ -146,29 +139,17 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     startedAt: now,
     completedAt: now + realRemMs,
     fireAt,
-    expiresAt: Math.max(now + SHOOT_HOLD_MS, lastFire + SHOOT_HOLD_MS),
+    expiresAt: now + realRemMs + SHOOT_HOLD_MS,
     synthetic: true,
   };
 }
 
-function shootProgress(session: any, now: number) {
-  const fireAt: number[] = Array.isArray(session?.fireAt) ? session.fireAt : [];
-  const hits: number[] = Array.isArray(session?.hits) ? session.hits : [];
-  const firedCount = hits.reduce((n, _, i) => n + (now >= (fireAt[i] ?? Infinity) ? 1 : 0), 0);
-  const done = firedCount >= hits.length;
-  const hitsCount = hits.reduce((n, h, i) => n + (now >= (fireAt[i] ?? Infinity) && h ? 1 : 0), 0);
-  return { firedCount, done, hitsCount, missesCount: done ? firedCount - hitsCount : 0 };
-}
-
 function ShootTargets({ session, now, large = false }: { session: any; now: number; large?: boolean }) {
-  const hits: number[] = Array.isArray(session?.hits) ? session.hits : [];
-  const fireAt: number[] = Array.isArray(session?.fireAt) ? session.fireAt : [];
+  const progress = shootProgress(session, now);
   return (
     <span className={`shoot-targets ${large ? 'large' : ''}`} aria-label={`Cibles : ${shootProgress(session, now).firedCount} tir(s) effectué(s)`}>
-      {hits.map((hit, i) => {
-        const fired = now >= (fireAt[i] ?? Infinity);
-        const cls = fired ? (hit ? 'hit' : 'miss') : 'pending';
-        const label = !fired ? 'en attente' : hit ? 'touchée' : 'manquée';
+      {progress.targetStates.map((cls, i) => {
+        const label = cls === 'pending' ? 'en attente' : cls === 'hit' ? 'touchée' : 'manquée';
         return (
           <span key={i} className={`shoot-target ${cls}`} title={`Cible ${i + 1} : ${label}`}>
             <i />
@@ -192,13 +173,14 @@ function ShootingSim({ session, presentationClock }: { session: any; presentatio
     <div className="shoot-sim">
       <ShootTargets session={session} now={now} large />
       <div className="shoot-sim-meta">
-        <strong className="mono">{prog.firedCount}/5</strong>
+        <strong className="mono">{prog.hitsCount}/5</strong>
+        {prog.sparesUsed > 0 && <span className="shoot-spares">Pioche {prog.sparesUsed}/3</span>}
         {prog.done ? (
           prog.missesCount > 0
             ? <span className="neg">{prog.missesCount} faute{prog.missesCount > 1 ? 's' : ''}</span>
             : <span className="ok-text">5/5</span>
         ) : (
-          <span className="muted tiny">{session.shootDur.toFixed(1)} s de tir</span>
+          <span className="muted tiny">{prog.reloading ? 'Recharge de la pioche…' : 'Tir en cours'}</span>
         )}
       </div>
     </div>
@@ -220,14 +202,7 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
     let session = sessions[row.key];
     if (info && (!session || session.stage !== info.stage || Math.abs((session.startT ?? -999) - (info.startT ?? 0)) > 0.2)) {
       // Repli si une session n'a pas encore été créée (très bref au chargement).
-      const hits = Array.isArray(info.hits) ? info.hits.slice() : [1, 1, 1, 1, 1];
-      const elapsed = Math.max(0, (snapshot?.t || 0) - (info.startT || 0));
-      const shotsAt = Array.isArray(info.shotsAt) ? info.shotsAt : [];
-      session = {
-        key: row.key, name: row.meta?.name || '', short: shortName(row.meta?.name || ''), teamId: row.meta?.teamId || '',
-        stage: info.stage, prone: !!info.prone, hits, misses: info.misses ?? 0, shootDur: info.shootDur ?? 20,
-        fireAt: shotsAt.map((off: number) => (off <= elapsed ? -Infinity : Infinity)), startedAt: now, expiresAt: now + SHOOT_HOLD_MS,
-      };
+      session = buildShootSessionFromSnapshot(row.key, row.meta, info, snapshot?.t || 0, now, snapshot?.speed || 1);
     }
     if (!session) continue;
     itemsByKey.set(row.key, { ...session, meta: row.meta, teamId: row.meta?.teamId || session.teamId });
@@ -271,7 +246,8 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
                 </span>
                 <span className="shoot-panel-targets">
                   <ShootTargets session={item} now={now} />
-                  <span className="shoot-panel-prog mono">{prog.firedCount}/5</span>
+                  <span className="shoot-panel-prog mono">{prog.hitsCount}/5</span>
+                  {(prog.sparesUsed > 0 || prog.reloading) && <small className="shoot-spares">{prog.reloading ? 'Recharge…' : `Pioche ${prog.sparesUsed}/3`}</small>}
                 </span>
               </button>
             );
@@ -337,10 +313,17 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef, graphicsLevelRef }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
+  const windIndicatorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container || !course) return;
+    const windIndicator = windIndicatorRef.current;
+    const windBearing = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-bearing');
+    const windSpeed = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-speed');
+    const windName = windIndicator?.querySelector<HTMLElement>('.live-relative-wind-name');
+    let windRotation = 0;
+    let lastWindDescription = '';
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0b1e36');
@@ -1029,7 +1012,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       st.flashUntil = now + 85;
       const station = rangeStations[st.shootStageIndex];
       if (!station) return;
-      const tm = station.targetMeshes[idx];
+      const tm = station.targetMeshes[st.shotTargets?.[idx] ?? idx];
       if (!tm) return;
       const stLap = st.shotsLap;
       const planOk = Array.isArray(st.shotsPlan) && (stLap == null || stLap === st.shootStageIndex);
@@ -1103,6 +1086,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             }
             if (ev.type === 'shoot' && evRunner) {
               evRunner.shotsPlan = Array.isArray(ev.hits) ? ev.hits.slice() : null;
+              evRunner.shotTargets = ev.targets;
+              evRunner.shootPlanStartT = ev.t;
               evRunner.shotsLap = evStage;
               evRunner.shotIndex = -1;
               evRunner.rangeStartAt = now;
@@ -1110,7 +1095,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.visualDone = false;
               evRunner.visualDeparture = null;
               evRunner.visualPenalty = null;
-              const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24));
+              const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
               const spd = Number(snap.speed) || 1;
               const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, spd)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
               // Horaires réels des 5 balles : à ×8/×16 le passage simulé peut tenir
@@ -1120,6 +1105,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.approachStart = now;
               evRunner.approachUntil = now + approachMs;
               evRunner.shotTimes = shotsAt.map((off) => now + approachMs + clampNumber(off / shootDur, 0, 1.05) * animMs);
+              evRunner.reloadWindows = (ev.reloadsAt || []).map((r: any) => ({ start: now + approachMs + r.start / shootDur * animMs, end: now + approachMs + r.end / shootDur * animMs }));
               evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'penalty' && evRunner && (evRunner.flags & 8)) {
@@ -1150,6 +1136,19 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             }
           }
         }
+      }
+      // Reconnexion au milieu d'un passage : reprendre toutes les balles,
+      // y compris les pioches, aux horaires fournis par la simulation.
+      for (const [key, st] of runners) {
+        const info = snap?.shooting?.[key];
+        if (!(st.flags & 1) || !info || Math.abs((st.shootPlanStartT ?? -999) - info.startT) <= 0.2) continue;
+        const session = buildShootSessionFromSnapshot(key, null, info, snap.t, now, playbackSpeed);
+        st.shotsPlan = session.hits;
+        st.shotTargets = session.targets;
+        st.shotTimes = session.fireAt;
+        st.reloadWindows = session.reloadWindows;
+        st.shootPlanStartT = info.startT;
+        st.shotIndex = -1;
       }
       for (const stMat of rangeStationMats) {
         const on = activeStages.has(stMat.index);
@@ -1352,8 +1351,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           // Cadence des 5 tirs : horaires réalistes fournis par le serveur
           // (repli sur la progression du temps de passage si l'événement est manqué).
           let want = 0;
+          const shotCount = st.shotTimes?.length || 5;
           if (st.shotTimes && st.shotTimes.length) {
-            while (want < 5 && now >= st.shotTimes[want]) want++;
+            while (want < shotCount && now >= st.shotTimes[want]) want++;
           } else {
             const realWant = Math.floor((now - st.rangeStartAt) / 140);
             const elapsedShoot = Math.max(0, (st.rangeTotal || 0) - (st.rangeLeft || 0));
@@ -1362,9 +1362,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               : 0;
             want = Math.min(5, Math.max(realWant, simWant));
           }
-          if ((st.flags & 1) && st.rangeLeft <= 0.001) want = 5;
-          if (now >= st.visualRangeUntil && !(st.flags & 1) && st.visualRangeUntil > 0 && st.shotTimes) want = 5;
-          while (st.shotIndex + 1 < want && st.shotIndex < 4) {
+          if ((st.flags & 1) && st.rangeLeft <= 0.001) want = shotCount;
+          if (now >= st.visualRangeUntil && !(st.flags & 1) && st.visualRangeUntil > 0 && st.shotTimes) want = shotCount;
+          while (st.shotIndex + 1 < want && st.shotIndex < shotCount - 1) {
             st.shotIndex += 1;
             fireShot(st, st.shotIndex, now);
           }
@@ -1523,6 +1523,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           animateArticulatedSkier(st.articulated, {
             pose: st.pose, speed: st.speed, grade, turn: st.turnLean,
             recoil: st.recoil, flash: now < st.flashUntil,
+            reloading: (st.reloadWindows || []).some((w: any) => now >= w.start && now < w.end),
             seed: (hashStr(key) % 628) / 100, rate: LIVE_RATE * playbackSpeed,
           }, dt);
           const pitch = st.pose === 'ski' ? -Math.atan(grade * ELEV_SCALE / 100) : 0;
@@ -1557,6 +1558,29 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         for (const st of runners.values()) {
           if (!st.group.visible) continue;
           if (!follow || st.displayDist > follow.displayDist) follow = st;
+        }
+      }
+      // L'indicateur suit l'orientation réellement rendue : accès aux tapis,
+      // visée et boucle de pénalité compris, sans dépendre de la caméra.
+      const currentWind = snap?.wind || course.wind;
+      if (windIndicator) {
+        windIndicator.hidden = !follow || !currentWind;
+        if (follow && currentWind && windBearing && windSpeed && windName) {
+          const relative = relativeWind(currentWind, [follow.tX, follow.tZ]);
+          const delta = (relative.angle - windRotation) * Math.PI / 180;
+          windRotation += Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
+          windBearing.style.transform = `rotate(${windRotation}deg)`;
+          windBearing.style.setProperty('--windsock-extension', String(0.35 + Math.min(1, currentWind.speed / 8) * 0.65));
+          windBearing.style.opacity = currentWind.speed < 0.1 ? '0.6' : '1';
+          windIndicator.dataset.angle = relative.angle.toFixed(1);
+          const speedText = `${Number(currentWind.speed).toFixed(1)} m/s`;
+          const description = `${relative.label} · ${speedText} · ${follow.name}`;
+          if (description !== lastWindDescription) {
+            windSpeed.textContent = speedText;
+            windName.textContent = shortName(follow.name);
+            windIndicator.setAttribute('aria-label', `${relative.label}, ${speedText}, par rapport à ${follow.name}`);
+            lastWindDescription = description;
+          }
         }
       }
       const fixed = fixedRaceCamera(view.cameraMode, view.stadiumFocus, {
@@ -1689,7 +1713,28 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     };
   }, [course, entrants, myTeamId, presentationClock]);
 
-  return <div ref={mountRef} className="live-canvas" />;
+  return <div ref={mountRef} className="live-canvas">
+    <div ref={windIndicatorRef} className="live-relative-wind" role="img" aria-label="Vent relatif au biathlète" hidden>
+      <div className="live-relative-wind-dial" aria-hidden="true">
+        <span className="live-relative-wind-forward">AVANT</span>
+        <svg className="live-relative-wind-skier" viewBox="-16 -18 32 36">
+          <path d="M-5-14V14M5-14V14M-12 12L-9-3M12 12L9-3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          <ellipse cx="0" cy="3" rx="4.5" ry="7" fill="currentColor" />
+          <circle cx="0" cy="-7" r="4" fill="currentColor" />
+        </svg>
+        <span className="live-relative-wind-bearing">
+          <svg className="live-relative-wind-sock" viewBox="0 0 28 42">
+            <path d="M2 3V40" stroke="#94a3b8" strokeWidth="1.5" />
+            <path d="M4 4H24L18 36H10Z" fill="#fb923c" stroke="#fdba74" strokeWidth="0.7" />
+            <path d="M5.3 11H22.7L21.4 18H6.6ZM7.9 25H20.1L18.8 32H9.2Z" fill="#fff7ed" />
+            <ellipse cx="14" cy="4" rx="10" ry="2.5" fill="#17243b" stroke="#fed7aa" strokeWidth="1.2" />
+          </svg>
+        </span>
+      </div>
+      <strong className="live-relative-wind-speed" />
+      <small className="live-relative-wind-name" />
+    </div>
+  </div>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1794,6 +1839,17 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [shootErr, setShootErr] = useState('');
   const [shootSpeed, setShootSpeed] = useState<Record<string, number | null>>({});
   const [shootSessions, setShootSessions] = useState<Record<string, any>>({});
+  const [shootFrame, setShootFrame] = useState(0);
+  useEffect(() => {
+    const end = Math.max(0, ...Object.values(shootSessions).map((s: any) => s.completedAt || 0));
+    if (presentationClock.now() >= end) return;
+    const timer = window.setInterval(() => {
+      const now = presentationClock.now();
+      setShootFrame(now);
+      if (now >= end) window.clearInterval(timer);
+    }, 70);
+    return () => window.clearInterval(timer);
+  }, [shootSessions, presentationClock]);
   const [speed, setSpeed] = useState(1);
   const [graphicsLevel, setGraphicsLevel] = useState(() => {
     try { return localStorage.getItem('race-graphics-level') === '0' ? 0 : 1; }
@@ -1956,7 +2012,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       const snap = {
         t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, paused: !!payload.paused,
         splits: payload.splits || {}, checkpoints: payload.checkpoints || {}, shootSpeed: payload.shootSpeed || {},
-        energies: energiesRef.current, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {}, wind: payload.wind,
+        energies: energiesRef.current, shooting: payload.shooting || {}, gaps: payload.gaps || {}, gapPoints: payload.gapPoints || {}, wind: payload.wind, timePenalties: payload.timePenalties || {},
         speed: payload.speed || speedRef.current,
       };
       snapshotRef.current = snap;
@@ -2100,7 +2156,10 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     return rows
       .map((row: any[]) => ({
         key: row[0], dist: row[1], speed: row[2], energy: snapshot?.energies?.[row[0]]?.long ?? row[3], effort: row[4], flags: row[5] || 0,
-        rangeLeft: row[6] || 0, misses: row[7] || 0, rank: row[8] || 0, finishTime: row[9] || 0,
+        rangeLeft: row[6] || 0,
+        misses: visibleShootingTotal(row[7] || 0, shootSessions[row[0]], 'missesBefore', presentationClock.now()),
+        timePenalty: visibleShootingTotal(snapshot?.timePenalties?.[row[0]] || 0, shootSessions[row[0]], 'timePenaltyBefore', presentationClock.now()),
+        rank: row[8] || 0, finishTime: row[9] || 0,
         leg: row[10] || 0, started: !!row[11], rangeTotal: row[12] || 0,
         draft: row[13] || 0, draftBy: row[14] || '',
         shortEnergy: snapshot?.energies?.[row[0]]?.short ?? null,
@@ -2108,7 +2167,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         meta: entrantByKey[row[0]],
       }))
       .filter((r: any) => r.meta);
-  }, [snapshot, entrantByKey]);
+  }, [snapshot, entrantByKey, shootSessions, shootFrame, presentationClock]);
 
   const shootingRows = useMemo(() => liveRows.filter((r: any) => !!(r.flags & 1)), [liveRows]);
 
@@ -2423,7 +2482,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const draftActive = (focusRow?.draft || 0) > 0.02;
   const draftByMeta = focusRow?.draftBy ? entrantByKey[focusRow.draftBy] : null;
   const focusAspiration = focusRow?.meta?.attrs?.aspiration ?? 50;
-  const draftSavingPct = draftActive ? Math.max(1, Math.round((focusRow?.draft || 0) * (0.08 + 0.24 * (focusAspiration / 100)) * 100)) : 0;
+  const draftSavingPct = draftActive ? Math.max(1, Math.round((focusRow?.draft || 0) * (0.08 + 0.24 * (focusAspiration / 100)) * draftingWindFactor(focusWind || { head: 0, cross: 0 }) * 100)) : 0;
   const podium = board.slice(0, 3);
   const isIntervalStart = race.startMode === 'interval';
   const focusSplits: any[] = (snapshot?.checkpoints && focusRow ? snapshot.checkpoints[focusRow.key] : null) || [];
@@ -2441,7 +2500,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const elapsedOfRow = (r: any) => {
     if (r.flags & 2) return r.finishTime || 0;
     if (!r.started) return 0;
-    return isIntervalStart ? Math.max(0, t - (r.meta?.startAt || 0)) : t;
+    return (isIntervalStart ? Math.max(0, t - (r.meta?.startAt || 0)) : t) + (r.timePenalty || 0);
   };
   const focusElapsed = focusRow ? elapsedOfRow(focusRow) : 0;
   const focusNotStarted = !!focusRow && !focusRow.started;
@@ -2770,13 +2829,14 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     <div className="live-hud-bars">
                       {isMine && focusRow.energy != null && focusRow.shortEnergy != null && <>
                         <span className="live-hud-bar" title="Réserve longue : économisée en descente, avec récupération selon la pente et l’effort."><em>Énergie longue</em><Bar value={focusRow.energy} color={energyColor(focusRow.energy)} height={7} /><b>{Math.round(focusRow.energy)}%</b></span>
-                        <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort, coût exponentiel au-dessus. Recharge plus lente sous 50 %, rapide pendant le tir. Elle influe sur la précision."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
+                        <span className="live-hud-bar" title="Réserve courte : recharge sous 70 % d’effort sur le plat, seuil relevé en descente, coût renforcé en montée. Recharge plus lente sous 50 %, rapide pendant le tir."><em>Énergie courte</em><Bar value={focusRow.shortEnergy} color={energyColor(focusRow.shortEnergy)} height={7} /><b>{Math.round(focusRow.shortEnergy)}%</b></span>
                         {focusRow.effortLimit === 50 && <span className="muted small" role="status">Réserve courte épuisée : effort limité à 50 %.</span>}
                       </>}
                       <span className="live-hud-bar"><em>Vitesse</em><strong>{Math.round(focusRow.speed * 3.6)} km/h</strong></span>
                       <span className="live-hud-bar"><em>Effort</em><strong>{Math.round((focusRow.effort ?? 0.7) * 100)}%</strong></span>
                       <span className="live-hud-bar"><em>Tir</em><strong>{isShootAuto ? 'Auto' : `${shootSpeedVal}/10`}</strong></span>
                       <span className="live-hud-bar"><em>Fautes</em><strong>{focusRow.misses}</strong></span>
+                      {focusRow.timePenalty > 0 && <span className="live-hud-bar"><em>Pénalité</em><strong>+{focusRow.timePenalty} s</strong></span>}
                     </div>
                     <div className={`live-draft-badge ${draftActive ? 'active' : 'off'}`}>
                       {draftActive ? (
@@ -2793,11 +2853,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                         <div className="live-shoot-sim-head">
                           <span>🎯 {shootStage} — {focusRow.meta.name}</span>
                           <span className="live-shoot-sim-status">
-                            {inRange && focusRow.rangeLeft > 0
-                              ? `${focusRow.rangeLeft.toFixed(1)} s restantes`
-                              : focusShootSession && presentationClock.now() < (focusShootSession.expiresAt || 0)
-                                ? 'Tirs en cours'
-                                : 'bientôt terminé'}
+                            {focusShootSession && shootProgress(focusShootSession, presentationClock.now()).done ? 'Tir terminé' : 'Tir en cours'}
                           </span>
                         </div>
                         {focusShootSession ? (
@@ -2968,7 +3024,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     </span>
                     <span className="live-state">
                       {inR ? (
-                        <span className="shoot-badge">🎯 {r.rangeLeft.toFixed(1)}s</span>
+                        <span className="shoot-badge">🎯 Tir</span>
                       ) : inPen ? (
                         <span className="pen-badge">🟠 {Math.max(0, r.rangeLeft).toFixed(0)} m</span>
                       ) : r.flags & 2 ? (
@@ -3036,6 +3092,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                             <span className="neg">{e.misses} faute{e.misses > 1 ? 's' : ''} (+{Math.round(e.misses * e.pen)} s)</span>
                           )
                         ) : <span className="ok-text">5/5</span>}
+                        {e.sparesUsed > 0 && <span className="muted"> · {e.sparesUsed} pioche{e.sparesUsed > 1 ? 's' : ''}</span>}
                       </span>
                     )}
                     {e.type === 'penalty' && (

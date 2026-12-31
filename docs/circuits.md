@@ -28,6 +28,16 @@ Le vent utilise le repère du rendu : le nord est `-Z`, l'est `+X`. Sa direction
 
 `shared/wind.js` fait évoluer progressivement la force et la direction à partir des conditions initiales et du temps de simulation. Le champ est commun à tous les athlètes, indépendant du découpage des ticks, et reste stable en pause. Les snapshots transmettent les conditions actuelles ; la météo initiale du parcours enregistré reste intacte. La précision est calculée avec le vent à l'instant de chaque balle. Les IA ralentissent leur cadence lorsque le vent gêne la visée, davantage au tir debout, tout en respectant les consignes manuelles de tir.
 
+Le gain de vitesse et l'économie d'énergie longue dus à l'aspiration sont renforcés de face et diminués de dos ou par vent latéral. La manche à air dans le coin supérieur de la scène prend le biathlète suivi comme référence, orienté vers le haut : elle montre le flux entrant et sa force, indépendamment de la caméra, y compris au tir et dans la boucle de pénalité.
+
+L'énergie courte se recharge sous 70 % d'effort sur le plat. Chaque point de descente relève ce seuil de 4 points, jusqu'à 92 %, et accélère la recharge à effort égal. Au-delà de 70 % en montée, le coût de l'effort est multiplié par `exp(pente × 0,25)`. La recharge reste deux fois plus lente sous 50 % d'énergie ; le tir garde sa récupération propre.
+
+## Tirs et pénalités
+
+Chaque passage comporte cinq cibles. En relais, jusqu'à trois balles de pioche sont ajoutées après les cinq premières balles, tant qu'une cible reste debout. Chaque pioche impose un rechargement de 3,5 à 6,5 secondes simulées selon la vitesse de tir et la fatigue, puis le temps de visée. Les cibles restantes déterminent les boucles de pénalité ; les pioches utilisées sont comptabilisées séparément.
+
+Les fautes ne sont ajoutées au total qu'à la fin du tir. Le client conserve aussi les anciens totaux tant que son animation n'est pas terminée à vitesse accélérée. La durée prévue et le compte à rebours du tir ne sont pas affichés. Pour l'Individuel, les 60 secondes par faute sont ajoutées au chrono et aux pointages suivants, sans attente supplémentaire au tapis. Le temps d'arrivée physique reste distinct du temps de classement, pénalités incluses.
+
 ## Compatibilité des anciens parcours
 
 Le premier générateur pouvait réserver toute la longueur du tour au terrain, puis enregistrer un segment de tir de longueur nulle ou négative après arrondi. La fermeture du parcours supprimait ces segments et les anciennes données ne décrivaient pas encore les boucles de pénalité.

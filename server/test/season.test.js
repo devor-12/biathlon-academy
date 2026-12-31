@@ -619,14 +619,16 @@ if (pendingRace) {
   indivRunner.nextStopIdx = 1;
   const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
   assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
-  assert(indivRunner.rangeTotal >= 300, 'individuel : 5 fautes ajoutent bien 300 s au temps de tir');
+  assert(indivRunner.rangeTotal === shootIndiv.shootDur && indivRunner.rangeTotal < 60,
+    'individuel : les fautes ne rallongent pas le temps passé au tapis');
   let timeExitEv = null;
   for (let i = 0; i < 120 && !timeExitEv; i++) {
     indivSim.step(5);
     const indivEvents = indivSim.snapshot().ev;
     timeExitEv = indivEvents.find((e) => e.type === 'rangeExit' && !e.afterPenalty);
   }
-  assert(timeExitEv && timeExitEv.misses === 5 && timeExitEv.stage === 'prone', 'individuel : événement de sortie du pas de tir émis après le temps de pénalité');
+  assert(timeExitEv && timeExitEv.misses === 5 && timeExitEv.stage === 'prone' && indivRunner.timePenalty === 300,
+    'individuel : sortie du pas de tir sans attente, 300 s ajoutées au chrono');
 }
 
 // Moral : variations ralenties, participation aux étapes et classement cohérent

@@ -243,7 +243,7 @@ export function finalizeRace(raceId, sim) {
         teamAgg.set(t.teamId, { points, prize, rank: t.rank, wins: t.rank === 1 ? 1 : 0, podium: t.rank <= 3 ? 1 : 0 });
         finalResults.push({
           rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, gap: t.gap, gapLabel: t.gapLabel,
-          misses: t.misses, points, prize,
+          misses: t.misses, spares: t.spares || 0, points, prize,
           // En relais, seuls les points d'équipe existent : aucun point individuel n'est crédité aux relayeurs.
           members: t.members.map((m) => ({ ...m, points: 0 })),
         });

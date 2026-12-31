@@ -134,7 +134,7 @@ export const RACE_TYPES = {
     penaltyMode: 'loop',
     penaltyLoop: 150,
     prizeBase: 18000,
-    description: '4 × 7,5 km en 2 boucles de 3,75 km par relayeur (1 tir par boucle : couché, debout) – 1 boucle de pénalité de 150 m par cible manquée.',
+    description: '4 × 7,5 km en 2 boucles de 3,75 km par relayeur (1 tir par boucle : couché, debout) – 3 balles de pioche rechargeables une à une à chaque tir, puis 1 boucle de pénalité de 150 m par cible encore debout.',
   },
 };
 

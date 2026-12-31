@@ -54,10 +54,35 @@ function make(type = 'mass', grade = 0) {
   full.energy = 99.999; full.shortEnergy = 99.999;
   capped.step(20);
   assert.equal(full.energy, 100); assert.equal(full.shortEnergy, 100);
-  assert(shortEnergyRate(0.75, 4) === shortEnergyRate(0.75), 'pas de bonus de descente en montée');
+  assert(shortEnergyRate(0.75, 4) < shortEnergyRate(0.75), 'coût renforcé au-delà de 70 % en montée');
   const low = advanceShortEnergy(20, 0.75, 10, false, -5);
   const high = advanceShortEnergy(60, 0.75, 10, false, -5);
   assert(Math.abs((low - 20) * 2 - (high - 60)) < 1e-9, 'la recharge reste plus lente sous 50 %');
+}
+// Seuil de recharge relevé en descente, recharge accélérée, surcoût exponentiel
+// des efforts élevés en montée. Le plafonnement à vide reste intégré au moteur.
+{
+  assert(shortEnergyRate(0.8, -5) > 0 && shortEnergyRate(0.8, 0) < 0);
+  assert(shortEnergyRate(0.85, -5) > 0 && shortEnergyRate(1, -5) < 0);
+  assert(shortEnergyRate(0.6, -5) > shortEnergyRate(0.6, -2));
+  assert(shortEnergyRate(0.6, -2) > shortEnergyRate(0.6, 0));
+  assert.equal(shortEnergyRate(0.7, 5), 0);
+  for (const effort of [0.75, 0.85, 1]) {
+    assert(shortEnergyRate(effort, 2) < shortEnergyRate(effort, 0));
+    assert(shortEnergyRate(effort, 5) < shortEnergyRate(effort, 2));
+    assert(-shortEnergyRate(effort, 5) > -shortEnergyRate(effort, 0) * 3);
+  }
+  const downhill = make('mass', -5), flat = make(), uphill = make('mass', 5);
+  for (const sim of [downhill, flat, uphill]) {
+    sim.setEffort('a', { min: 80, max: 80 }); sim.runners[0].shortEnergy = 60; sim.step(10);
+  }
+  assert(downhill.runners[0].shortEnergy > 60 && flat.runners[0].shortEnergy < 60);
+  assert(uphill.runners[0].shortEnergy < flat.runners[0].shortEnergy);
+  const exhaustion = make('mass', 5), r = exhaustion.runners[0];
+  exhaustion.setEffort('a', { min: 100, max: 100 }); r.shortEnergy = 3;
+  exhaustion.step(5);
+  assert(r.effort <= 0.5 && r.shortEnergy >= 0, 'la montée peut vider la réserve au milieu d’un tick');
+  assert(Math.abs(r.skiTime - 5) < 1e-8, 'le temps de course restant est conservé après épuisement');
 }
 // À réserve courte vide, le minimum manuel prime sur un maximum demandé par l'aspiration.
 for (const min of [30, 45, 50, 80]) {

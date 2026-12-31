@@ -5,7 +5,7 @@ const up = new THREE.Vector3(0, 1, 0);
 
 // Repère local : +Z vers l'avant, +Y vers le haut. Les articulations sont
 // placées explicitement pour garder les mains sur les bâtons et les skis aux pieds.
-export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed = 5, recoil = 0 }) {
+export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed = 5, recoil = 0, reloading = false }) {
   const prone = pose === 'prone';
   const standing = pose === 'standing';
   const downhill = grade < -2 && !prone && !standing;
@@ -31,6 +31,10 @@ export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed 
       hand = [side < 0 ? 0.13 : 0.29, prone ? 0.56 : 1.64, side < 0 ? 1.18 : 0.63];
       elbow = [side * (prone ? 0.4 : 0.33), prone ? 0.16 : side < 0 ? 1.26 : 1.56, prone ? 0.72 : 0.23];
       poleTip = [side * 0.65, 0.08, -0.9];
+      if (reloading && side > 0) {
+        hand = [0.34, prone ? 0.66 : 1.74, prone ? 0.78 : 0.48];
+        elbow = [0.52, prone ? 0.35 : 1.5, 0.3];
+      }
     } else {
       hand = [shoulder[0] + side * 0.43, downhill ? 0.85 : 1.03 + poleWave * 0.35, downhill ? 0.83 : 0.23 + poleWave * 0.63];
       elbow = [(armShoulder[0] + hand[0]) / 2 + side * 0.12, (armShoulder[1] + hand[1]) / 2, (armShoulder[2] + hand[2]) / 2 - 0.16];
