@@ -782,9 +782,9 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     addGate(0, '#22d3ee');
     for (const point of timingPoints(displayCourse)) {
       const u = point.local / lapLen;
-      addGate(u, '#a78bfa');
+      if (point.point !== 5) addGate(u, '#a78bfa');
       const p = pointAtU(u);
-      const label = makeLabel(`⏱ INTER ${point.point}/5 · ${Math.round(point.local)} m`, false, {
+      const label = makeLabel(`⏱ INTER ${point.point}/5${point.point === 5 ? ' · ARRIVÉE / TOUR' : ''} · ${Math.round(point.local)} m`, false, {
         fontSize: 32, bg: 'rgba(46,16,101,0.94)', fg: '#ede9fe', border: '#a78bfa',
       });
       label.position.set(p.x, elevLocal(point.local) + 7, p.z);
@@ -1791,7 +1791,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
   return <div ref={mountRef} className="live-canvas">
     <div ref={windIndicatorRef} className="live-relative-wind" role="img" aria-label="Vent relatif au biathlète" hidden>
       <svg className="live-relative-wind-sock" viewBox="-52 -52 104 104" aria-hidden="true">
-        <path d="M0 0V43M-5 43H5" fill="none" stroke="#cbd5e1" strokeWidth="2" />
         <g className="live-relative-wind-bearing">
           <path d="M0-12L42-5V5L0 12Z" fill="#f97316" stroke="#fdba74" />
           <path d="M10-10.3L19-8.8V8.8L10 10.3ZM28-7.3L35-6.2V6.2L28 7.3Z" fill="#fff7ed" />

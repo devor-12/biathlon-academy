@@ -35,6 +35,7 @@ function assertFacilities(course, type) {
   const ranges = course.segments.filter((s) => s.kind === 'range');
   assert.equal(ranges.length, course.lapCount);
   assert(ranges.every((s) => s.len > 0 && s.grad === 0));
+  assert(ranges.every((s) => (s.lap + 1) * course.total / course.lapCount - s.start - s.len >= 300 - 1e-6));
   for (let lap = 0; lap < course.lapCount; lap++) {
     const parts = course.segments.filter((s) => s.lap === lap);
     const base = lap * course.total / course.lapCount;

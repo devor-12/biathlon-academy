@@ -1,9 +1,21 @@
 import { canonicalVenue, venueLayout } from './venues.js';
 
 // Métadonnées communes à la simulation et au rendu, y compris les anciens parcours.
-export function timingPoints(course) {
+export const MIN_FINISH_APPROACH = 300;
+export const POST_PENALTY_TIMING_OFFSET = 5;
+
+export function timingPoints(course, lap = 0) {
   const length = course.total / (course.lapCount || 1);
-  return Array.from({ length: 5 }, (_, i) => ({ point: i + 1, local: length * (i + 1) / 6 }));
+  const ranges = (course.segments || []).filter((s) => s.kind === 'range' && s.len > 0);
+  const range = ranges.find((s) => (s.lap ?? Math.floor(s.start / length)) === lap) || ranges[0];
+  const rangeLap = range ? range.lap ?? Math.floor(range.start / length) : 0;
+  const entry = range ? range.start - rangeLap * length : length * 0.75;
+  const exit = range ? entry + range.len : length - MIN_FINISH_APPROACH;
+  // Trois cellules réparties avant le stade ; la quatrième inclut le tir et
+  // toutes les pénalités. À la cinquième, on franchit la ligne de tour/arrivée.
+  return [entry / 4, entry / 2, entry * 3 / 4,
+    Math.min(length - 1, exit + POST_PENALTY_TIMING_OFFSET), length]
+    .map((local, i) => ({ point: i + 1, local }));
 }
 
 export function closeCourse(course) {

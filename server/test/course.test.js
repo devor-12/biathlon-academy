@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { closeCourse, timingPoints, loopControlPoints } from '../../shared/course.js';
-import { generateCourse } from '../engine/course.js';
+import { generateCourse, normalizeCourse } from '../engine/course.js';
 import { RaceSim } from '../engine/race.js';
 import { createRng } from '../engine/rng.js';
 import { VENUE_LAYOUTS, canonicalVenue } from '../../shared/venues.js';
@@ -37,7 +37,7 @@ for (const course of [repaired, closeCourse(repaired)]) {
     if (s.start < 150 || s.start + s.len > course.total - 150) assert.equal(s.grad, 0);
   }
 }
-assert.equal(timingPoints(repaired).length, 5);
+assert.deepEqual(timingPoints(repaired).map((p) => p.local), [350, 700, 1050, 1505, 2400]);
 assert.deepEqual(loopControlPoints(repaired), loopControlPoints(repaired));
 assert.notDeepEqual(loopControlPoints({ ...repaired, kind: 'montagne' }), loopControlPoints({ ...repaired, kind: 'technicien' }));
 
@@ -85,6 +85,15 @@ for (const type of Object.keys(RACE_TYPES)) {
       assert(c.segments[i + 1].len >= 999.99, 'approche finale plate continue de 1 km');
     }
   }
+  for (let lap = 0; lap < c.lapCount; lap++) {
+    const range = c.segments.find((s) => s.lap === lap && s.kind === 'range');
+    const points = timingPoints(c, lap);
+    const base = lap * c.lapLen;
+    assert.deepEqual(points.slice(0, 3).map((p) => p.local), [1, 2, 3].map((n) => (range.start - base) * n / 4));
+    assert(Math.abs(points[3].local - (range.start + range.len - base + 5)) < 1e-7);
+    assert.equal(points[4].local, c.lapLen);
+    assert(c.lapLen - (range.start + range.len - base) >= 300 - 1e-7);
+  }
   const entrants = type === 'relay'
     ? ['a', 'b'].flatMap((id) => Array.from({ length: 4 }, (_, leg) => entrant(id, leg)))
     : [entrant('a'), entrant('b', 0, type === 'sprint' || type === 'individual' ? 20 : 10)];
@@ -98,6 +107,10 @@ for (const type of Object.keys(RACE_TYPES)) {
   for (const r of race.runners) {
     assert.equal(r.timingPassages.length, 5 * race.lapsPerLeg, `${type} : cinq temps par boucle`);
     assert.equal(new Set(r.timingPassages.map((p) => p.id)).size, r.timingPassages.length);
+    const last = r.timingPassages.at(-1);
+    assert.equal(last.point, 5);
+    assert(Math.abs(last.dist - r.legEnd) < 0.11);
+    assert.equal(last.elapsed, type === 'relay' && !r.finished ? r.legFinishTime : race.displayTime(r), 'dernier pointage au temps réel d’arrivée ou du passage de relais');
     assert(r.timingPassages.every((p, i, arr) => p.rank >= 1 && p.gap >= 0 && (!i || p.elapsed > arr[i - 1].elapsed)));
   }
   assert(events.every((e) => e.rank >= 1 && e.gap >= 0));
@@ -144,5 +157,34 @@ for (const miss of [false, true]) {
   assert(entry.t < shot.t && exit.t > shot.t + shot.shootDur);
   assert.equal(runner.inPenalty, miss);
   if (miss) assert(events.find((e) => e.type === 'penalty').t >= exit.t);
+  for (let guard = 0; guard < 3000 && !events.some((e) => e.type === 'checkpoint' && e.point === 4); guard++) {
+    race.step(0.5);
+    const snap = race.snapshot();
+    if (runner.inPenalty) assert(!snap.ev.some((e) => e.type === 'checkpoint' && e.point === 4));
+    events.push(...snap.ev);
+  }
+  const fourth = events.find((e) => e.type === 'checkpoint' && e.point === 4);
+  assert(fourth && fourth.dist > stop.end, 'I4 franchi après la sortie');
+  const penaltyEnd = events.find((e) => e.type === 'penaltyEnd');
+  if (miss) assert(penaltyEnd && fourth.t > penaltyEnd.t, 'le temps I4 inclut tous les tours de pénalité');
 }
 console.log('✓ Profils, pointages et séquence entrée → tapis → tir → sortie → pénalité');
+
+// Ancien parcours avec un vrai pas de tir situé sur la ligne d’arrivée.
+for (const type of Object.keys(RACE_TYPES)) {
+  const c = generateCourse(createRng(12), type, 'rouleur');
+  const old = { ...c, segments: Array.from({ length: c.lapCount }, (_, lap) => {
+    const base = lap * c.lapLen;
+    return [{ start: base, len: c.lapLen - 100, lap, kind: 'flat', grad: 0 },
+      { start: base + c.lapLen - 100, len: 100, lap, kind: 'range', grad: 0, shoot: c.segments.find((s) => s.lap === lap && s.kind === 'range').shoot }];
+  }).flat() };
+  const before = structuredClone(old), fixed = normalizeCourse(old);
+  assert.deepEqual(old, before, 'normalisation sans mutation du parcours source');
+  assert.equal(fixed.total, old.total);
+  for (const range of fixed.segments.filter((s) => s.kind === 'range')) {
+    assert(Math.abs((range.lap + 1) * fixed.lapLen - range.start - range.len - 300) < 1e-6);
+    assert.equal(range.len, 100);
+  }
+  assert.deepEqual(normalizeCourse(fixed), fixed, 'correction idempotente');
+}
+console.log('✓ I4 après les pénalités, I5 sur la ligne et arrivée à au moins 300 m, y compris les anciens parcours');

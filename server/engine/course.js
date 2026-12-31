@@ -1,4 +1,4 @@
-import { closeCourse } from '../../shared/course.js';
+import { closeCourse, MIN_FINISH_APPROACH } from '../../shared/course.js';
 import { describeWind } from '../../shared/wind.js';
 import { RACE_TYPES, COURSE_KINDS } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
@@ -234,14 +234,16 @@ export function repairCourseFacilities(course, type = course.type) {
   for (let lap = 0; lap < repaired.lapCount; lap++) {
     const base = lap * lapLen, end = base + lapLen;
     const source = original.filter((s) => (s.lap ?? Math.floor(s.start / lapLen)) === lap);
-    if (source.some((s) => s.kind === 'range' && s.len > 0 && s.start >= base - 1e-6 && s.start + s.len <= end + 1e-6)) {
+    const marker = source.find((s) => s.kind === 'range');
+    if (marker && marker.len > 0 && marker.start >= base - 1e-6 && marker.start + marker.len <= end - MIN_FINISH_APPROACH + 1e-6) {
       segments.push(...source);
       continue;
     }
     rangesChanged = true;
-    const marker = source.find((s) => s.kind === 'range');
-    const rangeLen = Math.min(150, Math.max(90, Math.round(lapLen * 0.035)));
-    const rangeEnd = clamp(marker?.start ?? end - 150, base + 150 + rangeLen, end - 150);
+    const rangeLen = marker?.len > 0 ? Math.min(marker.len, lapLen - 150 - MIN_FINISH_APPROACH)
+      : Math.min(150, Math.max(90, Math.round(lapLen * 0.035)));
+    const desiredEnd = marker ? marker.start + Math.max(0, marker.len) : end - MIN_FINISH_APPROACH;
+    const rangeEnd = clamp(desiredEnd, base + 150 + rangeLen, end - MIN_FINISH_APPROACH);
     const rangeStart = rangeEnd - rangeLen;
     const terrain = source.filter((s) => s.kind !== 'range' && s.len > 0);
     const cuts = new Set([base, rangeStart, rangeEnd, end]);

@@ -89,7 +89,7 @@ export class RaceSim {
       .filter((s) => s.kind === 'range')
       .map((s) => ({ entry: s.start, start: s.start + s.len / 2, end: s.start + s.len, shoot: s.shoot, lap: s.lap }));
     this.timingStops = Array.from({ length: this.lapCount }, (_, lap) =>
-      timingPoints(course).map((p) => ({ ...p, lap, id: lap * 5 + p.point, dist: lap * this.lapLen + p.local })),
+      timingPoints(course, lap).map((p) => ({ ...p, lap, id: lap * 5 + p.point, dist: lap * this.lapLen + p.local })),
     ).flat();
     this.runners = entrants.map((e, i) => this.makeRunner(e, i));
     this.teamRunners = new Map();
