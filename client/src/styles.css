@@ -1514,26 +1514,35 @@ input[type='checkbox'] {
 .live-stage { position: relative; min-height: 0; overflow: hidden; background: #0b1e36; }
 .live-canvas { position: absolute; inset: 0; }
 .live-canvas canvas { display: block; width: 100%; height: 100%; }
-.live-relative-wind { position: absolute; z-index: 5; top: 62px; right: 12px; width: 108px; padding: 8px 5px; display: grid; justify-items: center; gap: 3px; border: 1px solid var(--border-strong); border-radius: 12px; background: rgba(7, 18, 33, 0.88); color: #e2e8f0; pointer-events: none; }
+.live-relative-wind { position: absolute; z-index: 9; top: 62px; right: 12px; width: 112px; padding: 8px; display: grid; justify-items: center; gap: 3px; border: 1px solid #64748b; border-radius: 12px; background: rgba(7, 18, 33, 0.96); color: #e2e8f0; pointer-events: none; }
 .live-relative-wind[hidden], .live-relative-wind-bearing[hidden] { display: none; }
-.live-relative-wind-dial { position: relative; width: 66px; height: 66px; border: 1px solid #475569; border-radius: 50%; }
-.live-relative-wind-forward { position: absolute; top: -7px; left: 50%; transform: translateX(-50%); padding: 0 3px; background: #0b192c; color: #94a3b8; font-size: 8px; letter-spacing: 0.5px; }
-.live-relative-wind-skier { position: absolute; inset: 18px 19px; width: 26px; height: 30px; color: #e2e8f0; }
-.live-relative-wind-bearing { position: absolute; inset: 5px; color: #38bdf8; }
-.live-relative-wind-sock { position: absolute; top: -8px; left: 50%; width: 23px; height: 34px; transform-origin: 50% 0; transform: translateX(-50%) scaleY(var(--windsock-extension, 1)); filter: drop-shadow(0 1px 2px #081424); }
-.live-relative-wind-speed { font-size: 12px; font-variant-numeric: tabular-nums; }
+.live-relative-wind-dial { position: relative; width: 80px; height: 80px; border: 1px solid #475569; border-radius: 50%; }
+.live-relative-wind-forward { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); padding: 0 3px; background: #0b192c; color: #e2e8f0; font-size: 15px; }
+.live-relative-wind-skier { position: absolute; top: 26px; left: 28px; width: 24px; height: 28px; color: #94a3b8; }
+.live-relative-wind-bearing { position: absolute; inset: 5px; }
+.live-relative-wind-flow { position: absolute; top: -2px; left: 50%; width: 18px; height: 24px; transform: translateX(-50%); color: #38bdf8; }
+.live-relative-wind-title { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #fdba74; }
+.live-relative-wind-sock { width: 48px; height: 32px; }
+.live-relative-wind-fabric { transform-origin: 10px 18px; transform: scaleX(var(--windsock-extension, 1)); }
+.live-relative-wind-speed { font-size: 13px; font-variant-numeric: tabular-nums; }
 .live-relative-wind-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; color: #94a3b8; }
 @media (max-width: 1080px) {
-  .live-relative-wind { top: 8px; right: 8px; width: 94px; padding: 6px 3px; }
-  .live-overlay[data-mobile-panel='athlete'] .live-relative-wind { visibility: hidden; }
+  .live-relative-wind { top: 8px; right: 8px; width: 176px; padding: 6px; grid-template-columns: 72px minmax(0, 1fr); column-gap: 6px; }
+  .live-relative-wind-dial { width: 72px; height: 72px; grid-row: span 3; }
+  .live-relative-wind-skier { left: 24px; top: 22px; }
+  .live-relative-wind-sock { width: 42px; height: 28px; }
 }
-@media (max-width: 1080px) and (max-height: 500px) {
-  .live-relative-wind { width: 146px; grid-template-columns: 52px 1fr; column-gap: 5px; }
-  .live-relative-wind-dial { width: 50px; height: 50px; grid-row: span 2; }
-  .live-relative-wind-skier { inset: 14px; width: 21px; height: 24px; }
-  .live-relative-wind-sock { width: 18px; height: 27px; top: -5px; }
-}
-.shoot-spares { font-size: 10px; color: #fbbf24; white-space: nowrap; }
+.shoot-spares { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: #fbbf24; white-space: nowrap; }
+.shoot-spare { display: inline-flex; width: 16px; height: 30px; color: #fbbf24; }
+.shoot-spare svg { width: 100%; height: 100%; fill: currentColor; }
+.shoot-spare-mark { display: none; fill: none; stroke: #cbd5e1; stroke-width: 2; }
+.shoot-spare.spare-fired { color: #475569; }
+.shoot-spare.spare-fired .shoot-spare-mark { display: block; }
+.shoot-spare.spare-loading { color: #fb923c; animation: spareLoading 0.8s ease-in-out infinite alternate; }
+.shoot-spare.spare-loaded { color: #38bdf8; }
+.shoot-panel-row > .shoot-spares { margin-top: 5px; }
+@keyframes spareLoading { to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .shoot-spare.spare-loading { animation: none; } }
 
 .live-left-stack {
   position: absolute;
@@ -2344,16 +2353,16 @@ input[type='range'].effort-slider {
   .live-mobile-tools button.active { background: rgba(56, 189, 248, 0.18); border-color: #38bdf8; }
   .live-top-right, .live-left-stack, .live-shoot-panel, .live-cam-toggle, .live-panel, .live-handoff-banner { display: none; }
   .live-overlay[data-mobile-panel='settings'] .live-top-right {
-    display: flex; position: absolute; z-index: 8; top: 60px; left: 8px; right: 8px;
+    display: flex; position: absolute; z-index: 8; top: 104px; left: 8px; right: 8px;
     padding: 12px; border: 1px solid var(--border-strong); border-radius: 12px;
     background: #081424; max-height: calc(100% - 130px); overflow-y: auto;
   }
-  .live-overlay[data-mobile-panel='athlete'] .live-left-stack { display: flex; bottom: 8px; pointer-events: auto; overflow-y: auto; }
-  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { display: flex; width: auto; left: 8px; right: 112px; max-height: min(60%, 320px); }
+  .live-overlay[data-mobile-panel='athlete'] .live-left-stack { display: flex; top: 104px; bottom: 8px; pointer-events: auto; overflow-y: auto; }
+  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { display: flex; width: auto; top: 104px; bottom: auto; left: 8px; right: 8px; max-height: calc(100% - 112px); }
   .live-overlay[data-mobile-panel='camera'] .live-cam-toggle { display: flex; }
   .live-overlay[data-mobile-panel='board'] .live-panel,
   .live-overlay[data-mobile-panel='feed'] .live-panel {
-    display: flex; position: absolute; z-index: 7; inset: 8px;
+    display: flex; position: absolute; z-index: 7; inset: 104px 8px 8px;
     border: 1px solid var(--border-strong); border-radius: 12px;
     background: rgba(7, 18, 33, 0.96); overflow: hidden;
   }
@@ -2399,7 +2408,4 @@ input[type='range'].effort-slider {
 @media (min-width: 901px) { .live-stadium-nav { bottom: 12px; } }
 @media (max-width: 900px) {
   .live-overlay[data-mobile-panel='camera'] .live-stadium-nav { display: none; }
-}
-@media (max-width: 1080px) and (max-height: 500px) {
-  .live-overlay[data-mobile-panel='shooting'] .live-shoot-panel { right: 164px; }
 }

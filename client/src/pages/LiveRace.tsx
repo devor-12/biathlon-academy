@@ -90,6 +90,7 @@ function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: numb
     name,
     short: shortName(name),
     teamId: meta?.teamId || '',
+    sparesAllowed: ev.sparesAllowed,
     missesBefore: ev.missesBefore, timePenaltyBefore: ev.timePenaltyBefore,
     reloadWindows: (ev.reloadsAt || []).map((r: any) => ({ start: now + RANGE_APPROACH_MS + r.start / shootDur * animMs, end: now + RANGE_APPROACH_MS + r.end / shootDur * animMs })),
     stage: ev.stage || 'prone',
@@ -126,6 +127,7 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     name,
     short: shortName(name),
     teamId: meta?.teamId || '',
+    sparesAllowed: info.sparesAllowed,
     missesBefore: info.missesBefore, timePenaltyBefore: info.timePenaltyBefore,
     reloadWindows: (info.reloadsAt || []).map((r: any) => ({ start: now + (r.start - elapsed) / Math.max(0.05, remaining) * realRemMs, end: now + (r.end - elapsed) / Math.max(0.05, remaining) * realRemMs })),
     stage: info.stage || (info.prone ? 'prone' : 'standing'),
@@ -147,7 +149,7 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
 function ShootTargets({ session, now, large = false }: { session: any; now: number; large?: boolean }) {
   const progress = shootProgress(session, now);
   return (
-    <span className={`shoot-targets ${large ? 'large' : ''}`} aria-label={`Cibles : ${shootProgress(session, now).firedCount} tir(s) effectué(s)`}>
+    <span className={`shoot-targets ${large ? 'large' : ''}`} aria-label={`Cibles : ${progress.firedCount} tir(s) effectué(s)`}>
       {progress.targetStates.map((cls, i) => {
         const label = cls === 'pending' ? 'en attente' : cls === 'hit' ? 'touchée' : 'manquée';
         return (
@@ -158,6 +160,19 @@ function ShootTargets({ session, now, large = false }: { session: any; now: numb
       })}
     </span>
   );
+}
+
+function SpareRounds({ progress }: { progress: ReturnType<typeof shootProgress> }) {
+  if (!progress.spareStates.length) return null;
+  const labels = { available: 'disponible', loading: 'en cours de chargement', loaded: 'chargée', fired: 'tirée' };
+  return <span className="shoot-spares" role="group" aria-label="Trois balles de pioche">
+    <span>Pioches</span>
+    {progress.spareStates.map((state, i) => <span key={i} className={`shoot-spare spare-${state}`} role="img"
+      aria-label={`Pioche ${i + 1} : ${labels[state]}`} title={`Pioche ${i + 1} : ${labels[state]}`}>
+      <svg viewBox="0 0 16 30" aria-hidden="true"><path d="M4 27V10L8 2L12 10V27ZM3 27H13V29H3Z" />
+        <path className="shoot-spare-mark" d="M3 9L13 23M13 9L3 23" /></svg>
+    </span>)}
+  </span>;
 }
 
 function ShootingSim({ session, presentationClock }: { session: any; presentationClock: any }) {
@@ -174,7 +189,7 @@ function ShootingSim({ session, presentationClock }: { session: any; presentatio
       <ShootTargets session={session} now={now} large />
       <div className="shoot-sim-meta">
         <strong className="mono">{prog.hitsCount}/5</strong>
-        {prog.sparesUsed > 0 && <span className="shoot-spares">Pioche {prog.sparesUsed}/3</span>}
+        <SpareRounds progress={prog} />
         {prog.done ? (
           prog.missesCount > 0
             ? <span className="neg">{prog.missesCount} faute{prog.missesCount > 1 ? 's' : ''}</span>
@@ -247,8 +262,8 @@ function ShootingPanel({ rows, snapshot, sessions, focusKey, myTeamId, onSelect,
                 <span className="shoot-panel-targets">
                   <ShootTargets session={item} now={now} />
                   <span className="shoot-panel-prog mono">{prog.hitsCount}/5</span>
-                  {(prog.sparesUsed > 0 || prog.reloading) && <small className="shoot-spares">{prog.reloading ? 'Recharge…' : `Pioche ${prog.sparesUsed}/3`}</small>}
                 </span>
+                <SpareRounds progress={prog} />
               </button>
             );
           })}
@@ -1564,21 +1579,21 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       // visée et boucle de pénalité compris, sans dépendre de la caméra.
       const currentWind = snap?.wind || course.wind;
       if (windIndicator) {
-        windIndicator.hidden = !follow || !currentWind;
-        if (follow && currentWind && windBearing && windSpeed && windName) {
-          const relative = relativeWind(currentWind, [follow.tX, follow.tZ]);
+        windIndicator.hidden = !currentWind;
+        if (currentWind && windBearing && windSpeed && windName) {
+          const relative = relativeWind(currentWind, follow ? [follow.tX, follow.tZ] : [0, -1]);
           const delta = (relative.angle - windRotation) * Math.PI / 180;
           windRotation += Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
           windBearing.style.transform = `rotate(${windRotation}deg)`;
-          windBearing.style.setProperty('--windsock-extension', String(0.35 + Math.min(1, currentWind.speed / 8) * 0.65));
+          windIndicator.style.setProperty('--windsock-extension', String(0.35 + Math.min(1, currentWind.speed / 8) * 0.65));
           windBearing.style.opacity = currentWind.speed < 0.1 ? '0.6' : '1';
           windIndicator.dataset.angle = relative.angle.toFixed(1);
           const speedText = `${Number(currentWind.speed).toFixed(1)} m/s`;
-          const description = `${relative.label} · ${speedText} · ${follow.name}`;
+          const description = `${relative.label} · ${speedText} · ${follow?.name || 'Nord'}`;
           if (description !== lastWindDescription) {
             windSpeed.textContent = speedText;
-            windName.textContent = shortName(follow.name);
-            windIndicator.setAttribute('aria-label', `${relative.label}, ${speedText}, par rapport à ${follow.name}`);
+            windName.textContent = follow ? shortName(follow.name) : 'Repère : nord';
+            windIndicator.setAttribute('aria-label', `Manche à air : ${relative.label}, ${speedText}, repère ${follow?.name || 'nord'}`);
             lastWindDescription = description;
           }
         }
@@ -1716,21 +1731,29 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
   return <div ref={mountRef} className="live-canvas">
     <div ref={windIndicatorRef} className="live-relative-wind" role="img" aria-label="Vent relatif au biathlète" hidden>
       <div className="live-relative-wind-dial" aria-hidden="true">
-        <span className="live-relative-wind-forward">AVANT</span>
+        <span className="live-relative-wind-forward">↑</span>
         <svg className="live-relative-wind-skier" viewBox="-16 -18 32 36">
           <path d="M-5-14V14M5-14V14M-12 12L-9-3M12 12L9-3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
           <ellipse cx="0" cy="3" rx="4.5" ry="7" fill="currentColor" />
           <circle cx="0" cy="-7" r="4" fill="currentColor" />
         </svg>
         <span className="live-relative-wind-bearing">
-          <svg className="live-relative-wind-sock" viewBox="0 0 28 42">
-            <path d="M2 3V40" stroke="#94a3b8" strokeWidth="1.5" />
-            <path d="M4 4H24L18 36H10Z" fill="#fb923c" stroke="#fdba74" strokeWidth="0.7" />
-            <path d="M5.3 11H22.7L21.4 18H6.6ZM7.9 25H20.1L18.8 32H9.2Z" fill="#fff7ed" />
-            <ellipse cx="14" cy="4" rx="10" ry="2.5" fill="#17243b" stroke="#fed7aa" strokeWidth="1.2" />
+          <svg className="live-relative-wind-flow" viewBox="0 0 20 24">
+            <path d="M10 2V20M4 14L10 20L16 14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
       </div>
+      <span className="live-relative-wind-title">
+        <svg className="live-relative-wind-sock" viewBox="0 0 64 42" aria-hidden="true">
+          <path d="M8 7V40M3 40H13" fill="none" stroke="#cbd5e1" strokeWidth="2" />
+          <g className="live-relative-wind-fabric">
+            <path d="M10 7L59 13V22L10 29Z" fill="#f97316" stroke="#fdba74" />
+            <path d="M20 8.2L29 9.3V26.3L20 27.6ZM39 10.5L47 11.5V23.7L39 24.9Z" fill="#fff7ed" />
+            <ellipse cx="10" cy="18" rx="4" ry="11" fill="#17243b" stroke="#fed7aa" strokeWidth="2" />
+          </g>
+        </svg>
+        Vent
+      </span>
       <strong className="live-relative-wind-speed" />
       <small className="live-relative-wind-name" />
     </div>

@@ -26,7 +26,16 @@ export function shootProgress(session, now) {
   const done = hits.length >= 5 && firedCount === hits.length && now >= (session?.completedAt ?? Math.max(...fireAt));
   const hitsCount = targetStates.filter((s) => s === 'hit').length;
   const reloading = (session?.reloadWindows || []).some((w) => now >= w.start && now < w.end);
-  return { firedCount, done, hitsCount, missesCount: done ? 5 - hitsCount : 0, targetStates, reloading, sparesUsed: Math.max(0, firedCount - 5) };
+  // Déduire l'état des cartouches des seuls tirs déjà visibles, jamais du
+  // nombre de pioches que le plan prévoit d'utiliser plus tard.
+  const spareStates = session?.sparesAllowed === 3 || hits.length > 5
+    ? Array.from({ length: 3 }, (_, i) => {
+      if (now >= (fireAt[5 + i] ?? Infinity)) return 'fired';
+      const reload = session?.reloadWindows?.[i];
+      if (reload && now >= reload.start) return now < reload.end ? 'loading' : 'loaded';
+      return 'available';
+    }) : [];
+  return { spareStates, firedCount, done, hitsCount, missesCount: done ? 5 - hitsCount : 0, targetStates, reloading, sparesUsed: Math.max(0, firedCount - 5) };
 }
 
 // Les ticks rapides peuvent déjà contenir le bilan alors que le joueur voit

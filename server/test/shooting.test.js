@@ -24,6 +24,8 @@ function make(type = 'relay', spareHits = []) {
   const event = sim.enterRange(r, stop, 0);
   assert.equal(event.hits.length, 8);
   assert.equal(event.sparesUsed, 3);
+  assert.equal(event.sparesAllowed, 3);
+  assert.equal(sim.snapshot(false).shooting[r.key].sparesAllowed, 3);
   assert.deepEqual(event.targets, [0, 1, 2, 3, 4, 0, 2, 4]);
   assert.equal(event.misses, 0);
   assert.equal(r.pendingPenalty, 0);

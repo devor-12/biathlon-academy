@@ -655,6 +655,7 @@ export class RaceSim {
       targets,
       reloadsAt,
       sparesUsed,
+      sparesAllowed: this.isRelay ? 3 : 0,
       missesBefore: r.misses,
       timePenaltyBefore: r.timePenalty,
       misses,
@@ -689,7 +690,7 @@ export class RaceSim {
     r.rangeEntered = false;
     return {
       k: r.key, type: 'shoot', stage: stop.shoot, hits: shots, misses,
-      targets, reloadsAt, sparesUsed, missesBefore: r.misses, timePenaltyBefore: r.timePenalty,
+      targets, reloadsAt, sparesUsed, sparesAllowed: this.isRelay ? 3 : 0, missesBefore: r.misses, timePenaltyBefore: r.timePenalty,
       pen: penValue, penMode: this.penaltyMode, dur: r.rangeTotal, shootDur: r.shootTime,
       shotsAt: finalShotsAt, t: round1(runT),
       lap: rangeStageIndex, lapIndex: rangeStageIndex, leg: r.leg,
@@ -1277,6 +1278,7 @@ export class RaceSim {
           targets: r.shootSchedule.targets.slice(),
           reloadsAt: r.shootSchedule.reloadsAt,
           sparesUsed: r.shootSchedule.sparesUsed,
+          sparesAllowed: r.shootSchedule.sparesAllowed,
           missesBefore: r.shootSchedule.missesBefore,
           timePenaltyBefore: r.shootSchedule.timePenaltyBefore,
           misses: r.shootSchedule.misses,
