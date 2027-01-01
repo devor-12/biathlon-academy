@@ -1,6 +1,28 @@
-// Préserver les tirs lents au-delà d'une minute réelle et les rendre lisibles à ×16.
+// Les horaires suivent strictement le temps de course, même pour un passage
+// très court à ×16. Une durée minimale retiendrait le tireur après son départ.
 export function shootingAnimationDuration(seconds, speed = 1, rate = 2.5) {
-  return Math.max(1600, Math.max(0, seconds) * 1000 / (rate * Math.max(1, speed || 1)));
+  return Math.max(0, seconds) * 1000 / (rate * Math.max(1, speed || 1));
+}
+
+export function shootingTimeline(plan, simulationTime, now, speed = 1, rate = 2.5) {
+  const scale = 1000 / (rate * Math.max(1, speed || 1));
+  const elapsed = Math.max(0, simulationTime - plan.startT);
+  const at = (offset) => now + (offset - elapsed) * scale;
+  return {
+    startedAt: at(0),
+    fireAt: plan.shotsAt.map(at),
+    completedAt: at(plan.shootDur),
+    reloadWindows: (plan.reloadsAt || []).map((r) => ({ start: at(r.start), end: at(r.end) })),
+  };
+}
+
+export function retimeShootingSession(session, now, previousSpeed, speed) {
+  if (session.completedAt <= now || previousSpeed === speed) return session;
+  const at = (time) => time <= now ? time : now + (time - now) * previousSpeed / speed;
+  const completedAt = at(session.completedAt);
+  return { ...session, fireAt: session.fireAt.map(at), completedAt,
+    expiresAt: completedAt + (session.expiresAt - session.completedAt),
+    reloadWindows: (session.reloadWindows || []).map((r) => ({ start: at(r.start), end: at(r.end) })) };
 }
 
 export function normalizeShotPlan(rawHits, rawShotsAt, shootDur, rawTargets) {

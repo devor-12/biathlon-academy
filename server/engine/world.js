@@ -7,7 +7,7 @@ import {
   COUNTRIES, COUNTRY_BY_CODE, COUNTRY_CODES, DIVISIONS, DIVISION_RULES, TEAMS_PER_DIVISION, RACE_TYPES,
   INFRA_DEFAULT, BUDGET_BY_DIVISION, LEVEL_BY_DIVISION, MAX_FOREIGN, RETENTION_RATE,
   PREVIOUSLY_GENERATED_FEMALE_NAMES, CATEGORIES, VENUE_TIERS, VENUE_INFO, VENUE_NAMES, SEASON_WEEKS,
-  PURE_ATTRS, TRAITS, TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, COURSE_KINDS, MAX_ATHLETE_RATING,
+  PURE_ATTRS, TRAITS, TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, COURSE_KINDS, MAX_ATHLETE_RATING, MIN_SHOOTING_RATING, SHOOTING_ATTRS,
 } from './data.js';
 import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
@@ -541,7 +541,7 @@ export function createGame({ name, ownerId, seed }) {
   tx(() => {
     run(
       `INSERT INTO games (id, code, name, owner_id, seed, season, phase, current_event, world, history, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION }), '[]', now(),
+      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION, shootingRatingsVersion: 1 }), '[]', now(),
     );
     for (const c of COUNTRIES) {
       const used = new Set();
@@ -1732,6 +1732,35 @@ export function migrateSeasonRules() {
       if (!transferWindowOpen(game)) run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, game.id);
       run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, economyVersion: ECONOMY_VERSION }), game.id);
       changed++;
+    }
+  });
+  return changed;
+}
+
+// Recaler une seule fois les anciennes échelles (précision 35–95, vitesse 22–95)
+// sur 45–95. Lire les valeurs brutes avant toute normalisation au nouveau minimum.
+export function migrateShootingRatings() {
+  let changed = 0;
+  tx(() => {
+    for (const game of all(`SELECT id,world FROM games`)) {
+      const world = parseJson(game.world, {});
+      if (world.shootingRatingsVersion >= 1) continue;
+      for (const row of all(`SELECT * FROM athletes WHERE game_id=?`, game.id)) {
+        const attrs = parseJson(row.attrs, {}), potentials = parseJson(row.potentials, {});
+        for (const key of SHOOTING_ATTRS) {
+          const oldMinimum = key.endsWith('Precision') ? 35 : 22;
+          const rescale = (value) => round1(MIN_SHOOTING_RATING +
+            (clamp(Number.isFinite(Number(value)) ? Number(value) : 50, oldMinimum, MAX_ATHLETE_RATING) - oldMinimum) *
+            (MAX_ATHLETE_RATING - MIN_SHOOTING_RATING) / (MAX_ATHLETE_RATING - oldMinimum));
+          potentials[key] = rescale(potentials[key] ?? attrs[key]);
+          attrs[key] = rescale(attrs[key]);
+        }
+        const athlete = athleteFromRow({ ...row, attrs, potentials });
+        athlete.value = computeValue(athlete);
+        saveAthleteState(athlete);
+        changed++;
+      }
+      run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, shootingRatingsVersion: 1 }), game.id);
     }
   });
   return changed;

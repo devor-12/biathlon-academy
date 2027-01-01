@@ -1288,6 +1288,8 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: err.message || 'Erreur serveur' });
 });
 
+const migratedShooting = W.migrateShootingRatings();
+if (migratedShooting) console.log(`Migration des notes de tir vers 45–95 : ${migratedShooting} athlète(s) mis à jour.`);
 const migratedNames = W.migrateToMaleOnlyNames();
 if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
 const migratedLegacy = W.migrateLegacyData();

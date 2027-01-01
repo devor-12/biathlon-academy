@@ -1,6 +1,6 @@
 import {
   PURE_ATTRS, ATTR_WEIGHTS, TRAITS, COURSE_KINDS, COUNTRY_BY_CODE, VENUE_NAMES,
-  TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, MAX_ATHLETE_RATING, MIN_GENERATED_SHOOTING_PRECISION,
+  TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, MAX_ATHLETE_RATING, MIN_SHOOTING_RATING, SHOOTING_ATTRS,
 } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 
@@ -8,7 +8,7 @@ export function normalizeAthleteRatings(a) {
   a.attrs ||= {}; a.potentials ||= {};
   for (const key of PURE_ATTRS) {
     const value = Number(a.attrs[key]);
-    a.attrs[key] = clamp(Number.isFinite(value) ? value : 50, 0, MAX_ATHLETE_RATING);
+    a.attrs[key] = clamp(Number.isFinite(value) ? value : 50, SHOOTING_ATTRS.includes(key) ? MIN_SHOOTING_RATING : 0, MAX_ATHLETE_RATING);
     const potential = Number(a.potentials[key] ?? a.attrs[key]);
     a.potentials[key] = clamp(Number.isFinite(potential) ? potential : a.attrs[key], a.attrs[key], MAX_ATHLETE_RATING);
   }
@@ -115,7 +115,7 @@ export function generateAthlete(rng, opts = {}) {
   const specialties = rng.shuffle(PURE_ATTRS).slice(0, rng.int(1, 3));
   const attrs = {};
   for (const k of PURE_ATTRS) {
-    const minimum = k === 'pronePrecision' || k === 'standingPrecision' ? MIN_GENERATED_SHOOTING_PRECISION : 22;
+    const minimum = SHOOTING_ATTRS.includes(k) ? MIN_SHOOTING_RATING : 22;
     attrs[k] = clamp(Math.round(mean + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), minimum, MAX_ATHLETE_RATING);
   }
 
@@ -225,7 +225,6 @@ export function raceScore(a, raceType, courseKind, opts = {}) {
   );
 }
 
-const SHOOTING_ATTRS = ['pronePrecision', 'standingPrecision', 'proneSpeed', 'standingSpeed'];
 const PHYSICAL_ATTRS = ['sprint', 'speed', 'power'];
 
 // Mise à jour hebdomadaire du moral : retour vers la base de personnalité, effet du temps de jeu
@@ -368,6 +367,7 @@ export function developWeekly(a, opts) {
   a.confShort = clamp(round1(a.confShort + (a.confLong - a.confShort) * 0.08), 5, 100);
   a.teamConf = a.morale;
 
+  normalizeAthleteRatings(a);
   a.value = computeValue(a);
   return a;
 }

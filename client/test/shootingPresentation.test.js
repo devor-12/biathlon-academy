@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
-import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration } from '../src/shootingPresentation.js';
+import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration, shootingTimeline, retimeShootingSession } from '../src/shootingPresentation.js';
 
 assert.equal(shootingAnimationDuration(207, 1), 82800, 'un tir lent ne termine pas prématurément son animation après une minute');
 for (const speed of [1, 2, 4, 8, 16]) assert.equal(shootingAnimationDuration(207, speed), 82800 / speed);
-assert.equal(shootingAnimationDuration(10.5, 16), 1600, 'les cinq balles restent lisibles à grande vitesse');
+assert.equal(shootingAnimationDuration(10.5, 16), 262.5, 'aucune durée minimale qui retarde le départ à ×16');
+assert.equal(shootingAnimationDuration(0, 16), 0, 'un passage fini ne redémarre pas à la reconnexion');
+
+const schedule = { startT: 100, shootDur: 28, shotsAt: [8, 10, 12, 14, 16, 23], reloadsAt: [{ start: 16, end: 22 }] };
+for (const speed of [1, 2, 4, 8, 16]) {
+  const timeline = shootingTimeline(schedule, 104, 1000, speed);
+  assert.equal(timeline.fireAt[0], 1000 + 4 * 1000 / (2.5 * speed), 'le temps déjà écoulé dans le tick est déduit');
+  assert.equal(timeline.completedAt, 1000 + 24 * 1000 / (2.5 * speed), 'approche incluse dans l’installation, sans retard ajouté');
+  const later = shootingTimeline(schedule, 114, 1000 + 10 * 1000 / (2.5 * speed), speed);
+  assert.deepEqual(later.fireAt, timeline.fireAt, 'un nouveau tick garde le même calendrier lorsque la vitesse est constante');
+  assert.equal(later.completedAt, timeline.completedAt);
+}
+const atOne = { ...shootingTimeline(schedule, 110, 2000, 1), expiresAt: 2000 + 18 * 400 + 2000 };
+const atSixteen = retimeShootingSession(atOne, 2000, 1, 16);
+const authoritative = shootingTimeline(schedule, 110, 2000, 16);
+assert.deepEqual(atSixteen.fireAt.filter((at) => at > 2000), authoritative.fireAt.filter((at) => at > 2000));
+assert.equal(atSixteen.completedAt, authoritative.completedAt, 'accélérer pendant le tir recale immédiatement sa fin');
+assert.deepEqual(atSixteen.reloadWindows, authoritative.reloadWindows);
+assert.deepEqual(retimeShootingSession(atSixteen, 2000, 16, 1), atOne, 'ralentir rétablit les horaires sans rejouer les balles');
+const finishedTimeline = shootingTimeline(schedule, 129, 3000, 16);
+assert(finishedTimeline.fireAt.every((at) => at < 3000) && finishedTimeline.completedAt < 3000, 'un événement reçu après le départ ne retient pas le skieur');
 
 const plan = normalizeShotPlan([0, 1, 0, 1, 0, 1, 0, 1], [1, 2, 3, 4, 5, 12, 19, 26], 28, [0, 1, 2, 3, 4, 0, 2, 2]);
 const session = { ...plan, sparesAllowed: 3, fireAt: plan.shotsAt, completedAt: 28, missesBefore: 2,

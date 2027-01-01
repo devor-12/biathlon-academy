@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { shootingAccuracy, shootingDurationFactor, shootingTiming } from '../engine/shooting.js';
 import { generateAthlete, developWeekly, effectiveAttrs, ratingOf } from '../engine/athletes.js';
-import { PURE_ATTRS } from '../engine/data.js';
+import { PURE_ATTRS, SHOOTING_ATTRS } from '../engine/data.js';
 import { RaceSim } from '../engine/race.js';
 import { generateCourse } from '../engine/course.js';
 import { createRng } from '../engine/rng.js';
@@ -30,7 +30,7 @@ assert.deepEqual(shootingTiming(95, 5), { setup: 8.5, exit: 5.5, interval: 1.75 
 const rng = createRng(7);
 for (let i = 0; i < 1000; i++) {
   const athlete = generateAthlete(rng, { age: 16 + i % 23, level: i % 3 === 0 ? 2 : 0 });
-  assert(athlete.attrs.pronePrecision >= 35 && athlete.attrs.standingPrecision >= 35);
+  assert(SHOOTING_ATTRS.every((key) => athlete.attrs[key] >= 45 && athlete.potentials[key] >= 45));
   assert(PURE_ATTRS.every((key) => athlete.attrs[key] <= 95 && athlete.potentials[key] <= 95 && athlete.potentials[key] >= athlete.attrs[key]));
   assert(ratingOf(athlete.attrs) <= 95);
   const effective = effectiveAttrs({ ...athlete, hidden: { preferredType: 'sprint', preferredCourse: 'Oberhof' } }, 'sprint', 'montagne', 'Oberhof');
@@ -39,6 +39,13 @@ for (let i = 0; i < 1000; i++) {
   for (const key of PURE_ATTRS) { athlete.attrs[key] = 94.9; athlete.potentials[key] = 110; }
   developWeekly(athlete, { rng, infra: { training: 5, shooting: 5, gym: 5 }, raced: true });
   assert(PURE_ATTRS.every((key) => athlete.attrs[key] <= 95 && athlete.potentials[key] <= 95));
+}
+{
+  const athlete = generateAthlete(rng, { age: 38 });
+  athlete.hidden.declineAge = 30;
+  for (const key of SHOOTING_ATTRS) { athlete.attrs[key] = 45; athlete.potentials[key] = 45; }
+  for (let week = 0; week < 20; week++) developWeekly(athlete, { rng });
+  assert(SHOOTING_ATTRS.every((key) => athlete.attrs[key] >= 45 && athlete.potentials[key] >= 45), 'le déclin ne descend jamais sous 45 au tir');
 }
 function make(stage = 'prone') {
   const course = generateCourse(createRng(3), 'sprint', 'rouleur');
@@ -86,7 +93,29 @@ try {
   assert(Object.values(JSON.parse(migrated.attrs)).every((value) => value === 95));
   assert(Object.values(JSON.parse(migrated.potentials)).every((value) => value === 95));
   assert.equal(W.migrateAthleteRatings(), 0);
+  assert.equal(W.migrateShootingRatings(), 0, 'les nouvelles parties utilisent déjà la nouvelle échelle');
+  const legacyWorld = JSON.parse(get(`SELECT world FROM games WHERE id=?`, game.id).world);
+  delete legacyWorld.shootingRatingsVersion;
+  run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify(legacyWorld), game.id);
+  const oldAttrs = { ...attrs, endurance: 66, pronePrecision: 35, standingPrecision: 65, proneSpeed: 22, standingSpeed: 58.5 };
+  const oldPotentials = { ...potentials, endurance: 80, pronePrecision: 65, standingPrecision: 95, proneSpeed: 58.5, standingSpeed: 95 };
+  run(`UPDATE athletes SET attrs=?,potentials=? WHERE id=?`, JSON.stringify(oldAttrs), JSON.stringify(oldPotentials), row.id);
+  assert(W.migrateShootingRatings() > 0);
+  const lifted = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, row.id));
+  for (const [key, current, potential] of [['pronePrecision', 45, 70], ['standingPrecision', 70, 95], ['proneSpeed', 45, 70], ['standingSpeed', 70, 95]]) {
+    assert.equal(lifted.attrs[key], current);
+    assert.equal(lifted.potentials[key], potential);
+  }
+  assert.equal(lifted.attrs.endurance, 66, 'les notes physiques restent inchangées');
+  assert.equal(lifted.potentials.endurance, 80);
+  assert.equal(lifted.salary, row.salary, 'le contrat signé reste inchangé');
+  assert.equal(W.migrateShootingRatings(), 0, 'aucune seconde hausse au redémarrage');
+  run(`UPDATE athletes SET attrs=?,potentials=? WHERE id=?`, JSON.stringify({ ...oldAttrs, proneSpeed: 0 }), JSON.stringify({ ...oldPotentials, pronePrecision: 1 }), row.id);
+  W.migrateAthleteRatings();
+  const clamped = W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, row.id));
+  assert.equal(clamped.attrs.proneSpeed, 45);
+  assert.equal(clamped.potentials.pronePrecision, 45);
 } finally {
   db.close(); fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
 }
-console.log('✓ Tir : probabilités exactes, vent, curseur, temps, notes/potentiels ≤95, génération ≥35 et migration');
+console.log('✓ Tir : probabilités, vent, curseur, temps, notes/potentiels 45–95, déclin et migration proportionnelle unique');

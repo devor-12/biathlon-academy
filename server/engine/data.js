@@ -15,7 +15,8 @@ export const PURE_ATTRS = [
   'standingSpeed',
 ];
 export const MAX_ATHLETE_RATING = 95;
-export const MIN_GENERATED_SHOOTING_PRECISION = 35;
+export const MIN_SHOOTING_RATING = 45;
+export const SHOOTING_ATTRS = ['pronePrecision', 'standingPrecision', 'proneSpeed', 'standingSpeed'];
 
 export const ATTR_LABELS = {
   sprint: 'Sprint',

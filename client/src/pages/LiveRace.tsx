@@ -1,6 +1,6 @@
 import { checkpointStandings } from '../checkpointStandings.js';
 import { pickRaceAthlete } from '../raceSelection.js';
-import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration } from '../shootingPresentation.js';
+import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingTimeline, retimeShootingSession } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { createArticulatedSkier, animateArticulatedSkier, skierCycleRate } from '../skierAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
@@ -75,51 +75,14 @@ function clampNumber(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-// Session d'animation en temps réel d'un passage au pas de tir. Le serveur
-// fournit les horaires réalistes des 5 balles ; à vitesse élevée (×8/×16) on
-// garantit une durée minimale pour que les cibles restent observables.
-function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: number) {
-  const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
-  const animMs = shootingAnimationDuration(shootDur, speed, LIVE_RATE);
-  const fireAt = shotsAt.map((off) => now + RANGE_APPROACH_MS + clampNumber(off / shootDur, 0, 1.05) * animMs);
-  const lastFire = Math.max(...fireAt);
-  const name = meta?.name || '';
-  return {
-    id: `${ev.k}:${ev.stage || ''}:${ev.t ?? ''}`,
-    key: ev.k,
-    name,
-    short: shortName(name),
-    teamId: meta?.teamId || '',
-    sparesAllowed: ev.sparesAllowed,
-    missesBefore: ev.missesBefore, timePenaltyBefore: ev.timePenaltyBefore,
-    reloadWindows: (ev.reloadsAt || []).map((r: any) => ({ start: now + RANGE_APPROACH_MS + r.start / shootDur * animMs, end: now + RANGE_APPROACH_MS + r.end / shootDur * animMs })),
-    stage: ev.stage || 'prone',
-    prone: ev.stage === 'prone',
-    hits,
-    misses, targets,
-    shotsAt,
-    shootDur,
-    totalDur: Number(ev.dur) || shootDur,
-    startT: Number(ev.t) || 0,
-    startedAt: now,
-    completedAt: now + RANGE_APPROACH_MS + animMs,
-    fireAt,
-    expiresAt: now + RANGE_APPROACH_MS + animMs + SHOOT_HOLD_MS,
-    synthetic: false,
-  };
+// Les cibles et la scène utilisent les mêmes horaires de simulation.
+function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: number, snapT: number) {
+  return { ...buildShootSessionFromSnapshot(ev.k, meta, { ...ev, startT: ev.t, prone: ev.stage === 'prone' }, snapT, now, speed), synthetic: false };
 }
 
 function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT: number, now: number, speed: number) {
   const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(info.hits, info.shotsAt, Number(info.shootDur ?? info.dur ?? 24), info.targets);
-  const elapsed = Math.max(0, Number(snapT) - Number(info.startT ?? snapT));
-  const remaining = Math.max(0, shootDur - elapsed);
-  const realRemMs = shootingAnimationDuration(remaining, speed, LIVE_RATE);
-  const fireAt = shotsAt.map((off) => {
-    if (off <= elapsed + 1e-6) return now - 1;
-    if (remaining <= 0.05) return now;
-    return now + ((off - elapsed) / remaining) * realRemMs;
-  });
-  const lastFire = Math.max(...fireAt);
+  const timeline = shootingTimeline({ ...info, shotsAt, shootDur, startT: Number(info.startT ?? snapT) }, snapT, now, speed, LIVE_RATE);
   const name = meta?.name || '';
   return {
     id: `${key}:${info.stage || ''}:${info.startT ?? ''}`,
@@ -129,7 +92,7 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     teamId: meta?.teamId || '',
     sparesAllowed: info.sparesAllowed,
     missesBefore: info.missesBefore, timePenaltyBefore: info.timePenaltyBefore,
-    reloadWindows: (info.reloadsAt || []).map((r: any) => ({ start: now + (r.start - elapsed) / Math.max(0.05, remaining) * realRemMs, end: now + (r.end - elapsed) / Math.max(0.05, remaining) * realRemMs })),
+    reloadWindows: timeline.reloadWindows,
     stage: info.stage || (info.prone ? 'prone' : 'standing'),
     prone: !!info.prone,
     hits,
@@ -138,10 +101,8 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
     shootDur,
     totalDur: Number(info.dur) || shootDur,
     startT: Number(info.startT) || 0,
-    startedAt: now,
-    completedAt: now + realRemMs,
-    fireAt,
-    expiresAt: now + realRemMs + SHOOT_HOLD_MS,
+    ...timeline,
+    expiresAt: timeline.completedAt + SHOOT_HOLD_MS,
     synthetic: true,
   };
 }
@@ -359,7 +320,7 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, presentationClock, playbackSpeedRef, graphicsLevelRef, onSelect }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, shootSessionsRef, presentationClock, playbackSpeedRef, graphicsLevelRef, onSelect }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
   const windIndicatorRef = useRef<HTMLDivElement>(null);
   const onSelectRef = useRef(onSelect);
@@ -1167,18 +1128,16 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.visualDone = false;
               evRunner.visualDeparture = null;
               evRunner.visualPenalty = null;
-              const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
-              const spd = Number(snap.speed) || 1;
-              const animMs = shootingAnimationDuration(shootDur, spd, LIVE_RATE);
-              // Horaires réels des 5 balles : à ×8/×16 le passage simulé peut tenir
-              // dans un seul tick, l'animation garde donc une durée minimale lisible.
-              const approachMs = RANGE_APPROACH_MS;
+              const session = shootSessionsRef.current[ev.k] || buildShootSessionFromEvent(ev, null, now, playbackSpeed, snap.t);
+              // L'approche utilise le temps d'installation prévu par le serveur,
+              // sans décaler les balles ni la fin du passage.
+              const approachMs = Math.max(0, Math.min(RANGE_APPROACH_MS, session.fireAt[0] - now));
               evRunner.approachFrom = evRunner.displayDist;
               evRunner.approachStart = now;
               evRunner.approachUntil = now + approachMs;
-              evRunner.shotTimes = shotsAt.map((off) => now + approachMs + clampNumber(off / shootDur, 0, 1.05) * animMs);
-              evRunner.reloadWindows = (ev.reloadsAt || []).map((r: any) => ({ start: now + approachMs + r.start / shootDur * animMs, end: now + approachMs + r.end / shootDur * animMs }));
-              evRunner.visualRangeUntil = now + approachMs + animMs;
+              evRunner.shotTimes = session.fireAt;
+              evRunner.reloadWindows = session.reloadWindows;
+              evRunner.visualRangeUntil = session.completedAt;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'penalty' && evRunner && (evRunner.flags & 8)) {
               // La pénalité commence dès la sortie du pas de tir dans la simulation.
@@ -1209,19 +1168,26 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           }
         }
       }
-      // Reconnexion au milieu d'un passage : reprendre toutes les balles,
-      // y compris les pioches, aux horaires fournis par la simulation.
+      // Partager le calendrier du panneau de cibles, recalé à chaque tick et
+      // lors des changements de vitesse, y compris après une reconnexion.
       for (const [key, st] of runners) {
-        const info = snap?.shooting?.[key];
-        if (!(st.flags & 1) || !info || Math.abs((st.shootPlanStartT ?? -999) - info.startT) <= 0.2) continue;
-        const session = buildShootSessionFromSnapshot(key, null, info, snap.t, now, playbackSpeed);
+        const session = shootSessionsRef.current[key];
+        if (!session || st.shootSession === session) continue;
+        const samePass = Math.abs((st.shootPlanStartT ?? -999) - session.startT) <= 0.2 && st.shotsStage === session.stage;
+        if (!samePass) {
+          st.shotIndex = -1;
+          st.shotsLap = null;
+        }
+        st.shootSession = session;
+        st.shotsStage = session.stage;
         st.shotsPlan = session.hits;
         st.shotTargets = session.targets;
         st.shotTimes = session.fireAt;
         st.reloadWindows = session.reloadWindows;
         st.visualRangeUntil = session.completedAt;
-        st.shootPlanStartT = info.startT;
-        st.shotIndex = -1;
+        st.shootPlanStartT = session.startT;
+        // Une accélération peut rapprocher le premier tir avant la fin d'approche.
+        st.approachUntil = Math.min(st.approachUntil || now, Math.max(now, session.fireAt[0]));
       }
       for (const stMat of rangeStationMats) {
         const on = activeStages.has(stMat.index);
@@ -1955,12 +1921,29 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const gameIdRef = useRef<string | null>(null);
   const resyncRef = useRef<() => Promise<void>>(async () => {});
 
+  function updatePlaybackSpeed(value: number) {
+    const previous = speedRef.current;
+    if (previous !== value) {
+      const now = presentationClock.now();
+      const next = Object.fromEntries(Object.entries(shootSessionsRef.current).map(([key, session]) =>
+        [key, retimeShootingSession(session, now, previous, value)]));
+      shootSessionsRef.current = next;
+      setShootSessions(next);
+    }
+    speedRef.current = value;
+    setSpeed(value);
+  }
+
   useEffect(() => {
     pauseVersionRef.current = -1;
     let cancelled = false;
     const pendingFeed: any[] = [];
     const flushFeed = () => {
       const now = presentationClock.now();
+      for (const item of pendingFeed) {
+        const session = shootSessionsRef.current[item.k];
+        if (session && Math.abs(session.startT - (item.shootStartT ?? -999)) <= 0.2) item.revealAt = session.completedAt;
+      }
       if (handoffExpiresAt.current && now >= handoffExpiresAt.current) {
         handoffExpiresAt.current = 0;
         setHandoff(null);
@@ -1985,7 +1968,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         if (processedShootEvRef.current.has(evKey)) continue;
         processedShootEvRef.current.add(evKey);
         if (processedShootEvRef.current.size > 1500) processedShootEvRef.current.clear();
-        next[ev.k] = buildShootSessionFromEvent(ev, entrantsRef.current[ev.k], now, speedRef.current);
+        next[ev.k] = buildShootSessionFromEvent(ev, entrantsRef.current[ev.k], now, speedRef.current, snap.t);
         changed = true;
       }
       const infos = snap.shooting || {};
@@ -1994,8 +1977,6 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         if (!(row[5] & 1)) continue;
         const info = infos[row[0]];
         if (!info) continue;
-        const cur = next[row[0]];
-        if (cur && cur.stage === info.stage && Math.abs((cur.startT ?? -999) - (info.startT ?? 0)) <= 0.2) continue;
         next[row[0]] = buildShootSessionFromSnapshot(row[0], entrantsRef.current[row[0]], info, snap.t || 0, now, speedRef.current);
         changed = true;
       }
@@ -2029,8 +2010,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         if (r.liveInfo) {
           const rawSnap = r.liveInfo.snap || r.liveInfo.snapshot;
           const initialSpeed = LIVE_SPEEDS.includes(Number(r.liveInfo.speed)) ? Number(r.liveInfo.speed) : 1;
-          speedRef.current = initialSpeed;
-          setSpeed(initialSpeed);
+          updatePlaybackSpeed(initialSpeed);
           if (rawSnap) {
             const snap = { ...rawSnap, speed: initialSpeed, paused: !!r.liveInfo.paused, shooting: rawSnap.shooting || {} };
             const prevT = snapshotRef.current?.t;
@@ -2074,8 +2054,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       if (!payload || payload.raceId !== raceId) return;
       updatePauseState(!!payload.paused, payload.pauseVersion);
       if (payload.speed && LIVE_SPEEDS.includes(payload.speed) && payload.speed !== speedRef.current) {
-        speedRef.current = payload.speed;
-        setSpeed(payload.speed);
+        updatePlaybackSpeed(payload.speed);
       }
       const snap = {
         t: payload.t, r: payload.r, ev: payload.ev || [], done: !!payload.done, paused: !!payload.paused,
@@ -2093,6 +2072,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           id: `${e.t}-${e.k}-${e.type}-${e.stage || ''}-${i}`,
           name: entrantsRef.current[e.k]?.name || e.fromName || '',
           bib: entrantsRef.current[e.k]?.bib,
+          shootStartT: ['shoot', 'penalty', 'rangeExit', 'penaltyEnd'].includes(e.type) ? shootSessionsRef.current[e.k]?.startT : undefined,
           // Le tir est calculé à l'entrée du pas de tir. Attendre la fin
           // de son animation, y compris à vitesse élevée, avant tout bilan.
           revealAt: ['shoot', 'penalty', 'rangeExit', 'penaltyEnd'].includes(e.type)
@@ -2131,8 +2111,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     const onSpeed = (p: any) => {
       if (!p || p.raceId !== raceId) return;
       if (LIVE_SPEEDS.includes(p.speed)) {
-        speedRef.current = p.speed;
-        setSpeed(p.speed);
+        updatePlaybackSpeed(p.speed);
         setSpeedErr('');
         if (typeof p.paused === 'boolean') {
           updatePauseState(p.paused, p.pauseVersion);
@@ -2145,8 +2124,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       if (p.ok) {
         setSpeedErr('');
         if (LIVE_SPEEDS.includes(p.speed)) {
-          speedRef.current = p.speed;
-          setSpeed(p.speed);
+          updatePlaybackSpeed(p.speed);
         }
         if (typeof p.paused === 'boolean') {
           updatePauseState(p.paused, p.pauseVersion);
@@ -2453,8 +2431,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     if (!LIVE_SPEEDS.includes(value)) return;
     setSpeedErr('');
     const prev = speedRef.current;
-    speedRef.current = value;
-    setSpeed(value);
+    updatePlaybackSpeed(value);
     const s = socketRef.current;
     if (s && s.connected) {
       s.emit('race:speed', { raceId, speed: value, multiplier: value, reqId: Date.now() });
@@ -2464,8 +2441,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
     api(`/races/${raceId}/speed`, { method: 'POST', body: { speed: value } })
       .then((r: any) => {
         if (LIVE_SPEEDS.includes(r?.speed)) {
-          speedRef.current = r.speed;
-          setSpeed(r.speed);
+          updatePlaybackSpeed(r.speed);
         }
         if (typeof r?.paused === 'boolean') {
           updatePauseState(r.paused, r.pauseVersion);
@@ -2473,8 +2449,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
         }
       })
       .catch((e: any) => {
-        speedRef.current = prev;
-        setSpeed(prev);
+        updatePlaybackSpeed(prev);
         setSpeedErr(e.message || 'Vitesse refusée.');
       });
   }
@@ -2702,6 +2677,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             snapshotRef={snapshotRef}
             viewRef={viewRef}
             handoffRef={handoffRef}
+            shootSessionsRef={shootSessionsRef}
             presentationClock={presentationClock}
             playbackSpeedRef={speedRef}
             graphicsLevelRef={graphicsLevelRef}
