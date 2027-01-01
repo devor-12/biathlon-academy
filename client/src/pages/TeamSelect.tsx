@@ -7,8 +7,11 @@ export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: ()
   const meta = useMeta();
   const { gameId, state, notify } = ctx;
   const [data, setData] = useState<any>(null);
-  const [country, setCountry] = useState('FRA');
-  const [division, setDivision] = useState(3);
+  const [country, setCountry] = useState('ALL');
+  const [division, setDivision] = useState(1);
+  const [worldOnly, setWorldOnly] = useState(true);
+  const [rosters, setRosters] = useState<Record<string, any[]>>({});
+  const [rosterBusy, setRosterBusy] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState('');
   const [q, setQ] = useState('');
 
@@ -51,8 +54,24 @@ export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: ()
     }
   }
 
+  async function loadRoster(teamId: string) {
+    if (rosters[teamId] || rosterBusy[teamId]) return;
+    setRosterBusy((prev) => ({ ...prev, [teamId]: true }));
+    try {
+      const result = await api(`/games/${gameId}/teams/${teamId}/roster`);
+      setRosters((prev) => ({ ...prev, [teamId]: result.athletes }));
+    } catch (e: any) {
+      notify(e.message, 'error');
+    } finally {
+      setRosterBusy((prev) => ({ ...prev, [teamId]: false }));
+    }
+  }
+
   if (!data) return <Loading text="Chargement des clubs…" />;
-  const teams = data.teams.filter((t: any) => t.country === country && t.division === division && (!q || t.name.toLowerCase().includes(q.toLowerCase())));
+  const teams = data.teams.filter((t: any) => (country === 'ALL' || t.country === country) && t.division === division
+    && (!worldOnly || t.worldQualified) && (!q || t.name.toLowerCase().includes(q.toLowerCase())))
+    .sort((a: any, b: any) => b.startingRating - a.startingRating || b.bestRating - a.bestRating || a.name.localeCompare(b.name));
+  const recommended = data.teams.find((team: any) => team.id === data.recommendedTeamId);
   const canClaim = data.canClaim && !state.team;
 
   return (
@@ -71,21 +90,29 @@ export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: ()
         )}
       </div>
 
+      {recommended && <div className="team-select-recommendation">
+        <div><strong>🌍 Meilleur club libre qualifié aux Mondiaux</strong>
+          <p>{recommended.flag} {recommended.name} · Titulaires : <b>{recommended.startingRating}/95</b></p></div>
+        <button className="btn btn-secondary" onClick={() => { setWorldOnly(true); setCountry('ALL'); setDivision(1); setQ(''); }}>Voir les clubs qualifiés</button>
+      </div>}
+
       <div className="team-select-filters">
-        <div className="seg">
+        <select aria-label="Pays du championnat" value={country} onChange={(e) => setCountry(e.target.value)}>
+          <option value="ALL">Tous les pays</option>
           {meta.countries.map((c: any) => (
-            <button key={c.code} className={`seg-btn ${country === c.code ? 'active' : ''}`} onClick={() => setCountry(c.code)}>
+            <option key={c.code} value={c.code}>
               {c.flag} {c.name}
-            </button>
+            </option>
           ))}
-        </div>
+        </select>
         <div className="seg">
           {meta.divisions.map((d: any) => (
-            <button key={d.division} className={`seg-btn ${division === d.division ? 'active' : ''}`} onClick={() => setDivision(d.division)}>
+            <button key={d.division} className={`seg-btn ${division === d.division ? 'active' : ''}`} onClick={() => { setDivision(d.division); if (d.division !== 1) setWorldOnly(false); }}>
               D{d.division} · {d.min}–{d.max} athlètes · {d.starters} titulaires
             </button>
           ))}
         </div>
+        <label className="team-select-world-filter"><input type="checkbox" checked={worldOnly} onChange={(e) => { setWorldOnly(e.target.checked); if (e.target.checked) setDivision(1); }} /> Qualifiés aux Mondiaux</label>
         <input placeholder="Rechercher un club…" value={q} onChange={(e) => setQ(e.target.value)} className="search-input" />
       </div>
 
@@ -99,12 +126,29 @@ export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: ()
               </div>
               {t.claimed && <span className="tag tag-slate">{t.isMine ? 'Vous' : t.claimedBy}</span>}
             </div>
+            <div className="team-pick-tags">
+              {t.worldQualified && <span className="tag tag-green">🌍 Mondiaux</span>}
+              {t.id === data.recommendedTeamId && <span className="tag tag-blue">Recommandée</span>}
+              <span className="muted small">Niveau : {t.strengthRank === 1 ? '1er' : `${t.strengthRank}e`} de {t.countryName} en D{t.division}</span>
+            </div>
             <div className="team-pick-stats">
+              <div><span>Niveau des titulaires</span><strong>{t.startingRating}/95</strong></div>
+              <div><span>Meilleur biathlète</span><strong>{t.bestRating}/95</strong></div>
               <div><span>Effectif</span><strong>{t.rosterCount}</strong></div>
               <div><span>Budget</span><strong>{euroShort(t.budget)}</strong></div>
               <div><span>Réputation</span><strong>{t.reputation}</strong></div>
               <div><span>Valeur effectif</span><strong>{euroShort(t.squadValue)}</strong></div>
             </div>
+            <div className="team-pick-athletes">
+              {(t.topAthletes || []).map((athlete: any) => <div key={athlete.id}><span>{athlete.name}</span><strong>{athlete.overall}/95</strong></div>)}
+            </div>
+            <details className="team-pick-roster" onToggle={(e) => { if (e.currentTarget.open) loadRoster(t.id); }}>
+              <summary>Voir les {t.rosterCount} biathlètes</summary>
+              {rosterBusy[t.id] ? <p className="muted small">Chargement…</p> : rosters[t.id] ? <table>
+                <thead><tr><th>Biathlète</th><th>Âge</th><th>Ski</th><th>Tir</th><th>Note</th></tr></thead>
+                <tbody>{rosters[t.id].map((athlete: any) => <tr key={athlete.id}><td>{athlete.flag} {athlete.name}</td><td>{athlete.age}</td><td>{athlete.skiRating}</td><td>{athlete.shootingRating}</td><td><strong>{athlete.overall}</strong></td></tr>)}</tbody>
+              </table> : <button className="btn btn-secondary btn-sm" onClick={() => loadRoster(t.id)}>Réessayer</button>}
+            </details>
             <button className="btn btn-primary btn-block" disabled={!canClaim || t.claimed || busy === t.id} onClick={() => claim(t)}>
               {t.claimed ? 'Déjà dirigé' : busy === t.id ? '…' : !canClaim ? 'Indisponible' : 'Prendre les rênes'}
             </button>

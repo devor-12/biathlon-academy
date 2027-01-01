@@ -584,22 +584,20 @@ app.delete('/api/games/:id', auth, wrap((req, res) => {
 app.get('/api/games/:id/teams', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   requireMember(game.id, req.user);
-  const rows = all(
-    `SELECT t.id, t.name, t.short_name, t.city, t.country, t.division, t.reputation, t.last_points, t.budget, m.user_id, u.name AS manager,
-            (SELECT COUNT(*) FROM athletes a WHERE a.team_id=t.id AND a.academy=0 AND a.retired=0) AS roster_count,
-            (SELECT COALESCE(SUM(a.value),0) FROM athletes a WHERE a.team_id=t.id AND a.academy=0 AND a.retired=0) AS squad_value
-     FROM teams t LEFT JOIN members m ON m.game_id=t.game_id AND m.team_id=t.id LEFT JOIN users u ON u.id=m.user_id
-     WHERE t.game_id=? ORDER BY t.country, t.division, t.slot`,
-    game.id,
-  );
+  const teams = W.selectionTeams(game, req.user.id);
+  const recommended = teams.filter((team) => team.worldQualified && !team.claimed)
+    .sort((a, b) => b.startingRating - a.startingRating || b.bestRating - a.bestRating || a.name.localeCompare(b.name))[0];
   res.json({
-    teams: rows.map((r) => ({
-      id: r.id, name: r.name, shortName: r.short_name, city: r.city, country: r.country, countryName: COUNTRY_BY_CODE[r.country]?.name,
-      flag: COUNTRY_BY_CODE[r.country]?.flag, division: r.division, reputation: r.reputation, lastPoints: round1(r.last_points || 0),
-      budget: r.budget, claimedBy: r.manager || null, claimed: !!r.user_id, isMine: r.user_id === req.user.id, rosterCount: r.roster_count, squadValue: r.squad_value,
-    })),
+    teams, recommendedTeamId: recommended?.id || null,
     phase: game.phase, season: game.season, currentEvent: game.current_event, canClaim: ['preseason', 'offseason'].includes(game.phase) || (game.phase === 'season' && game.season === 1 && game.current_event === 0),
   });
+}));
+
+app.get('/api/games/:id/teams/:teamId/roster', auth, wrap((req, res) => {
+  const game = getGameOr404(req.params.id);
+  requireMember(game.id, req.user);
+  if (!get(`SELECT id FROM teams WHERE id=? AND game_id=?`, req.params.teamId, game.id)) throw new Error('Équipe introuvable.');
+  res.json({ athletes: W.selectionRoster(game.id, req.params.teamId) });
 }));
 
 app.post('/api/games/:id/claim', auth, wrap((req, res) => {
@@ -1290,6 +1288,8 @@ app.use((err, req, res, next) => {
 
 const migratedShooting = W.migrateShootingRatings();
 if (migratedShooting) console.log(`Migration des notes de tir vers 45–95 : ${migratedShooting} athlète(s) mis à jour.`);
+const migratedNations = W.migrateNationRules();
+if (migratedNations) console.log(`Migration des championnats nationaux et qualifications aux Mondiaux : ${migratedNations} partie(s) mise(s) à jour.`);
 const migratedNames = W.migrateToMaleOnlyNames();
 if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
 const migratedLegacy = W.migrateLegacyData();

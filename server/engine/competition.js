@@ -10,7 +10,11 @@ export function assertTransferWindow(game) {
 }
 export function qualifiedTeamIds(game, season = game.season) {
   const previous = json(game.history, []).find((entry) => entry.season === season - 1);
-  return (previous?.champions || []).filter((c) => c.division === 1 && c.teamId).map((c) => c.teamId);
+  const champions = (previous?.champions || []).filter((c) => c.division === 1 && c.teamId);
+  const countries = new Set(champions.map((c) => c.country));
+  const seeded = (json(game.world, {}).seededWorldChampions || [])
+    .filter((c) => c.season === season && c.teamId && !countries.has(c.country));
+  return [...new Set([...champions, ...seeded].map((c) => c.teamId))];
 }
 export function teamCanEnterEvent(game, event, team, season = game.season) {
   return event?.competition !== 'world' || (team.division === 1 && qualifiedTeamIds(game, season).includes(team.id));

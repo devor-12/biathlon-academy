@@ -167,6 +167,65 @@ export function humanTeamIds(gameId) {
   return new Set(all(`SELECT team_id FROM members WHERE game_id=? AND team_id IS NOT NULL`, gameId).map((r) => r.team_id));
 }
 
+function selectionAthlete(row) {
+  const athlete = athleteFromRow(row), attrs = athlete.attrs;
+  return { id: row.id, name: fullName(athlete), age: row.age, country: row.country,
+    flag: COUNTRY_BY_CODE[row.country]?.flag, overall: ratingOf(attrs),
+    skiRating: round1((attrs.sprint + attrs.endurance + attrs.speed + attrs.power) / 4),
+    shootingRating: round1((attrs.pronePrecision + attrs.standingPrecision + attrs.proneSpeed + attrs.standingSpeed) / 4) };
+}
+
+export function selectionRoster(gameId, teamId) {
+  return all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, teamId)
+    .map(selectionAthlete).sort((a, b) => b.overall - a.overall || a.name.localeCompare(b.name));
+}
+
+export function selectionTeams(game, viewerId = null) {
+  const rosters = new Map();
+  for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND team_id IS NOT NULL AND academy=0 AND retired=0`, game.id)) {
+    if (!rosters.has(row.team_id)) rosters.set(row.team_id, []);
+    rosters.get(row.team_id).push({ ...selectionAthlete(row), value: row.value });
+  }
+  const qualified = new Set(qualifiedTeamIds(game, game.season + (game.phase === 'offseason' ? 1 : 0)));
+  const teams = all(`SELECT t.*,m.user_id,u.name manager FROM teams t
+    LEFT JOIN members m ON m.game_id=t.game_id AND m.team_id=t.id LEFT JOIN users u ON u.id=m.user_id
+    WHERE t.game_id=? ORDER BY t.country,t.division,t.slot`, game.id).map((row) => {
+    const roster = (rosters.get(row.id) || []).sort((a, b) => b.overall - a.overall || a.name.localeCompare(b.name));
+    const starters = roster.slice(0, DIVISION_RULES[row.division].starters);
+    const average = (athletes) => athletes.length ? round1(athletes.reduce((sum, a) => sum + a.overall, 0) / athletes.length) : 0;
+    return { id: row.id, name: row.name, shortName: row.short_name, city: row.city, country: row.country,
+      countryName: COUNTRY_BY_CODE[row.country]?.name, flag: COUNTRY_BY_CODE[row.country]?.flag,
+      division: row.division, reputation: row.reputation, lastPoints: round1(row.last_points || 0), budget: row.budget,
+      claimedBy: row.manager || null, claimed: !!row.user_id, isMine: row.user_id === viewerId,
+      rosterCount: roster.length, squadValue: roster.reduce((sum, a) => sum + a.value, 0),
+      averageRating: average(roster), startingRating: average(starters), bestRating: roster[0]?.overall || 0,
+      topAthletes: roster.slice(0, 3).map(({ value, ...athlete }) => athlete), worldQualified: row.division === 1 && qualified.has(row.id) };
+  });
+  const groups = new Map();
+  for (const team of teams) {
+    const key = `${team.country}:${team.division}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(team);
+  }
+  for (const group of groups.values()) group.sort((a, b) => b.startingRating - a.startingRating || b.bestRating - a.bestRating || a.name.localeCompare(b.name))
+    .forEach((team, i) => { team.strengthRank = i + 1; });
+  return teams;
+}
+
+function seedWorldChampions(gameId, countries, season) {
+  const game = getGame(gameId), world = worldOf(game);
+  const previous = parseJson(game.history, []).find((entry) => entry.season === season - 1);
+  const actual = new Set((previous?.champions || []).filter((c) => c.division === 1 && c.teamId).map((c) => c.country));
+  const seeded = [...(world.seededWorldChampions || [])];
+  const teams = selectionTeams(game);
+  for (const country of countries) {
+    if (actual.has(country) || seeded.some((c) => c.country === country && c.season === season)) continue;
+    const best = teams.find((team) => team.country === country && team.division === 1 && team.strengthRank === 1);
+    if (best) seeded.push({ season, country, teamId: best.id });
+  }
+  run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, seededWorldChampions: seeded }), gameId);
+}
+
 // ---------------------------------------------------------------------------
 // Calendrier & création de parties
 // ---------------------------------------------------------------------------
@@ -322,7 +381,7 @@ function generateCode() {
 function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
   const teamId = randomUUID();
   const infra = { ...INFRA_DEFAULT };
-  const level = LEVEL_BY_DIVISION[div] + (rng() - 0.5) * 0.1 - slot * 0.002;
+  const level = LEVEL_BY_DIVISION[div] + (rng() - 0.5) * 0.04 + 0.1 - slot * 0.01;
   const budget = Math.round((BUDGET_BY_DIVISION[div] + rng.int(-15, 25) * 1000) / 1000) * 1000;
   const reputation = clamp(22 + (3 - div) * 12 + rng.int(0, 14) + (slot < 6 ? 6 : 0), 15, 85);
   run(
@@ -353,9 +412,10 @@ function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
   return teamId;
 }
 
-function prepareSeasonRaces(gameId, season, calendar) {
+function prepareSeasonRaces(gameId, season, calendar, { countries = COUNTRIES, includeWorld = true, skipExisting = false } = {}) {
   const game = getGame(gameId);
   for (const event of calendar) {
+    if (event.competition === 'world' && !includeWorld) continue;
     if (event.competition === 'world' && !qualifiedTeamIds(game, season).length) continue;
     const category = event.category || 3;
     const weight = CATEGORIES[category]?.pointsMultiplier || 1;
@@ -365,9 +425,10 @@ function prepareSeasonRaces(gameId, season, calendar) {
       const courseJson = JSON.stringify(course);
       const raceDate = event.dates?.[raceIndex] || event.date || null;
       const venue = event.venue || event.name;
-      const countries = event.competition === 'world' ? [{ code: 'WORLD' }] : COUNTRIES;
-      for (const c of countries) {
+      const hosts = event.competition === 'world' ? [{ code: 'WORLD' }] : countries;
+      for (const c of hosts) {
         for (const div of event.competition === 'world' ? [1] : DIVISIONS) {
+          if (skipExisting && get(`SELECT id FROM races WHERE game_id=? AND season=? AND event_index=? AND race_index=? AND country=? AND division=?`, gameId, season, event.index, raceIndex, c.code, div)) continue;
           run(
             `INSERT INTO races (id, game_id, season, event_index, race_index, type, country, division, category, race_date, venue, weight, course, status, results, created_at, competition)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -541,7 +602,7 @@ export function createGame({ name, ownerId, seed }) {
   tx(() => {
     run(
       `INSERT INTO games (id, code, name, owner_id, seed, season, phase, current_event, world, history, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION, shootingRatingsVersion: 1 }), '[]', now(),
+      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION, shootingRatingsVersion: 1, nationRulesVersion: 1 }), '[]', now(),
     );
     for (const c of COUNTRIES) {
       const used = new Set();
@@ -552,6 +613,7 @@ export function createGame({ name, ownerId, seed }) {
         }
       }
     }
+    seedWorldChampions(gameId, COUNTRIES.map((c) => c.code), 1);
     prepareSeasonRaces(gameId, 1, calendar);
     ensureAiTransferListings(gameId, rng);
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
@@ -1759,6 +1821,42 @@ export function migrateShootingRatings() {
         changed++;
       }
       run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, shootingRatingsVersion: 1 }), game.id);
+    }
+  });
+  return changed;
+}
+
+export function migrateNationRules() {
+  let changed = 0;
+  tx(() => {
+    for (const game of all(`SELECT * FROM games`)) {
+      const world = worldOf(game);
+      const present = new Set(all(`SELECT DISTINCT country FROM teams WHERE game_id=?`, game.id).map((t) => t.country));
+      const missing = COUNTRIES.filter((country) => !present.has(country.code));
+      if (world.nationRulesVersion >= 1 && !missing.length) continue;
+      const rng = createRng(game.seed + 819173);
+      for (const country of missing) {
+        const used = new Set();
+        for (const division of DIVISIONS) {
+          const names = makeTeamNames(rng, country, TEAMS_PER_DIVISION, used);
+          for (let slot = 0; slot < TEAMS_PER_DIVISION; slot++) {
+            const id = createTeamWithRoster(game.id, rng, country, division, slot, names[slot]);
+            const team = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, id));
+            const sponsorSeason = game.season + (game.phase === 'offseason' ? 1 : 0);
+            generateSponsorOffers(game.id, team, sponsorSeason, rng);
+            autoSignBestSponsor(game.id, team, sponsorSeason);
+          }
+        }
+      }
+      const season = game.season + (game.phase === 'offseason' ? 1 : 0);
+      seedWorldChampions(game.id, game.season === 1 ? COUNTRY_CODES : missing.map((c) => c.code), season);
+      if (game.phase !== 'offseason') {
+        const remaining = (world.calendar || []).filter((event) => game.phase === 'preseason' || event.index >= game.current_event);
+        prepareSeasonRaces(game.id, game.season, remaining, { countries: missing, skipExisting: true });
+      }
+      const latest = worldOf(getGame(game.id));
+      run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...latest, nationRulesVersion: 1 }), game.id);
+      changed++;
     }
   });
   return changed;

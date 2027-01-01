@@ -107,7 +107,7 @@ export function teamStatuses(athletes) {
 
 export function generateAthlete(rng, opts = {}) {
   const country = opts.country || 'FRA';
-  const level = opts.level ?? 0.4;
+  const level = (opts.level ?? 0.4) + (COUNTRY_BY_CODE[country]?.strength?.offset || 0);
   const age = opts.age ?? (rng.chance(0.15) ? rng.int(18, 20) : rng.int(20, 33));
   const c = COUNTRY_BY_CODE[country];
 
@@ -171,13 +171,14 @@ export function generateAthlete(rng, opts = {}) {
 
 export function generateAcademyAthlete(rng, { country = 'FRA', academyLevel = 1 } = {}) {
   const level = clamp(Math.floor(academyLevel), 1, 5);
-  // Au niveau 1, un jeune doit encore se former avant de jouer en D3.
+  // Au niveau 1, les meilleurs débutants restent sous le sommet de la D3.
   // Chaque amélioration relève le niveau actuel et, par conséquent, le potentiel.
   const athlete = generateAthlete(rng, {
     country, academy: true, age: rng.int(16, 18),
-    level: 0.02 + (level - 1) * 0.14 + rng() * 0.06,
+    level: 0.24 + (level - 1) * 0.12 + rng() * 0.12,
   });
-  const ceiling = 40 + (level - 1) * 5;
+  const nationalBonus = (COUNTRY_BY_CODE[country]?.strength?.offset || 0) * 36;
+  const ceiling = 54 + (level - 1) * 3 + nationalBonus;
   const minimum = (key) => SHOOTING_ATTRS.includes(key) ? MIN_SHOOTING_RATING : 22;
   const current = PURE_ATTRS.reduce((sum, key) => sum + athlete.attrs[key] * ATTR_WEIGHTS[key], 0);
   if (current > ceiling) {
@@ -187,6 +188,19 @@ export function generateAcademyAthlete(rng, { country = 'FRA', academyLevel = 1 
       // Garder les spécialités, les notes de tir ≥45 et la marge de progression.
       athlete.attrs[key] = Math.floor((minimum(key) + (athlete.attrs[key] - minimum(key)) * scale) * 10) / 10;
     }
+  }
+  // Les meilleurs talents du niveau 1 dépassent légèrement le sommet de la D3 ;
+  // ceux du niveau 5 peuvent atteindre les meilleurs professionnels de D1.
+  const talent = rng();
+  const targetPotential = clamp(54 + (level - 1) * 4.5 + talent * (10 + (level - 1) * 1.5) + nationalBonus,
+    ratingOf(athlete.attrs), MAX_ATHLETE_RATING);
+  const currentRating = PURE_ATTRS.reduce((sum, key) => sum + athlete.attrs[key] * ATTR_WEIGHTS[key], 0);
+  const potentialRating = PURE_ATTRS.reduce((sum, key) => sum + athlete.potentials[key] * ATTR_WEIGHTS[key], 0);
+  for (const key of PURE_ATTRS) {
+    const current = athlete.attrs[key], potential = athlete.potentials[key];
+    athlete.potentials[key] = round1(targetPotential <= potentialRating
+      ? current + (potential - current) * (targetPotential - currentRating) / Math.max(0.001, potentialRating - currentRating)
+      : potential + (MAX_ATHLETE_RATING - potential) * (targetPotential - potentialRating) / Math.max(0.001, MAX_ATHLETE_RATING - potentialRating));
   }
   normalizeAthleteRatings(athlete);
   athlete.value = computeValue(athlete);

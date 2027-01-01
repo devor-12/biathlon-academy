@@ -3,7 +3,7 @@ import fs from 'node:fs';
 process.env.DATA_DIR = fs.mkdtempSync('/tmp/biathlon-venues-');
 const { get, all, run, db } = await import('../db.js');
 const W = await import('../engine/world.js');
-const { VENUE_NAMES } = await import('../engine/data.js');
+const { VENUE_NAMES, VENUE_INFO } = await import('../engine/data.js');
 const { VENUE_LAYOUTS } = await import('../../shared/venues.js');
 try {
   run(`INSERT INTO users (id,name,name_key,token,created_at) VALUES ('venues','Venues','venues','venues',1)`);
@@ -11,6 +11,7 @@ try {
   const world = W.worldOf(game);
   assert.equal(world.calendar.length, 32);
   assert(VENUE_NAMES.every((v) => VENUE_LAYOUTS[v]));
+  for (const venue of ['Östersund', 'Nové Město', 'Kontiolahti']) assert.equal(VENUE_INFO[venue].category, 1, 'les nouveaux championnats conservent le prestige des sites mondiaux');
   assert(world.calendar.every((e) => VENUE_LAYOUTS[e.venue]));
   for (const cat of [1, 2, 3]) assert.equal(world.calendar.filter((e) => e.competition !== 'world' && e.category === cat).length, 8);
   for (const row of all(`SELECT venue,course FROM races WHERE game_id=?`, game.id)) {

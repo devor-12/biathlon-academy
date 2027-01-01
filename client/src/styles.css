@@ -900,6 +900,19 @@ input[type='checkbox'] {
 .team-select-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .team-select-head h2 { font-size: 24px; margin-bottom: 5px; }
 .team-select-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.team-select-filters .seg { flex-wrap: wrap; }
+.team-select-filters select { max-width: 100%; }
+.team-select-recommendation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 12px; background: rgba(37, 99, 235, 0.12); }
+.team-select-recommendation p { margin: 5px 0 0; }
+.team-select-world-filter { display: flex; align-items: center; gap: 7px; }
+.team-select-world-filter input { width: auto; }
+.team-pick-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.team-pick-athletes > div { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 0; }
+.team-pick-roster { min-width: 0; overflow-x: auto; font-size: 11px; }
+.team-pick-roster summary { cursor: pointer; padding: 6px 0; font-size: 12px; }
+.team-pick-roster table { width: 100%; border-collapse: collapse; }
+.team-pick-roster th, .team-pick-roster td { padding: 5px 3px; text-align: right; }
+.team-pick-roster th:first-child, .team-pick-roster td:first-child { text-align: left; }
 .team-pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
 .team-pick {
   background: linear-gradient(180deg, rgba(16, 37, 65, 0.9), rgba(11, 26, 46, 0.92));

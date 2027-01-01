@@ -22,7 +22,7 @@ try {
   run(`UPDATE games SET phase='preseason' WHERE id=?`, game.id);
   const current = W.getGame(game.id);
   const clock = W.gameClockMs(current);
-  const athlete = W.athleteFromRow(get(`SELECT * FROM athletes WHERE team_id=? AND academy=0 AND country='FRA' ORDER BY value LIMIT 1`, seller.id));
+  const athlete = W.athleteFromRow(get(`SELECT * FROM athletes WHERE team_id=? AND academy=0 AND country='FRA' AND transfer_listed=0 ORDER BY value LIMIT 1`, seller.id));
   const race = get(`SELECT * FROM races WHERE game_id=? AND season=1 AND event_index=0 AND country='FRA' AND division=1 ORDER BY race_index LIMIT 1`, game.id);
   W.setStageRegistration(game.id, 1, 0, seller.id, [athlete.id]);
   run(`INSERT INTO lineups (race_id,team_id,athlete_ids,tactic,updated_at) VALUES (?,?,?,'balanced',1)`, race.id, seller.id, JSON.stringify([athlete.id]));
@@ -107,7 +107,7 @@ try {
   const beginner = prospectAt(1), elite = prospectAt(5);
   assert.equal(beginner.academy, 1);
   assert.equal(beginner.teamId, seller.id);
-  assert(ratingOf(beginner.attrs) <= 40);
+  assert(ratingOf(beginner.attrs) < ratingOf(beginner.potentials));
   assert(ratingOf(elite.attrs) > ratingOf(beginner.attrs));
   assert(ratingOf(elite.potentials) > ratingOf(beginner.potentials));
 

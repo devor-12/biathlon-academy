@@ -8,7 +8,7 @@ const RS = await import('../raceService.js');
 const {
   RACE_TYPES, PREVIOUSLY_GENERATED_FEMALE_NAMES, CATEGORIES, EVENT_COUNT, SEASON_WEEKS,
   SALARY_MONTHS_EVENTS, TRAINING_FOCUSES, VENUE_INFO, PURE_ATTRS,
-  FACILITIES, facilityUpgradeCost, FACILITY_COST_MULTIPLIER,
+  FACILITIES, facilityUpgradeCost, FACILITY_COST_MULTIPLIER, COUNTRIES, DIVISIONS, TEAMS_PER_DIVISION,
 } = await import('../engine/data.js');
 const { formatTime, formatGap, RaceSim } = await import('../engine/race.js');
 const { teamStatuses, applyRaceOutcome, weeklyMoraleUpdate, applyStageParticipation, developWeekly } = await import('../engine/athletes.js');
@@ -32,7 +32,7 @@ const teamCount = get(`SELECT COUNT(*) c FROM teams WHERE game_id=?`, game.id).c
 const athleteCount = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=?`, game.id).c;
 const raceCount = get(`SELECT COUNT(*) c FROM races WHERE game_id=?`, game.id).c;
 log(`Équipes: ${teamCount}, athlètes: ${athleteCount}, courses: ${raceCount}`);
-assert(teamCount === 180, '180 équipes (3 pays × 3 divisions × 20)');
+assert(teamCount === COUNTRIES.length * DIVISIONS.length * TEAMS_PER_DIVISION, '600 équipes (10 pays × 3 divisions × 20)');
 assert(athleteCount > 1000, 'plus de 1000 athlètes générés');
 assert(EVENT_COUNT === 24 && SEASON_WEEKS === 16, 'constantes : 24 étapes classiques sur 16 semaines');
 
@@ -171,7 +171,7 @@ if (massRace0) {
 // Simuler l'étape 1
 const first = RS.simulateEvent(game.id);
 const expectedPerLigue = calendar[0].program.length;
-assert(first.simulated === expectedPerLigue * 9 && first.simulated >= 18, `étape 1 simulée : ${first.simulated} courses (${expectedPerLigue} par ligue)`);
+assert(first.simulated === expectedPerLigue * COUNTRIES.length * DIVISIONS.length && first.simulated >= 18, `étape 1 simulée : ${first.simulated} courses (${expectedPerLigue} par ligue)`);
 const mySprint = stage0Races.find((r) => r.type === 'sprint');
 if (mySprint) {
   const finished = get(`SELECT * FROM races WHERE id=?`, mySprint.id);
@@ -180,7 +180,7 @@ if (mySprint) {
   assert(results.results.length > 0 && results.results[0].time > 0, `résultat valide (${results.results.length} classés, vainqueur ${results.results[0]?.name || results.results[0]?.teamName})`);
 }
 const massFinished = all(`SELECT results FROM races WHERE game_id=? AND season=1 AND event_index=0 AND type='mass' AND status='finished'`, game.id);
-assert(massFinished.length === 9, '9 mass starts simulés (un par ligue)');
+assert(massFinished.length === COUNTRIES.length * DIVISIONS.length, '30 mass starts simulés (un par ligue)');
 assert(massFinished.every((r) => JSON.parse(r.results).results.length <= 30), 'mass start limité aux 30 meilleurs de l’étape');
 const pursuitFinished = all(`SELECT results FROM races WHERE game_id=? AND season=1 AND event_index=0 AND type='pursuit' AND status='finished'`, game.id);
 assert(pursuitFinished.every((r) => {
@@ -223,7 +223,7 @@ assert(afterSeason.phase === 'offseason', 'la saison se termine en intersaison')
 const salaryNews = get(`SELECT COUNT(*) c FROM news WHERE game_id=? AND team_id=? AND message LIKE '%Salaires%'`, game.id, team.id).c;
 assert(salaryNews - newsBefore === 4, 'salaires versés aux quatre échéances mensuelles');
 const seasonRacesCount = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=1`, game.id).c;
-assert(seasonRacesCount === 9 * calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0), 'toutes les courses de la saison générées et simulées');
+assert(seasonRacesCount === 40 + COUNTRIES.length * DIVISIONS.length * calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0), 'toutes les courses de la saison générées et simulées');
 const allFinished = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=1 AND status='finished'`, game.id).c;
 assert(allFinished === seasonRacesCount, 'toutes les courses de la saison sont terminées');
 
@@ -273,7 +273,7 @@ const g2 = W.getGame(game.id);
 log(`Nouvelle saison : ${g2.season}, phase ${g2.phase}`);
 assert(g2.phase === 'season' && g2.season === 2, 'saison 2 démarrée');
 const race2 = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=2`, game.id).c;
-const expectedRaceCount2 = 40 + 9 * W.worldOf(g2).calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0);
+const expectedRaceCount2 = 40 + COUNTRIES.length * DIVISIONS.length * W.worldOf(g2).calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0);
 assert(race2 === expectedRaceCount2 && W.worldOf(g2).calendar.length === 32, `calendrier de la saison 2 généré (${race2} courses, 32 créneaux)`);
 const team2 = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, team.id));
 const roster2 = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`, game.id, team.id).map(W.athleteFromRow);
@@ -1066,7 +1066,7 @@ if (pendingRace) {
     athletes: get(`SELECT COUNT(*) c FROM athletes WHERE game_id=?`, gid).c,
     races: get(`SELECT COUNT(*) c FROM races WHERE game_id=?`, gid).c,
   };
-  assert(before.teams === 180 && before.athletes > 1000 && before.races > 0, 'partie complète avant suppression');
+  assert(before.teams === COUNTRIES.length * DIVISIONS.length * TEAMS_PER_DIVISION && before.athletes > 1000 && before.races > 0, 'partie complète avant suppression');
   const deleted = W.deleteGameData(gid);
   const tables = {
     games: `SELECT COUNT(*) c FROM games WHERE id=?`,

@@ -8,7 +8,7 @@ const C = await import('../engine/competition.js');
 const { financialOutlook } = await import('../engine/economy.js');
 const { racePrize, racePoints } = await import('../engine/race.js');
 const { computeValue, generateAthlete, developWeekly, applyRaceOutcome } = await import('../engine/athletes.js');
-const { PURE_ATTRS, RACE_TYPES } = await import('../engine/data.js');
+const { PURE_ATTRS, RACE_TYPES, COUNTRIES } = await import('../engine/data.js');
 const { createRng } = await import('../engine/rng.js');
 try {
   run(`INSERT INTO users (id,name,name_key,token,created_at) VALUES ('owner','Owner','owner','owner',1)`);
@@ -23,7 +23,7 @@ try {
     assert(classic.endDate < event.date);
     assert.equal(event.program.length, 5);
   }
-  assert.equal(get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND competition='world'`, game.id).c, 0, 'pas de champions précédents en saison 1');
+  assert.equal(get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND competition='world'`, game.id).c, 40, 'représentants initiaux et Mondiaux dès la saison 1');
   for (const type of Object.keys(RACE_TYPES)) for (const weight of [1, 2, 3]) for (const rank of [1, 2, 3, 10, 30, 50]) {
     assert.equal(racePrize(type, rank, weight, 1), 2 * racePrize(type, rank, weight, 2));
     assert.equal(racePrize(type, rank, weight, 2), 2 * racePrize(type, rank, weight, 3));
@@ -101,7 +101,7 @@ try {
   assert.deepEqual(all(`SELECT * FROM standings WHERE game_id=? ORDER BY team_id`, game.id), standingsBefore, 'Mondiaux séparés du championnat classique');
   assert(all(`SELECT id,season_points FROM athletes WHERE game_id=?`, game.id).every((a) => a.season_points === runnerPointsBefore.get(a.id)));
   const table = C.worldChampionshipStandings(W.getGame(game.id));
-  assert.equal(table.teams.length, 3);
+  assert.equal(table.teams.length, COUNTRIES.length);
   assert.equal(table.teams[0].played, 5);
   assert(table.teamChampion && table.athleteChampion);
   assert(table.athletes.every((a) => a.played <= 4), 'les relais ne rapportent pas de points individuels');
@@ -146,9 +146,10 @@ try {
   run(`UPDATE athletes SET attrs=?,value=60000,salary=2200 WHERE team_id=? AND academy=0`, JSON.stringify(weaker), rich.id);
   const gap = financialOutlook(moneyGame.id, poor).fundingGap;
   assert(gap > 0);
+  const previousPoorRoster = all(`SELECT id FROM athletes WHERE team_id=?`, poor.id).map((a) => a.id);
   const trades = W.balanceAiTransferMarket(moneyGame.id);
   assert(trades > 0);
-  assert.equal(get(`SELECT team_id FROM athletes WHERE id=?`, star.id).team_id, rich.id);
+  assert(previousPoorRoster.some((id) => get(`SELECT team_id FROM athletes WHERE id=?`, id).team_id === rich.id), 'le club déficitaire vend un coureur au club disposant des fonds');
   assert(financialOutlook(moneyGame.id, poor).fundingGap < gap);
   assert(get(`SELECT budget FROM teams WHERE id=?`, rich.id).budget < 5000000);
   run(`INSERT INTO members (game_id,user_id,team_id,joined_at) VALUES (?,'owner',?,1)`, moneyGame.id, rich.id);

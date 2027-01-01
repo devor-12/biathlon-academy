@@ -1,4 +1,5 @@
 import { WORLD_VENUES } from '../../shared/worldVenues.js';
+import { ADDITIONAL_COUNTRIES, NATION_STRENGTH } from './nations.js';
 // Données statiques du monde Biathlon Academy : pays, noms, types de courses, points, traits...
 
 export const PURE_ATTRS = [
@@ -481,6 +482,8 @@ const COUNTRIES_RAW = [
   },
 ];
 
+COUNTRIES_RAW.push(...ADDITIONAL_COUNTRIES);
+for (const country of COUNTRIES_RAW) country.strength = NATION_STRENGTH[country.code];
 export const COUNTRIES = COUNTRIES_RAW;
 export const COUNTRY_BY_CODE = Object.fromEntries(COUNTRIES_RAW.map((c) => [c.code, c]));
 export const COUNTRY_CODES = COUNTRIES_RAW.map((c) => c.code);
@@ -499,7 +502,7 @@ export const VENUE_TIERS = {
 export const VENUE_INFO = {};
 for (const c of COUNTRIES_RAW) {
   for (const name of c.eventNames) {
-    let category = 3;
+    let category = WORLD_VENUES.some((site) => site.name === name) ? 1 : 3;
     if (VENUE_TIERS[1].includes(name)) category = 1;
     else if (VENUE_TIERS[2].includes(name)) category = 2;
     VENUE_INFO[name] = { name, country: c.code, countryName: c.name, flag: c.flag, category };
@@ -507,7 +510,7 @@ for (const c of COUNTRIES_RAW) {
 }
 
 for (const site of WORLD_VENUES) {
-  VENUE_INFO[site.name] ||= { ...site, category: 1, countryName: { SWE: 'Suède', AUT: 'Autriche', CZE: 'Tchéquie', FIN: 'Finlande' }[site.country] || site.country };
+  VENUE_INFO[site.name] ||= { ...site, category: 1, countryName: COUNTRY_BY_CODE[site.country]?.name || { AUT: 'Autriche' }[site.country] || site.country };
 }
 
 // Le monde de Biathlon Academy est actuellement 100 % masculin.
