@@ -169,6 +169,31 @@ export function generateAthlete(rng, opts = {}) {
   return a;
 }
 
+export function generateAcademyAthlete(rng, { country = 'FRA', academyLevel = 1 } = {}) {
+  const level = clamp(Math.floor(academyLevel), 1, 5);
+  // Au niveau 1, un jeune doit encore se former avant de jouer en D3.
+  // Chaque amélioration relève le niveau actuel et, par conséquent, le potentiel.
+  const athlete = generateAthlete(rng, {
+    country, academy: true, age: rng.int(16, 18),
+    level: 0.02 + (level - 1) * 0.14 + rng() * 0.06,
+  });
+  const ceiling = 40 + (level - 1) * 5;
+  const minimum = (key) => SHOOTING_ATTRS.includes(key) ? MIN_SHOOTING_RATING : 22;
+  const current = PURE_ATTRS.reduce((sum, key) => sum + athlete.attrs[key] * ATTR_WEIGHTS[key], 0);
+  if (current > ceiling) {
+    const floor = PURE_ATTRS.reduce((sum, key) => sum + minimum(key) * ATTR_WEIGHTS[key], 0);
+    const scale = (ceiling - floor) / (current - floor);
+    for (const key of PURE_ATTRS) {
+      // Garder les spécialités, les notes de tir ≥45 et la marge de progression.
+      athlete.attrs[key] = Math.floor((minimum(key) + (athlete.attrs[key] - minimum(key)) * scale) * 10) / 10;
+    }
+  }
+  normalizeAthleteRatings(athlete);
+  athlete.value = computeValue(athlete);
+  athlete.salary = computeSalary(athlete.value);
+  return athlete;
+}
+
 // Efficacité en course : +2 dans toutes les caractéristiques pures si le format préféré correspond,
 // +2 dans la caractéristique associée au terrain si le site (parcours préféré) correspond.
 export function effectiveAttrs(athlete, raceType, courseKind, venue) {

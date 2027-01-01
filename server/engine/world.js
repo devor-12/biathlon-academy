@@ -11,7 +11,7 @@ import {
 } from './data.js';
 import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
-  generateAthlete, raceScore, developWeekly, ageOffseason, ratingOf, normalizeTraining,
+  generateAthlete, generateAcademyAthlete, raceScore, developWeekly, ageOffseason, ratingOf, normalizeTraining,
   teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline, computeValue, computeSalary, normalizeAthleteRatings,
 } from './athletes.js';
 import { generateCourse, repairCourseFacilities, normalizeCourse } from './course.js';
@@ -1623,9 +1623,7 @@ export function generateProspects(gameId, team, rng, count) {
   const ids = [];
   for (let i = 0; i < count; i++) {
     const country = rng.chance(0.85) ? team.country : rng.pick(others);
-    const a = generateAthlete(rng, {
-      country, level: 0.12 + level * 0.09 + rng() * 0.1, age: rng.int(16, 18), academy: true,
-    });
+    const a = generateAcademyAthlete(rng, { country, academyLevel: level });
     ids.push(insertAthlete(gameId, team.id, a));
   }
   return ids;

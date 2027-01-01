@@ -2427,6 +2427,21 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
       .catch((error: any) => setPauseErr(error.message || 'Pause refusée.'));
   }
 
+  useEffect(() => {
+    if (!race || finished || error) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.code !== 'Space' && event.key !== ' ') || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+      // Éviter le défilement et l'activation du bouton qui aurait le focus.
+      event.preventDefault();
+      if (!event.repeat) changePause();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paused, finished, race, error, raceId]);
+
   function changeSpeed(value: number) {
     if (!LIVE_SPEEDS.includes(value)) return;
     setSpeedErr('');
@@ -2613,7 +2628,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <span className="live-clock mono">⏱ {fmtTime(t)}</span>
           {!finished && <button type="button" className={`live-mobile-only live-mobile-pause live-speed-btn ${paused ? 'active' : ''}`}
             onClick={changePause} aria-pressed={paused} aria-label={paused ? 'Reprendre la course' : 'Mettre la course en pause'}
-            title={paused ? 'Reprendre la course' : 'Mettre la course en pause'}>{paused ? '▶' : '⏸'}</button>}
+            aria-keyshortcuts="Space" title={paused ? 'Reprendre la course (Espace)' : 'Mettre la course en pause (Espace)'}>{paused ? '▶' : '⏸'}</button>}
 
         </div>
         <div className="live-top-right">
@@ -2629,7 +2644,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             <div className="live-speed-controls" role="group" aria-label="Vitesse de diffusion de la course">
               <button type="button" className={`live-speed-btn ${paused ? 'active' : ''}`}
                 onClick={changePause} aria-pressed={paused}
-                title={paused ? 'Reprendre la course pour tous les spectateurs' : 'Mettre la course en pause pour tous les spectateurs'}>
+                aria-keyshortcuts="Space" title={paused ? 'Reprendre la course pour tous les spectateurs (Espace)' : 'Mettre la course en pause pour tous les spectateurs (Espace)'}>
                 {paused ? '▶ Reprendre' : '⏸ Pause'}
               </button>
               <span className="live-speed-caption" title="Vitesse de diffusion de la course">⏩</span>

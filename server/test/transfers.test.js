@@ -9,7 +9,7 @@ const { createRng } = await import('../engine/rng.js');
 const { notifyAcceptedCounterOffer } = await import('../transferNotifications.js');
 const { generateCourse } = await import('../engine/course.js');
 const { DIVISION_RULES, RACE_TYPES } = await import('../engine/data.js');
-const { developWeekly, applyStageParticipation } = await import('../engine/athletes.js');
+const { developWeekly, applyStageParticipation, ratingOf } = await import('../engine/athletes.js');
 
 try {
   run(`INSERT INTO users (id,name,name_key,token,created_at) VALUES ('manager','Manager','manager','token',1)`);
@@ -100,6 +100,16 @@ try {
   W.refreshAcademyPools(game.id, () => 0);
   assert(W.getAcademyPool(game.id, seller.id) > 0);
   assert(W.getAcademyPool(game.id, seller.id) <= W.academyPoolCap(2));
+  const prospectAt = (level) => {
+    const [id] = W.generateProspects(game.id, { ...seller, infra: { ...seller.infra, academy: level } }, createRng(42), 1);
+    return W.athleteFromRow(get(`SELECT * FROM athletes WHERE id=?`, id));
+  };
+  const beginner = prospectAt(1), elite = prospectAt(5);
+  assert.equal(beginner.academy, 1);
+  assert.equal(beginner.teamId, seller.id);
+  assert(ratingOf(beginner.attrs) <= 40);
+  assert(ratingOf(elite.attrs) > ratingOf(beginner.attrs));
+  assert(ratingOf(elite.potentials) > ratingOf(beginner.potentials));
 
   const home = { ...structuredClone(athlete), fatigue: 70, character: [] };
   const away = structuredClone(home);
