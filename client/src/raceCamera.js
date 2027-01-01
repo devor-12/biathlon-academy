@@ -28,6 +28,14 @@ export function fixedRaceCamera(mode, focus, areas, aspect, fov) {
     : mode === 'stadium' ? (focus === 'range' ? areas.range : focus === 'penalty' ? areas.penalty : areas.stadium)
     : null;
   if (!bounds || bounds.isEmpty()) return null;
-  return fitRaceCamera(bounds, aspect, fov,
-    mode === 'stadium' ? new Vector3(0, 0.38, 1) : new Vector3(16, 23, 35));
+  const direction = new Vector3(16, 23, 35);
+  if (mode === 'stadium') {
+    // La caméra regarde les cibles depuis le dos des tireurs, quel que soit
+    // l'axe du stade sur le circuit, en conservant une vue rasante.
+    direction.copy(areas.shootingDirection || new Vector3(0, 0, -1));
+    direction.y = 0;
+    direction.normalize().multiplyScalar(-1);
+    direction.y = 0.38;
+  }
+  return fitRaceCamera(bounds, aspect, fov, direction);
 }

@@ -28,6 +28,26 @@ function make(type = 'mass', grade = 0) {
     hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50,
   }], rng: createRng(1) });
 }
+// La vitesse distingue beaucoup moins les skieurs dans une forte descente,
+// sans modifier son effet sur le plat et sans neutraliser l'effort.
+{
+  const sim = make(), r = sim.runners[0];
+  const at = (speed, grade, effort = 0.7) => {
+    r.attrs.speed = speed;
+    return sim.computeSpeed(r, { grad: grade }, effort);
+  };
+  const gap = (grade) => at(95, grade) / at(45, grade) - 1;
+  const flatGap = gap(0);
+  assert(flatGap > 0.25, 'la note de vitesse reste déterminante sur le plat');
+  assert(gap(-1) < flatGap && gap(-5) < gap(-1) && gap(-10) < gap(-5));
+  assert(gap(-5) < flatGap / 3, 'écart relatif réduit de plus des deux tiers à −5 %');
+  assert(Math.abs(gap(5) - flatGap) < 1e-10, 'pas de changement de pondération en montée');
+  assert(at(60, -5) > at(60, 0), 'la descente accélère toujours la glisse');
+  for (const speed of [45, 60, 95]) {
+    assert(at(speed, -0.5) > at(speed, 0) && at(speed, -1) > at(speed, -0.5), 'même une faible descente accélère la glisse');
+  }
+  assert(at(60, -5, 1) > at(60, -5, 0.5), 'le curseur d’effort influence encore la vitesse');
+}
 // La pente réduit progressivement le coût des deux réserves. Les fortes
 // descentes rendent de l'énergie à effort modéré, sans dépasser 100 %.
 {

@@ -1,5 +1,5 @@
 import { checkpointStandings } from '../checkpointStandings.js';
-import { pickRaceAthlete } from '../raceSelection.js';
+import { pickRaceAthlete, orderChronoBoard, moveRaceAthlete } from '../raceSelection.js';
 import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingTimeline, retimeShootingSession } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { createArticulatedSkier, animateArticulatedSkier, skierCycleRate } from '../skierAnimation.js';
@@ -320,11 +320,13 @@ function makeLabel(text: string, isMine: boolean, style: LabelStyle = {}): THREE
 // ---------------------------------------------------------------------------
 // Scène 3D : ruban de piste avec relief, sapins, montagnes, portiques et skieurs
 // ---------------------------------------------------------------------------
-function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, shootSessionsRef, presentationClock, playbackSpeedRef, graphicsLevelRef, onSelect }: any) {
+function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRef, shootSessionsRef, presentationClock, playbackSpeedRef, graphicsLevelRef, onSelect, onCycle }: any) {
   const mountRef = useRef<HTMLDivElement>(null);
   const windIndicatorRef = useRef<HTMLDivElement>(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onCycleRef = useRef(onCycle);
+  onCycleRef.current = onCycle;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -1003,6 +1005,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       if (key) onSelectRef.current?.(key);
     };
     const onPointerCancel = () => { pointerDown = null; };
+    let lastWheelAt = -Infinity;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      // Une impulsion de molette sélectionne un coureur ; les événements
+      // rapprochés d'un pavé tactile ne doivent pas traverser tout le peloton.
+      if (event.timeStamp - lastWheelAt < 200) return;
+      lastWheelAt = event.timeStamp;
+      onCycleRef.current?.(event.deltaY > 0 ? 1 : -1);
+    };
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerCancel);
@@ -1626,6 +1639,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       }
       const fixed = fixedRaceCamera(view.cameraMode, view.stadiumFocus, {
         overview: overviewBounds, stadium: stadiumBounds, range: rangeBounds, penalty: penaltyBounds,
+        shootingDirection: rangeStations[0]?.nm,
       }, camera.aspect || 1, camera.fov);
       let framingStadium = view.cameraMode === 'stadium';
       (scene.fog as THREE.Fog).near = extent * 1.8;
@@ -1739,6 +1753,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       cancelAnimationFrame(raf);
       ro.disconnect();
       scene.traverse((obj: any) => {
@@ -1846,6 +1861,8 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   const [finished, setFinished] = useState(false);
   const [error, setError] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
+  const [boardOrder, setBoardOrder] = useState<string[]>([]);
+  useEffect(() => { setBoardOrder([]); }, [raceId]);
   const [viewTab, setViewTab] = useState<'mine' | 'all'>(myTeamId ? 'mine' : 'all');
   const [cameraMode, setCameraMode] = useState<'follow' | 'close' | 'overview' | 'stadium'>('follow');
   const [stadiumFocus, setStadiumFocus] = useState<'all' | 'range' | 'penalty'>('all');
@@ -2280,11 +2297,24 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   }, [board, viewTab, effectiveMyTeamId]);
 
   const visibleBoard = useMemo(() => {
+    const ordered = race?.startMode === 'interval' ? orderChronoBoard(board, boardOrder) : board;
     if (viewTab === 'mine' && effectiveMyTeamId) {
-      return board.filter((r) => r.meta.teamId === effectiveMyTeamId);
+      return ordered.filter((r: any) => r.meta.teamId === effectiveMyTeamId);
     }
-    return board;
-  }, [board, viewTab, effectiveMyTeamId]);
+    return ordered;
+  }, [board, boardOrder, race?.startMode, viewTab, effectiveMyTeamId]);
+
+  function reorderRow(key: string, targetKey: string) {
+    setBoardOrder((order) => moveRaceAthlete(orderChronoBoard(board, order).map((r: any) => r.key), key, targetKey));
+  }
+
+  function cycleAthlete(direction: number) {
+    if (!visibleBoard.length) return;
+    setSelectedKey((key) => {
+      const current = visibleBoard.findIndex((r: any) => r.key === key || r.key === focusRow?.key);
+      return visibleBoard[(Math.max(0, current) + direction + visibleBoard.length) % visibleBoard.length].key;
+    });
+  }
 
   const focusId: string | undefined = focusRow?.meta?.athleteId;
   const isMine = !!effectiveMyTeamId && focusRow?.meta?.teamId === effectiveMyTeamId;
@@ -2430,13 +2460,22 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
   useEffect(() => {
     if (!race || finished || error) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.code !== 'Space' && event.key !== ' ') || event.defaultPrevented || event.isComposing
-        || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      const pauseKey = event.code === 'Space' || event.key === ' ';
+      const faster = event.key === '+' || event.code === 'NumpadAdd';
+      const slower = event.key === '-' || event.code === 'NumpadSubtract';
+      if ((!pauseKey && !faster && !slower) || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.altKey || event.metaKey || (pauseKey && event.shiftKey)) return;
       const target = event.target;
       if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
       // Éviter le défilement et l'activation du bouton qui aurait le focus.
       event.preventDefault();
-      if (!event.repeat) changePause();
+      if (event.repeat) return;
+      if (pauseKey) changePause();
+      else {
+        const index = LIVE_SPEEDS.indexOf(speedRef.current);
+        const next = index + (faster ? 1 : -1);
+        if (next >= 0 && next < LIVE_SPEEDS.length) changeSpeed(LIVE_SPEEDS[next]);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -2647,7 +2686,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 aria-keyshortcuts="Space" title={paused ? 'Reprendre la course pour tous les spectateurs (Espace)' : 'Mettre la course en pause pour tous les spectateurs (Espace)'}>
                 {paused ? '▶ Reprendre' : '⏸ Pause'}
               </button>
-              <span className="live-speed-caption" title="Vitesse de diffusion de la course">⏩</span>
+              <span className="live-speed-caption" title="Vitesse de diffusion de la course (+ / −)">⏩</span>
               {LIVE_SPEEDS.map((v) => (
                 <button
                   key={v}
@@ -2673,7 +2712,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
           <span className="live-weather" title="Conditions météo">🌡️ {race.courseInfo?.temp} °C</span>
           <span className="live-weather" title="Qualité de la neige">❄️ {race.courseInfo?.snow}</span>
           {wind && (
-            <span className="live-weather live-wind" title="Direction de provenance du vent sur le circuit · nord en haut de la vue du stade">
+            <span className="live-weather live-wind" title="Direction de provenance du vent sur le circuit">
               <i className="wind-arrow" style={{ transform: `rotate(${wind.dir}deg)` }}>↑</i>
               {wind.label} {Number(wind.speed).toFixed(1)} m/s
             </span>
@@ -2697,6 +2736,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             playbackSpeedRef={speedRef}
             graphicsLevelRef={graphicsLevelRef}
             onSelect={setSelectedKey}
+            onCycle={cycleAthlete}
           />
 
           {!finished && (
@@ -2920,7 +2960,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
             selectedKey={focusRow?.key} onSelect={setSelectedKey} mobileOpen={mobilePanel === 'checkpoints'} onClose={() => setMobilePanel(null)} />
           <div className="live-panel-head">
             <div className="live-panel-head-row">
-              <strong className="live-panel-title" title="Écarts mesurés aux cinq intermédiaires de chaque boucle">🏁 Classement · écarts aux pointages</strong>
+              <strong className="live-panel-title" title="Écarts mesurés aux cinq intermédiaires de chaque boucle">🏁 {isIntervalStart ? 'Ordre de départ · places aux pointages' : 'Classement · écarts aux pointages'}</strong>
               <button
                 className="icon-btn live-panel-toggle"
                 onClick={() => { setShowBoard((v) => !v); if (mobilePanel === 'board') setMobilePanel(null); }}
@@ -2940,7 +2980,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                     Tous ({board.length})
                   </button>
                 </div>
-                <div className="live-board-cols">
+                <div className={`live-board-cols ${isIntervalStart ? 'chrono' : ''}`}>
                   <span>#</span><span></span><span>{isRelay ? 'Équipe' : 'Athlète'}</span><span>État</span><span title="Énergie longue / énergie courte">Én. L/C</span><span>F.</span>
                 </div>
               </>
@@ -2953,7 +2993,7 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                   {viewTab === 'mine' ? 'Aucun athlète de votre équipe dans cette course.' : 'Aucun partant.'}
                 </div>
               )}
-              {visibleBoard.map((r: any) => {
+              {visibleBoard.map((r: any, rowIndex: number) => {
                 const mine = r.meta.teamId === effectiveMyTeamId;
                 const selected = focusRow?.key === r.key || (isRelay && focusRow?.teamId === r.meta.teamId);
                 const inR = !!(r.flags & 1);
@@ -2961,48 +3001,55 @@ export default function LiveRace({ raceId, myTeamId, meta, onClose, onSeeResult 
                 const elapsed = elapsedOfRow(r);
                 const rowGap = gapFor(r.key);
                 return (
-                  <button
-                    key={r.teamId || r.key}
-                    data-key={r.meta?.key || r.key}
-                    data-rank={r.rank || 0}
-                    className={`live-row ${selected ? 'selected' : ''} ${mine ? 'mine' : ''} ${inPen ? 'in-penalty' : ''}`}
-                    onClick={() => selectRow(r)}
-                  >
-                    <span className="live-rank">{r.rank || '–'}</span>
-                    <span className="live-dot" style={{ background: colorForTeam(r.meta.teamId, effectiveMyTeamId) }} />
-                    <span className="live-name">
-                      <strong>{isRelay ? r.meta.teamName : r.meta.name}</strong>
-                      <small>
-                        {isRelay
-                          ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4${r.legs?.find((l: any) => l.meta.leg === r.meta.leg + 1) ? ` · prochain : ${shortName(r.legs.find((l: any) => l.meta.leg === r.meta.leg + 1).meta.name)}` : ' · dernier relais'}`
-                          : r.meta.teamName}
-                        {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
-                        {rowGap ? ` · ${gapLabel(r.key)} : ${fmtGap(rowGap)}` : (gapMap[r.key] === 0 ? ` · ${gapLabel(r.key)} : meilleur temps` : '')}
-                      </small>
-                    </span>
-                    <span className="live-state">
-                      {inR ? (
-                        <span className="shoot-badge">🎯 Tir</span>
-                      ) : inPen ? (
-                        <span className="pen-badge">🟠 {Math.max(0, r.rangeLeft).toFixed(0)} m</span>
-                      ) : r.flags & 2 ? (
-                        <span className="done-badge">{fmtTime(r.finishTime)}</span>
-                      ) : !r.started ? (
-                        isIntervalStart
-                          ? <span className="muted tiny">Départ {Math.max(0, Math.ceil((r.meta.startAt || 0) - t))}s</span>
-                          : <span className="muted tiny">—</span>
-                      ) : (
-                        <span className="live-speed">
-                          {Math.round(r.speed * 3.6)} km/h{r.draft > 0.05 ? <span className="draft-mini" title="Aspiration active : dans les skis d’un skieur devant"> 💨</span> : null}
-                        </span>
-                      )}
-                    </span>
-                    {r.meta.teamId === effectiveMyTeamId && r.energy != null && r.shortEnergy != null ? <span className="live-energy" title={`Longue : ${Math.round(r.energy)} % · Courte : ${Math.round(r.shortEnergy)} %`}>
-                      <Bar value={r.energy} color={energyColor(r.energy)} height={3} />
-                      <Bar value={r.shortEnergy} color={energyColor(r.shortEnergy)} height={3} />
-                    </span> : <span className="muted tiny" title="Énergies privées">—</span>}
-                    <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
-                  </button>
+                  <div key={r.teamId || r.key} className={`live-board-entry ${isIntervalStart ? 'reorderable' : ''}`}>
+                    <button
+                      data-key={r.meta?.key || r.key}
+                      data-rank={r.rank || 0}
+                      className={`live-row ${selected ? 'selected' : ''} ${mine ? 'mine' : ''} ${inPen ? 'in-penalty' : ''}`}
+                      onClick={() => selectRow(r)}
+                    >
+                      <span className="live-rank">{r.rank || '–'}</span>
+                      <span className="live-dot" style={{ background: colorForTeam(r.meta.teamId, effectiveMyTeamId) }} />
+                      <span className="live-name">
+                        <strong>{isRelay ? r.meta.teamName : r.meta.name}</strong>
+                        <small>
+                          {isRelay
+                            ? `${shortName(r.meta.name)} · relais ${r.meta.leg + 1}/4${r.legs?.find((l: any) => l.meta.leg === r.meta.leg + 1) ? ` · prochain : ${shortName(r.legs.find((l: any) => l.meta.leg === r.meta.leg + 1).meta.name)}` : ' · dernier relais'}`
+                            : r.meta.teamName}
+                          {isIntervalStart && r.started && !(r.flags & 2) ? ` · ⏱ ${fmtTime(elapsed)}` : ''}
+                          {rowGap ? ` · ${gapLabel(r.key)} : ${fmtGap(rowGap)}` : (gapMap[r.key] === 0 ? ` · ${gapLabel(r.key)} : meilleur temps` : '')}
+                        </small>
+                      </span>
+                      <span className="live-state">
+                        {inR ? (
+                          <span className="shoot-badge">🎯 Tir</span>
+                        ) : inPen ? (
+                          <span className="pen-badge">🟠 {Math.max(0, r.rangeLeft).toFixed(0)} m</span>
+                        ) : r.flags & 2 ? (
+                          <span className="done-badge">{fmtTime(r.finishTime)}</span>
+                        ) : !r.started ? (
+                          isIntervalStart
+                            ? <span className="muted tiny">Départ {Math.max(0, Math.ceil((r.meta.startAt || 0) - t))}s</span>
+                            : <span className="muted tiny">—</span>
+                        ) : (
+                          <span className="live-speed">
+                            {Math.round(r.speed * 3.6)} km/h{r.draft > 0.05 ? <span className="draft-mini" title="Aspiration active : dans les skis d’un skieur devant"> 💨</span> : null}
+                          </span>
+                        )}
+                      </span>
+                      {r.meta.teamId === effectiveMyTeamId && r.energy != null && r.shortEnergy != null ? <span className="live-energy" title={`Longue : ${Math.round(r.energy)} % · Courte : ${Math.round(r.shortEnergy)} %`}>
+                        <Bar value={r.energy} color={energyColor(r.energy)} height={3} />
+                        <Bar value={r.shortEnergy} color={energyColor(r.shortEnergy)} height={3} />
+                      </span> : <span className="muted tiny" title="Énergies privées">—</span>}
+                      <span className="live-miss">{r.misses > 0 ? `${r.misses}` : '·'}</span>
+                    </button>
+                    {isIntervalStart && <div className="live-row-order">
+                      <button className="icon-btn" aria-label={`Monter ${r.meta.name}`} title="Monter dans la liste"
+                        disabled={rowIndex === 0} onClick={() => reorderRow(r.key, visibleBoard[rowIndex - 1].key)}>↑</button>
+                      <button className="icon-btn" aria-label={`Descendre ${r.meta.name}`} title="Descendre dans la liste"
+                        disabled={rowIndex === visibleBoard.length - 1} onClick={() => reorderRow(r.key, visibleBoard[rowIndex + 1].key)}>↓</button>
+                    </div>}
+                  </div>
                 );
               })}
             </div>

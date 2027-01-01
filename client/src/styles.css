@@ -2079,6 +2079,11 @@ input[type='range'].effort-slider {
   padding: 8px 12px 5px;
 }
 .live-board { flex: 1 1 auto; overflow-y: auto; min-height: 0; }
+.live-board-cols.chrono { padding-right: 36px; }
+.live-board-entry.reorderable { display: grid; grid-template-columns: minmax(0, 1fr) 24px; }
+.live-row-order { display: flex; flex-direction: column; justify-content: center; }
+.live-row-order .icon-btn { width: 24px; height: 24px; padding: 0; font-size: 13px; }
+.live-row-order .icon-btn:disabled { opacity: 0.25; cursor: default; }
 .live-row {
   display: grid;
   grid-template-columns: 22px 10px minmax(0, 1fr) 66px 44px 16px;

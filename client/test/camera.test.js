@@ -40,26 +40,32 @@ const areas = {
   overview: new Box3(new Vector3(-500, -5, -400), new Vector3(500, 60, 400)),
 };
 areas.stadium = areas.range.clone().union(areas.penalty);
-for (const aspect of [320 / 500, 390 / 740, 844 / 260, 1440 / 800]) {
-  for (const [mode, focus, bounds] of [
-    ['stadium', 'all', areas.stadium], ['stadium', 'range', areas.range],
-    ['stadium', 'penalty', areas.penalty], ['overview', 'all', areas.overview],
-  ]) {
-    // Aucun athlète ni position de poursuite ne sont requis pour obtenir ce cadrage.
-    const framing = fixedRaceCamera(mode, focus, areas, aspect, 48);
-    assert(framing);
-    assert(framing.target.equals(bounds.getCenter(new Vector3())));
-    const camera = new PerspectiveCamera(48, aspect, 0.1, 100000);
-    camera.position.copy(framing.position);
-    camera.lookAt(framing.target);
-    camera.updateMatrixWorld();
-    if (mode === 'stadium') {
-      const elevation = Math.asin(-camera.getWorldDirection(new Vector3()).y) * 180 / Math.PI;
-      assert(elevation > 20 && elevation < 22, 'Stade est une vue rasante fixe, indépendante de la poursuite');
-    }
-    for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
-      const p = new Vector3(x, y, z).project(camera);
-      assert(Math.abs(p.x) < 0.781 && Math.abs(p.y) < 0.781 && Math.abs(p.z) < 1);
+for (const shootingDirection of [new Vector3(0, 0, -1), new Vector3(1, 0, 0), new Vector3(-1, 0, 2).normalize()]) {
+  areas.shootingDirection = shootingDirection;
+  for (const aspect of [320 / 500, 390 / 740, 844 / 260, 1440 / 800]) {
+    for (const [mode, focus, bounds] of [
+      ['stadium', 'all', areas.stadium], ['stadium', 'range', areas.range],
+      ['stadium', 'penalty', areas.penalty], ['overview', 'all', areas.overview],
+    ]) {
+      // Aucun athlète ni position de poursuite ne sont requis pour obtenir ce cadrage.
+      const framing = fixedRaceCamera(mode, focus, areas, aspect, 48);
+      assert(framing);
+      assert(framing.target.equals(bounds.getCenter(new Vector3())));
+      const camera = new PerspectiveCamera(48, aspect, 0.1, 100000);
+      camera.position.copy(framing.position);
+      camera.lookAt(framing.target);
+      camera.updateMatrixWorld();
+      if (mode === 'stadium') {
+        const horizontalLook = camera.getWorldDirection(new Vector3());
+        horizontalLook.y = 0;
+        assert(horizontalLook.normalize().dot(shootingDirection) > 0.99999, 'regarder dans le sens du tir, derrière les athlètes');
+        const elevation = Math.asin(-camera.getWorldDirection(new Vector3()).y) * 180 / Math.PI;
+        assert(elevation > 20 && elevation < 22, 'Stade est une vue rasante fixe, indépendante de la poursuite');
+      }
+      for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
+        const p = new Vector3(x, y, z).project(camera);
+        assert(Math.abs(p.x) < 0.781 && Math.abs(p.y) < 0.781 && Math.abs(p.z) < 1);
+      }
     }
   }
 }

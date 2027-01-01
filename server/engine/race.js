@@ -512,9 +512,12 @@ export class RaceSim {
   computeSpeed(r, seg, eff = r.effort) {
     const a = r.attrs;
     const i = eff;
-    let v = 4.3 + a.speed * 0.035;
-    v *= 0.55 + 0.55 * i;
     const grad = seg.grad;
+    // En descente, la glisse rapproche les vitesses : la note de vitesse
+    // compte progressivement moins à mesure que la pente augmente.
+    const speedWeight = grad < 0 ? 1 / (1 + -grad * 0.6) : 1;
+    let v = 4.3 + (95 + (a.speed - 95) * speedWeight) * 0.035;
+    v *= 0.55 + 0.55 * i;
     if (grad > 0) v /= 1 + (grad * 0.085 * (1 - a.power / 170));
     else if (grad < 0) v *= Math.min(1.45, 1 + -grad * 0.045);
     const remain = this.total - r.dist;
