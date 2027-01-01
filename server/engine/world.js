@@ -1,3 +1,5 @@
+import { ECONOMY_VERSION, WEEKLY_OPERATING_COST, financialOutlook } from './economy.js';
+import { WORLD_VENUES, qualifiedTeamIds, teamCanEnterEvent, assertTransferWindow, transferWindowOpen, worldChampionshipStandings } from './competition.js';
 import { canonicalVenue, venueLayout } from '../../shared/venues.js';
 import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from '../db.js';
@@ -10,7 +12,7 @@ import {
 import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
   generateAthlete, raceScore, developWeekly, ageOffseason, ratingOf, normalizeTraining,
-  teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline,
+  teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline, computeValue, computeSalary,
 } from './athletes.js';
 import { generateCourse, repairCourseFacilities, normalizeCourse } from './course.js';
 
@@ -220,15 +222,16 @@ const PROGRAM_VARIANTS = {
   ],
 };
 
-// Calendrier de 30 étapes sur 15 semaines (2 étapes de catégories différentes par semaine).
+// 24 étapes classiques et 8 créneaux Mondiaux/repos sur 16 semaines.
 // Chaque étape est entièrement contenue dans une semaine lundi-dimanche ; les jours de course
 // se chevauchent le moins possible lorsque le total dépasse 7 jours.
 export function generateCalendar(rng) {
   const catPairs = rng.shuffle([
-    [1, 3], [1, 3], [1, 3], [1, 3], [1, 3],
-    [2, 3], [2, 3], [2, 3], [2, 3], [2, 3],
-    [1, 2], [1, 2], [1, 2], [1, 2], [1, 2],
+    ...Array.from({ length: 8 }, () => [1, 2]),
+    ...Array.from({ length: 8 }, () => [3, 'world']),
   ]);
+  const worldSites = rng.shuffle(WORLD_VENUES);
+  let worldIndex = 0;
   const pools = {
     1: rng.shuffle(VENUE_TIERS[1]),
     2: rng.shuffle(VENUE_TIERS[2]),
@@ -240,6 +243,11 @@ export function generateCalendar(rng) {
   for (let week = 0; week < SEASON_WEEKS; week++) {
     const monday = SEASON_START_MS + week * 7 * DAY_MS;
     const defs = catPairs[week].map((category, slot) => {
+      if (category === 'world') {
+        const site = worldSites[worldIndex++];
+        return { category: 1, competition: 'world', slot, venue: site.name, info: site,
+          program: ['sprint', 'pursuit', 'individual', 'mass', 'relay'], kind: site.kind, rngSeed: rng.int(1, 2 ** 30) };
+      }
       const venue = pools[category][used[category]++ % pools[category].length];
       const info = VENUE_INFO[venue];
       const vi = variantIdx[category]++;
@@ -261,9 +269,12 @@ export function generateCalendar(rng) {
     for (const d of defs) {
       events.push({
         index: events.length,
+        competition: d.competition || 'classic',
         name: d.venue,
         venue: d.venue,
         hostCountry: d.info.country,
+        hostFlag: d.info.flag,
+        hostName: d.info.countryName || d.info.country,
         kind: d.kind,
         category: d.category,
         categoryName: CATEGORIES[d.category].name,
@@ -327,18 +338,22 @@ function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
   for (let i = 0; i < homeCount; i++) {
     const age = rng.chance(0.3) ? rng.int(18, 21) : rng.int(21, 33);
     const a = generateAthlete(rng, { country: c.code, level: level + (rng() - 0.5) * 0.08, age });
+    a.retained = 1;
     insertAthlete(gameId, teamId, a);
   }
   for (let i = 0; i < foreignCount; i++) {
     const age = rng.chance(0.25) ? rng.int(19, 22) : rng.int(22, 32);
     const a = generateAthlete(rng, { country: rng.pick(others), level: level - 0.02 + (rng() - 0.5) * 0.08, age });
+    a.retained = 1;
     insertAthlete(gameId, teamId, a);
   }
   return teamId;
 }
 
 function prepareSeasonRaces(gameId, season, calendar) {
+  const game = getGame(gameId);
   for (const event of calendar) {
+    if (event.competition === 'world' && !qualifiedTeamIds(game, season).length) continue;
     const category = event.category || 3;
     const weight = CATEGORIES[category]?.pointsMultiplier || 1;
     event.program.forEach((type, raceIndex) => {
@@ -347,12 +362,13 @@ function prepareSeasonRaces(gameId, season, calendar) {
       const courseJson = JSON.stringify(course);
       const raceDate = event.dates?.[raceIndex] || event.date || null;
       const venue = event.venue || event.name;
-      for (const c of COUNTRIES) {
-        for (const div of DIVISIONS) {
+      const countries = event.competition === 'world' ? [{ code: 'WORLD' }] : COUNTRIES;
+      for (const c of countries) {
+        for (const div of event.competition === 'world' ? [1] : DIVISIONS) {
           run(
-            `INSERT INTO races (id, game_id, season, event_index, race_index, type, country, division, category, race_date, venue, weight, course, status, results, created_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            randomUUID(), gameId, season, event.index, raceIndex, type, c.code, div, category, raceDate, venue, weight, courseJson, 'pending', null, now(),
+            `INSERT INTO races (id, game_id, season, event_index, race_index, type, country, division, category, race_date, venue, weight, course, status, results, created_at, competition)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            randomUUID(), gameId, season, event.index, raceIndex, type, c.code, div, category, raceDate, venue, weight, courseJson, 'pending', null, now(), event.competition || 'classic',
           );
         }
       }
@@ -474,7 +490,7 @@ export function ensureStageRegistrations(gameId, season, eventIndex) {
   const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
   tx(() => {
     for (const team of teams) {
-      if (humans.has(team.id)) continue;
+      if (humans.has(team.id) || !teamCanEnterEvent(game, event, team, season)) continue;
       const existing = get(
         `SELECT athlete_ids FROM stage_registrations WHERE game_id=? AND season=? AND event_index=? AND team_id=?`,
         gameId, season, eventIndex, team.id,
@@ -522,7 +538,7 @@ export function createGame({ name, ownerId, seed }) {
   tx(() => {
     run(
       `INSERT INTO games (id, code, name, owner_id, seed, season, phase, current_event, world, history, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar }), '[]', now(),
+      gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION }), '[]', now(),
     );
     for (const c of COUNTRIES) {
       const used = new Set();
@@ -534,6 +550,7 @@ export function createGame({ name, ownerId, seed }) {
       }
     }
     prepareSeasonRaces(gameId, 1, calendar);
+    ensureAiTransferListings(gameId, rng);
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
     for (const t of teams) {
       generateSponsorOffers(gameId, t, 1, rng);
@@ -552,12 +569,12 @@ export function worldOf(game) {
 // ---------------------------------------------------------------------------
 export function generateSponsorOffers(gameId, team, season, rng) {
   const pool = COUNTRY_BY_CODE[team.country].sponsors;
-  const divFactor = { 1: 1.2, 2: 0.8, 3: 0.5 }[team.division] || 0.5;
+  const divFactor = 2 ** (1 - team.division);
   const top = get(`SELECT MAX(value) v FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, team.id);
   const starFactor = 1 + Math.min(0.3, (top?.v || 0) / 2500000);
   const rep = (team.reputation || 40) + (team.division === 1 ? 20 : team.division === 2 ? 8 : 0);
   const tiers = [0, 1, 2].filter((t) => t === 0 || (t === 1 && rep >= 36) || (t === 2 && rep >= 62));
-  const base = [180000, 450000, 950000];
+  const base = [80000, 130000, 190000];
   const chosen = [];
   let guard = 0;
   while (chosen.length < tiers.length && guard++ < 200) {
@@ -580,6 +597,7 @@ export function signSponsor(gameId, team, offerId) {
   if (!offer || offer.signed !== 0) throw new Error('Offre de sponsor invalide ou déjà traitée.');
   const game = getGame(gameId);
   if (!['preseason', 'offseason'].includes(game.phase)) throw new Error('Les sponsors se signent uniquement à l’intersaison.');
+  if (offer.season !== game.season + (game.phase === 'offseason' ? 1 : 0)) throw new Error('Cette offre de sponsor appartient à une autre saison.');
   return applySponsorRow(gameId, team, offer);
 }
 
@@ -671,9 +689,10 @@ export function clearAthleteFromFutureRaces(gameId, athleteId, fromEventIndex, t
 }
 
 // ---------------------------------------------------------------------------
-// Liste des transferts (accessible aussi en cours de saison)
+// Liste des transferts (intersaison uniquement)
 // ---------------------------------------------------------------------------
 export function setAthleteTransferListed(gameId, team, athleteId, listed, options = {}) {
+  assertTransferWindow(getGame(gameId));
   const row = get(
     `SELECT * FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`,
     athleteId, gameId, team.id,
@@ -724,7 +743,7 @@ export function setAthleteTransferListed(gameId, team, athleteId, listed, option
 export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(gameId)))) {
   const humans = humanTeamIds(gameId);
   const game = getGame(gameId);
-  if (!game) return 0;
+  if (!game || !transferWindowOpen(game)) return 0;
   const clock = gameClockMs(game);
   const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
   let listed = 0;
@@ -740,7 +759,7 @@ export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(
       if (activeCount <= rules.min + 1) continue;
       // Noyau conservé : au moins rules.min + 1 actifs, 65 % de l'effectif et 4 joueurs.
       const keep = Math.max(rules.min + 1, Math.ceil(activeCount * 0.65), 4);
-      const candidates = roster.slice(keep).filter((a) => (a.transferLockedUntil || 0) <= clock);
+      const candidates = (financialOutlook(gameId, team).fundingGap > 0 ? roster.slice(0, activeCount - rules.min - 1) : roster.slice(keep)).filter((a) => (a.transferLockedUntil || 0) <= clock);
       if (!candidates.length) continue;
       const maxToList = Math.min(2, activeCount - (rules.min + 1), candidates.length);
       if (maxToList <= 0) continue;
@@ -755,8 +774,9 @@ export function ensureAiTransferListings(gameId, rng = createRng(hashStr(String(
   return listed;
 }
 
-// Génère des offres de clubs IA pour un athlète humain mis sur la liste en cours de saison.
+// Génère des offres de clubs IA pour un athlète humain listé à l'intersaison.
 export function generateAiTransferOffers(gameId, sellerTeam, athlete, rng = null) {
+  assertTransferWindow(getGame(gameId));
   if (!athlete?.transferListed) return [];
   const game = getGame(gameId);
   if (!game) return [];
@@ -817,6 +837,7 @@ export function isHumanTeam(gameId, teamId) {
 }
 
 export function createTransferOffer(game, buyer, seller, athlete, amount) {
+  assertTransferWindow(getGame(game.id) || game);
   const amt = Math.round(Number(amount));
   if (!Number.isFinite(amt) || amt <= 0) throw new Error('Montant invalide.');
   if (seller.id === buyer.id) throw new Error('Impossible de faire une offre à votre propre club.');
@@ -836,6 +857,7 @@ export function createTransferOffer(game, buyer, seller, athlete, amount) {
 
 export function applyAcceptedTransferOffer(gameArg, offer) {
   const game = getGame(gameArg.id) || gameArg;
+  assertTransferWindow(game);
   const clock = gameClockMs(game);
   const athleteRow = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND retired=0 AND academy=0`, offer.athlete_id, game.id);
   if (!athleteRow) throw new Error('L’athlète n’existe plus.');
@@ -851,10 +873,8 @@ export function applyAcceptedTransferOffer(gameArg, offer) {
   if (buyerActive.length >= DIVISION_RULES[buyer.division].max) throw new Error(`${buyer.name} a un effectif plein.`);
   const foreign = buyerRoster.filter((x) => x.country !== buyer.country).length;
   if (a.country !== buyer.country && foreign >= MAX_FOREIGN) throw new Error(`${buyer.name} a atteint sa limite de joueurs étrangers.`);
-  const sellerRoster = all(`SELECT transfer_listed FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id);
-  if (sellerRoster.length - 1 < DIVISION_RULES[seller.division].min) {
-    throw new Error(`Vendre ${fullName(a)} ferait passer l’effectif sous le minimum de ${DIVISION_RULES[seller.division].min} athlètes.`);
-  }
+  // Un vendeur peut financer son remplacement avec le produit de la vente.
+  // L'effectif minimum est contrôlé à la reprise de la saison.
   tx(() => {
     // Nettoyage des inscriptions et compositions futures du club vendeur.
     clearAthleteFromFutureRaces(game.id, a.id, game.phase === 'season' ? (game.current_event || 0) : 0, seller.id, game.season ?? null);
@@ -878,6 +898,7 @@ export function applyAcceptedTransferOffer(gameArg, offer) {
 // Réponse immédiate d'un club IA à une proposition adverse (offre ou contre-offre).
 export function aiRespondToTransferOffer(gameArg, offerId, rng = null) {
   const game = getGame(gameArg.id) || gameArg;
+  assertTransferWindow(game);
   const offer = get(`SELECT * FROM offers WHERE id=? AND game_id=?`, offerId, game.id);
   if (!offer || offer.status !== 'pending') {
     return { ok: false, accepted: false, rejected: false, countered: false, message: 'Offre déjà traitée.' };
@@ -1000,6 +1021,7 @@ export function aiRespondToTransferOffer(gameArg, offerId, rng = null) {
 
 export function respondToTransferOffer(gameArg, team, offerId, decision, amount = null, rng = null) {
   const game = getGame(gameArg.id) || gameArg;
+  assertTransferWindow(game);
   const offer = get(`SELECT * FROM offers WHERE id=? AND game_id=?`, offerId, game.id);
   if (!offer || offer.status !== 'pending') throw new Error('Offre introuvable ou déjà traitée.');
   const isSeller = offer.from_team_id === team.id;
@@ -1144,9 +1166,10 @@ export function endSeason(gameId) {
       gameId,
     ).map((r) => ({ name: `${r.first_name} ${r.last_name}`, points: r.season_points, team: r.team_name || 'Libre', division: r.division }));
     history.push({
-      season: game.season, lastEvent: calendar[calendar.length - 1]?.name, champions, topAthletes, recordedAt: now(),
+      season: game.season, worldChampionship: worldChampionshipStandings(game), lastEvent: calendar[calendar.length - 1]?.name, champions, topAthletes, recordedAt: now(),
     });
     run(`UPDATE games SET history=?, phase='offseason' WHERE id=?`, JSON.stringify(history), gameId);
+    run(`UPDATE offers SET status='expired' WHERE game_id=? AND status='pending'`, gameId);
     run(`UPDATE athletes SET retained=0 WHERE game_id=? AND retired=0`, gameId);
 
     // Jeunes diplômés disponibles sur le marché
@@ -1177,6 +1200,9 @@ export function endSeason(gameId) {
       if (!humans.has(t.id)) autoSignBestSponsor(gameId, t, nextSeason);
     }
 
+    balanceAiTransferMarket(gameId);
+    ensureAiTransferListings(gameId, rng);
+
     // Offres de transfert de l'IA vers les équipes humaines
     for (const t of teams) {
       if (!humans.has(t.id)) continue;
@@ -1185,7 +1211,7 @@ export function endSeason(gameId) {
         if (rng.chance(0.45)) continue;
         if (get(`SELECT id FROM offers WHERE game_id=? AND athlete_id=? AND status='pending'`, gameId, a.id)) continue;
         const amount = Math.round((a.value * (1.0 + rng() * 0.4)) / 1000) * 1000;
-        const buyers = rng.shuffle(teams.filter((b) => !humans.has(b.id) && b.id !== t.id && b.budget >= amount * 0.5));
+        const buyers = rng.shuffle(teams.filter((b) => !humans.has(b.id) && b.id !== t.id && b.budget >= amount));
         const buyer = buyers.find((b) => {
           const cnt = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, gameId, b.id).c;
           const foreign = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND country<>?`, gameId, b.id, b.country).c;
@@ -1270,6 +1296,9 @@ function finalizeHumanRosters(gameId, rng, phase) {
           const foreignOk = y.country === team.country || foreign < MAX_FOREIGN;
           if (cnt < rules.max && foreignOk) {
             y.academy = 0;
+            y.retained = 1;
+            y.value = computeValue(y);
+            y.salary = computeSalary(y.value);
             applyTransferLock(y, gameClockMs(getGame(gameId)));
             saveAthleteState(y);
             addNews(gameId, teamId, `🎓 ${y.firstName} ${y.lastName} sort de l’academy et intègre l’équipe première !`);
@@ -1282,10 +1311,78 @@ function finalizeHumanRosters(gameId, rng, phase) {
       throw new Error(`Effectif de « ${team.name} » invalide : ${info.msg} Conservez/libérez vos athlètes ou recrutez avant de démarrer la saison.`);
     }
     if (!team.sponsor) autoSignBestSponsor(gameId, team, getGame(gameId).season + (phase === 'offseason' ? 1 : 0));
+    const finances = financialOutlook(gameId, team);
+    const cash = get(`SELECT budget FROM teams WHERE id=?`, team.id).budget;
+    if (cash < finances.requiredReserve) throw new Error(`Trésorerie insuffisante pour « ${team.name} » : ${Math.ceil(finances.requiredReserve - cash).toLocaleString('fr-FR')} € à trouver pour couvrir le premier mois. Vendez des coureurs ou réduisez la masse salariale avant de démarrer la saison.`);
   }
 }
 
+// Les clubs déficitaires cèdent des actifs aux clubs disposant d'un vrai excédent.
+// Aucun solde négatif n'est effacé et les remplaçants sont payés à leur valeur.
+export function balanceAiTransferMarket(gameId) {
+  const game = getGame(gameId);
+  assertTransferWindow(game);
+  const humans = humanTeamIds(gameId), clock = gameClockMs(game);
+  const states = new Map(all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow)
+    .map((team) => [team.id, { team, budget: team.budget, roster: [] }]));
+  const free = new Map();
+  for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND academy=0 AND retired=0`, gameId)) {
+    const athlete = athleteFromRow(row);
+    if (athlete.teamId) states.get(athlete.teamId)?.roster.push(athlete);
+    else free.set(athlete.id, athlete);
+  }
+  const ratings = new Map();
+  const rating = (a) => { if (!ratings.has(a.id)) ratings.set(a.id, ratingOf(a.attrs)); return ratings.get(a.id); };
+  const finances = (state) => {
+    const reserve = state.roster.reduce((s, a) => s + a.salary, 0) + 4 * WEEKLY_OPERATING_COST[state.team.division];
+    const fees = state.roster.reduce((s, a) => s + (a.retained ? 0 : Math.round(a.value * RETENTION_RATE)), 0);
+    return { available: state.budget - reserve - fees, gap: Math.max(0, reserve + fees - state.budget) };
+  };
+  const clubs = [...states.values()].filter((s) => !humans.has(s.team.id));
+  let trades = 0;
+  for (const seller of [...clubs].sort((a, b) => a.budget - b.budget)) {
+    for (let attempt = 0; attempt < 5 && finances(seller).gap > 0; attempt++) {
+      let sold = false;
+      for (const a of [...seller.roster].sort((a, b) => b.value - a.value).filter((a) => transferLockRemainingMs(a, clock) === 0)) {
+        const price = Math.round(a.value * .95 / 1000) * 1000;
+        let replacement = null;
+        if (seller.roster.length <= DIVISION_RULES[seller.team.division].min) {
+          replacement = [...free.values()].filter((r) => r.country === seller.team.country && r.value < price * .4).sort((a, b) => a.value - b.value)[0];
+          if (!replacement) continue;
+        }
+        for (const buyer of [...clubs].filter((b) => b !== seller && finances(b).available >= price + a.salary).sort((a, b) => b.budget - a.budget)) {
+          const weak = [...buyer.roster].sort((a, b) => rating(a) - rating(b))[0];
+          if (weak && rating(a) < rating(weak) + 1.5) continue;
+          const full = buyer.roster.length >= DIVISION_RULES[buyer.team.division].max;
+          const foreign = buyer.roster.filter((x) => x.country !== buyer.team.country).length - (full && weak?.country !== buyer.team.country ? 1 : 0);
+          if (a.country !== buyer.team.country && foreign >= MAX_FOREIGN) continue;
+          tx(() => {
+            if (full && weak) { weak.teamId = null; weak.retained = 0; weak.transferListed = false; saveAthleteState(weak); }
+            a.teamId = buyer.team.id; a.retained = 1; a.transferListed = false; applyTransferLock(a, clock); saveAthleteState(a);
+            run(`UPDATE teams SET budget=budget-? WHERE id=?`, price, buyer.team.id);
+            run(`UPDATE teams SET budget=budget+? WHERE id=?`, price, seller.team.id);
+            if (replacement) {
+              replacement.teamId = seller.team.id; replacement.retained = 1; applyTransferLock(replacement, clock); saveAthleteState(replacement);
+              run(`UPDATE teams SET budget=budget-? WHERE id=?`, replacement.value, seller.team.id);
+            }
+            run(`UPDATE offers SET status='expired' WHERE game_id=? AND athlete_id=? AND status='pending'`, gameId, a.id);
+          });
+          if (full && weak) { buyer.roster = buyer.roster.filter((r) => r.id !== weak.id); free.set(weak.id, weak); }
+          seller.roster = seller.roster.filter((r) => r.id !== a.id);
+          buyer.roster.push(a); buyer.budget -= price; seller.budget += price;
+          if (replacement) { free.delete(replacement.id); seller.roster.push(replacement); seller.budget -= replacement.value; }
+          trades++; sold = true; break;
+        }
+        if (sold) break;
+      }
+      if (!sold) break;
+    }
+  }
+  return trades;
+}
+
 function aiOffseason(gameId, rng) {
+  balanceAiTransferMarket(gameId);
   const clock = gameClockMs(getGame(gameId));
   const humans = humanTeamIds(gameId);
   const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
@@ -1297,7 +1394,7 @@ function aiOffseason(gameId, rng) {
     let budget = t.budget;
     let kept = 0;
     for (const a of seniors) {
-      const fee = Math.round(a.value * RETENTION_RATE);
+      const fee = a.retained ? 0 : Math.round(a.value * RETENTION_RATE);
       const mustKeep = kept < rules.min;
       if (kept < rules.max && (budget >= fee || mustKeep)) {
         a.retained = 1;
@@ -1333,14 +1430,15 @@ function aiOffseason(gameId, rng) {
       }
       const remainingBudget = budget - spent;
       const mustFill = roster.length + count < rules.min;
-      if (remainingBudget < a.value * 0.55 && !mustFill) continue;
+      if (remainingBudget < a.value) continue;
+      if (remainingBudget - a.value < financialOutlook(gameId, t).requiredReserve && !mustFill) continue;
       const lockUntil = Math.max(a.transferLockedUntil || 0, clock + TRANSFER_LOCK_MS);
       run(`UPDATE athletes SET team_id=?, transfer_locked_until=? WHERE id=?`, t.id, lockUntil, a.id);
-      spent += Math.min(a.value, Math.max(0, remainingBudget));
+      spent += a.value;
       count++;
       if (a.country !== t.country) foreignLeft--;
     }
-    run(`UPDATE teams SET budget=? WHERE id=?`, Math.max(0, budget - spent), t.id);
+    run(`UPDATE teams SET budget=? WHERE id=?`, budget - spent, t.id);
   }
   // 3) Sécurité : compléter les effectifs IA trop courts avec des jeunes du cru
   for (const t of teams) {
@@ -1350,6 +1448,7 @@ function aiOffseason(gameId, rng) {
     while (cnt < rules.min) {
       const a = generateAthlete(rng, { country: t.country, level: 0.3, age: rng.int(18, 22) });
       insertAthlete(gameId, t.id, a);
+      run(`UPDATE teams SET budget=budget-? WHERE id=?`, a.value, t.id);
       cnt++;
     }
   }
@@ -1390,6 +1489,7 @@ export function startPreseason(gameId) {
     const rng = createRng(game.seed + 555);
     finalizeHumanRosters(gameId, rng, 'preseason');
     run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, gameId);
+    run(`UPDATE offers SET status='expired' WHERE game_id=? AND status='pending'`, gameId);
     const teams = all(`SELECT * FROM teams WHERE game_id=?`, gameId).map(teamFromRow);
     const humans = humanTeamIds(gameId);
     for (const t of teams) {
@@ -1398,7 +1498,6 @@ export function startPreseason(gameId) {
     const world = { ...parseJson(game.world, {}), academyPoolSeeded: true };
     run(`UPDATE games SET phase='season', current_event=0, world=? WHERE id=?`, JSON.stringify(world), gameId);
     ensureStageRegistrations(gameId, 1, 0);
-    ensureAiTransferListings(gameId, rng);
   });
   seedAcademyPools(gameId);
   for (const teamId of humanTeamIds(gameId)) {
@@ -1429,7 +1528,6 @@ export function startNextSeason(gameId) {
       nextSeason, JSON.stringify({ ...worldOf(game), calendar, academyPoolSeeded: true }), gameId,
     );
     ensureStageRegistrations(gameId, nextSeason, 0);
-    ensureAiTransferListings(gameId, rng);
   });
   seedAcademyPools(gameId);
   const game = getGame(gameId);
@@ -1594,6 +1692,43 @@ export function migrateLegacyData() {
         }
       }
       run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, academyPoolSeeded: true }), g.id);
+    }
+  });
+  return changed;
+}
+
+// Préserve les résultats, les contrats signés et la trésorerie des sauvegardes.
+// Un calendrier en cours reste jouable jusqu'à sa dernière étape.
+export function migrateSeasonRules() {
+  let changed = 0;
+  tx(() => {
+    for (const game of all(`SELECT * FROM games`)) {
+      const world = worldOf(game);
+      if (world.economyVersion >= ECONOMY_VERSION) continue;
+      for (const row of all(`SELECT * FROM athletes WHERE game_id=? AND retired=0`, game.id)) {
+        const athlete = athleteFromRow(row);
+        athlete.value = computeValue(athlete);
+        athlete.salary = computeSalary(athlete.value);
+        saveAthleteState(athlete);
+      }
+      if (game.phase === 'preseason' && !get(`SELECT id FROM races WHERE game_id=? AND season=? AND status<>'pending' LIMIT 1`, game.id, game.season)) {
+        run(`DELETE FROM lineups WHERE race_id IN (SELECT id FROM races WHERE game_id=? AND season=?)`, game.id, game.season);
+        run(`DELETE FROM stage_registrations WHERE game_id=? AND season=?`, game.id, game.season);
+        run(`DELETE FROM races WHERE game_id=? AND season=?`, game.id, game.season);
+        world.calendar = generateCalendar(createRng(game.seed + game.season * 7919));
+        run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify(world), game.id);
+        prepareSeasonRaces(game.id, game.season, world.calendar);
+      }
+      if (transferWindowOpen(game)) {
+        const sponsorSeason = game.season + (game.phase === 'offseason' ? 1 : 0);
+        run(`DELETE FROM sponsors WHERE game_id=? AND season=? AND signed=0`, game.id, sponsorSeason);
+        const rng = createRng(game.seed + 555);
+        for (const team of all(`SELECT * FROM teams WHERE game_id=? AND sponsor IS NULL`, game.id).map(teamFromRow)) generateSponsorOffers(game.id, team, sponsorSeason, rng);
+      }
+      run(`UPDATE offers SET status='expired' WHERE game_id=? AND status='pending'`, game.id);
+      if (!transferWindowOpen(game)) run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, game.id);
+      run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, economyVersion: ECONOMY_VERSION }), game.id);
+      changed++;
     }
   });
   return changed;

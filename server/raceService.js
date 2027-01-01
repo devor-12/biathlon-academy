@@ -1,3 +1,5 @@
+import { isWorldRace, qualifiedTeamIds, raceBelongsToTeam, teamCanEnterEvent } from './engine/competition.js';
+import { WEEKLY_OPERATING_COST } from './engine/economy.js';
 import { normalizeCourse } from './engine/course.js';
 import { randomUUID } from 'node:crypto';
 import { get, all, run, tx } from './db.js';
@@ -13,7 +15,7 @@ import {
 } from './engine/world.js';
 import { RaceSim, racePoints, racePrize, formatTime, formatGap } from './engine/race.js';
 import {
-  applyRaceOutcome, applyStageParticipation, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate,
+  applyRaceOutcome, applyStageParticipation, raceScore, developWeekly, ratingOf, hasTrait, fullName, teamStatuses, weeklyMoraleUpdate, computeValue,
 } from './engine/athletes.js';
 
 const TICK_MS = 200;
@@ -114,7 +116,9 @@ export function buildEntrants(race, course) {
   const event = calendar[race.event_index] || null;
   const venue = race.venue || event?.venue || event?.name || null;
   ensureStageRegistrations(race.game_id, race.season, race.event_index);
-  const teams = all(`SELECT * FROM teams WHERE game_id=? AND country=? AND division=?`, race.game_id, race.country, race.division).map(teamFromRow);
+  const teams = isWorldRace(race)
+    ? all(`SELECT * FROM teams WHERE game_id=? AND division=1`, race.game_id).map(teamFromRow).filter((t) => raceBelongsToTeam(game, race, t))
+    : all(`SELECT * FROM teams WHERE game_id=? AND country=? AND division=?`, race.game_id, race.country, race.division).map(teamFromRow);
   const rules = DIVISION_RULES[race.division];
   const maxForRace = race.type === 'relay' ? 4 : rules.starters;
   const lineupRows = all(`SELECT * FROM lineups WHERE race_id=?`, race.id);
@@ -206,10 +210,28 @@ export function buildEntrants(race, course) {
   // Sprint et individuel : départs échelonnés un par un dans un ordre aléatoire
   // déterministe (même tirage pour une course donnée), temps de parcours propre à chacun.
   const def = RACE_TYPES[race.type];
+  if (massTop) {
+    const positions = new Map([...massTop].map((id, index) => [id, index]));
+    entrants.sort((a, b) => positions.get(a.athleteId) - positions.get(b.athleteId));
+    entrants.forEach((entrant, index) => { entrant.bib = index + 1; });
+  }
   if (def.startMode === 'interval') {
     assignIntervalStarts(entrants, race.id, def.startInterval || 10);
   }
   return entrants;
+}
+
+// Ne transmet que les informations publiques de la liste de départ.
+export function raceStartList(race) {
+  assertRacePrerequisites(race);
+  const entrants = buildEntrants(race, courseOf(race));
+  const ordered = [...entrants].sort((a, b) => a.startAt - b.startAt || a.bib - b.bib);
+  return ordered.map((entry, index) => ({
+    athleteId: entry.athleteId, name: entry.name, country: entry.country,
+    teamId: entry.teamId, teamName: entry.teamName, bib: entry.bib,
+    position: race.type === 'relay' ? Math.floor(index / 4) + 1 : index + 1,
+    startAt: entry.startAt, leg: entry.leg,
+  }));
 }
 
 export function assignIntervalStarts(entrants, seedKey, interval = 10) {
@@ -239,7 +261,7 @@ export function finalizeRace(raceId, sim) {
     if (res.type === 'relay') {
       for (const t of res.teams) {
         const points = racePoints(t.rank, weight);
-        const prize = racePrize('relay', t.rank, weight);
+        const prize = racePrize('relay', t.rank, weight, race.division, race.competition);
         teamAgg.set(t.teamId, { points, prize, rank: t.rank, wins: t.rank === 1 ? 1 : 0, podium: t.rank <= 3 ? 1 : 0 });
         finalResults.push({
           rank: t.rank, teamId: t.teamId, teamName: t.teamName, country: t.country, time: t.time, gap: t.gap, gapLabel: t.gapLabel,
@@ -251,7 +273,7 @@ export function finalizeRace(raceId, sim) {
     } else {
       for (const r of res.individuals) {
         const points = racePoints(r.rank, weight);
-        const prize = racePrize(race.type, r.rank, weight);
+        const prize = racePrize(race.type, r.rank, weight, race.division, race.competition);
         const agg = teamAgg.get(r.teamId) || { points: 0, prize: 0, rank: 999, wins: 0, podium: 0 };
         agg.points += points;
         agg.prize += prize;
@@ -284,11 +306,11 @@ export function finalizeRace(raceId, sim) {
         bonus = Math.round(win + podium + agg.points * sponsor.bonusPoint);
       }
       teamBonus.set(teamId, bonus);
-      run(
+      if (!isWorldRace(race)) run(
         `UPDATE standings SET played=played+1, points=points+?, wins=wins+?, podiums=podiums+? WHERE game_id=? AND team_id=?`,
         agg.points, agg.wins, agg.podium, race.game_id, teamId,
       );
-      run(`UPDATE teams SET season_points=season_points+?, budget=budget+? WHERE id=?`, agg.points, agg.prize + bonus, teamId);
+      run(`UPDATE teams SET season_points=season_points+?, budget=budget+? WHERE id=?`, (isWorldRace(race) ? 0 : agg.points), agg.prize + bonus, teamId);
     }
 
     // Attendus (pour la confiance) calculés avant d'appliquer les résultats
@@ -348,8 +370,9 @@ export function finalizeRace(raceId, sim) {
         if (!a) continue;
         applyRaceOutcome(a, {
           rank: r.rank, fieldSize, expectedRank: expectedIndividuals.get(r.athleteId) || fieldSize,
-          points: r.points, fatigueCost, raced: true, venue, category,
+          points: isWorldRace(race) ? 0 : r.points, fatigueCost, raced: true, venue, category,
         });
+        if (isWorldRace(race)) { a.careerPoints += r.points; a.value = computeValue(a); }
         a.teamId = r.teamId;
         touched.set(a.id, { a, teamId: r.teamId });
       }
@@ -397,7 +420,7 @@ export function finalizeRace(raceId, sim) {
       if (!humans.has(teamId)) continue;
       const team = teamFromRow(get(`SELECT * FROM teams WHERE id=?`, teamId));
       if (!team) continue;
-      if (team.country !== race.country || team.division !== race.division) continue;
+      if (!raceBelongsToTeam(game, race, team)) continue;
       const agg = teamAgg.get(teamId);
       const bonus = teamBonus.get(teamId) || 0;
       const label = `${raceName} – ${eventName}`;
@@ -429,7 +452,7 @@ export function finalizeRace(raceId, sim) {
     }
 
     const stored = {
-      type: race.type, eventIndex: race.event_index, raceIndex: race.race_index, category, venue, results: finalResults, finishedAt: Date.now(),
+      type: race.type, competition: race.competition || 'classic', eventIndex: race.event_index, raceIndex: race.race_index, category, venue, results: finalResults, finishedAt: Date.now(),
     };
     run(`UPDATE races SET status='finished', results=? WHERE id=?`, JSON.stringify(stored), raceId);
     return stored;
@@ -764,6 +787,13 @@ export function applyStageParticipationEffects(gameId, season, eventIndex) {
         gameId, team.id,
       ).map(athleteFromRow);
       if (!roster.length) continue;
+      if (!teamCanEnterEvent(getGame(gameId), worldOf(getGame(gameId)).calendar[eventIndex], team, season)) {
+        for (const a of roster) {
+          a.fatigue = Math.max(0, round1(a.fatigue - 10 - (a.attrs.recovery || 50) * .08));
+          saveAthleteState(a);
+        }
+        continue;
+      }
       const statuses = teamStatuses(roster);
       const reg = getStageRegistration(gameId, season, eventIndex, team.id);
       const brought = new Set(Array.isArray(reg) ? reg : []);
@@ -787,30 +817,11 @@ export function applyStageParticipationEffects(gameId, season, eventIndex) {
 // Vérifie si toutes les courses des ligues humaines de l'étape en cours sont
 // terminées ; si oui, simule les autres ligues et avance automatiquement.
 function humanLeaguePending(gameId, season, eventIndex) {
-  const leagues = all(
-    `SELECT DISTINCT t.country, t.division FROM members m JOIN teams t ON t.id=m.team_id WHERE m.game_id=?`,
-    gameId,
-  );
-  if (!leagues.length) {
-    const row = get(
-      `SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status!='finished' THEN 1 ELSE 0 END),0) pending
-         FROM races WHERE game_id=? AND season=? AND event_index=?`,
-      gameId, season, eventIndex,
-    );
-    return { total: row.total || 0, pending: row.pending || 0 };
-  }
-  let total = 0;
-  let pending = 0;
-  for (const lg of leagues) {
-    const row = get(
-      `SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status!='finished' THEN 1 ELSE 0 END),0) pending
-         FROM races WHERE game_id=? AND season=? AND event_index=? AND country=? AND division=?`,
-      gameId, season, eventIndex, lg.country, lg.division,
-    );
-    total += row.total || 0;
-    pending += row.pending || 0;
-  }
-  return { total, pending };
+  const game = getGame(gameId);
+  const teams = all(`SELECT t.* FROM members m JOIN teams t ON t.id=m.team_id WHERE m.game_id=?`, gameId).map(teamFromRow);
+  const races = all(`SELECT * FROM races WHERE game_id=? AND season=? AND event_index=?`, gameId, season, eventIndex)
+    .filter((race) => !teams.length || teams.some((team) => raceBelongsToTeam(game, race, team)));
+  return { total: races.length, pending: races.filter((race) => race.status !== 'finished').length };
 }
 
 export function maybeAutoAdvance(gameId, triggerRaceId = null) {
@@ -922,7 +933,7 @@ export function simulateEvent(gameId, opts = {}) {
             weeklyMoraleUpdate(a, {
               raced,
               status: statusMaps.get(team.id)?.get(a.id) || null,
-              teamMaxRaces: teamRacesSoFar,
+              teamMaxRaces: calendar.filter((e) => e.index <= eventIndex && teamCanEnterEvent(game, e, team, season)).reduce((sum, e) => sum + (e.program?.length || 0), 0),
               offseason: false,
             });
           } else {
@@ -949,12 +960,18 @@ export function simulateEvent(gameId, opts = {}) {
     // et placement par l'IA de coureurs inutiles sur la liste des transferts.
     refreshAcademyPools(gameId, createRng(game.seed + season * 1009 + eventIndex * 17 + 31));
     ensureAiTransferListings(gameId, createRng(game.seed + season * 777 + eventIndex * 19 + 7));
+    tx(() => {
+      for (const team of all(`SELECT id,division FROM teams WHERE game_id=?`, gameId)) {
+        run(`UPDATE teams SET budget=budget-? WHERE id=?`, WEEKLY_OPERATING_COST[team.division], team.id);
+      }
+    });
     weeklyDeveloped = true;
   }
 
-  // 3) Salaires mensuels (après les étapes 10, 20 et 30)
-  if (SALARY_MONTHS_EVENTS.includes(eventIndex)) {
-    paySalaries(gameId, `Mois ${SALARY_MONTHS_EVENTS.indexOf(eventIndex) + 1}`);
+  // 3) Quatre échéances mensuelles ; cadence historique pour une saison déjà commencée.
+  const salaryEvents = calendar.length === 30 ? [9, 19, 29] : SALARY_MONTHS_EVENTS;
+  if (salaryEvents.includes(eventIndex)) {
+    paySalaries(gameId, `Mois ${salaryEvents.indexOf(eventIndex) + 1}`);
   }
 
   // 4) Avancer / clôturer la saison (marqueur pour garantir l'idempotence)

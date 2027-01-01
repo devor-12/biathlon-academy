@@ -1,3 +1,5 @@
+import { financialOutlook } from './engine/economy.js';
+import { transferWindowOpen, assertTransferWindow, raceBelongsToTeam, teamCanEnterEvent, qualifiedTeamIds, worldChampionshipStandings } from './engine/competition.js';
 import { notifyAcceptedCounterOffer } from './transferNotifications.js';
 import 'dotenv/config';
 import { serializeAthlete } from './serializers.js';
@@ -183,7 +185,7 @@ function raceMeta(race, myTeamId, game) {
     weight: race.weight ?? catDef.pointsMultiplier,
     pointsMultiplier: catDef.pointsMultiplier,
     category,
-    categoryName: catDef.name,
+    categoryName: race.competition === 'world' ? 'Championnats du monde' : catDef.name,
     distance: def.distance,
     lapCount: course.lapCount || def.laps || 1,
     lapLen: course.lapLen || def.distance,
@@ -191,6 +193,7 @@ function raceMeta(race, myTeamId, game) {
     startInterval: def.startInterval || 0,
     penalty: course.penalty || { mode: def.penaltyMode || 'loop', loop: def.penaltyLoop || 0, seconds: def.penaltySeconds || 0 },
     country: race.country,
+    competition: race.competition || 'classic',
     division: race.division,
     status: race.status,
     eventName: venue || `Étape ${race.event_index + 1}`,
@@ -201,7 +204,7 @@ function raceMeta(race, myTeamId, game) {
     eventCategory: event?.category || category,
     eventPointsMultiplier: catDef.pointsMultiplier,
     hostCountry: event?.hostCountry,
-    hostFlag: COUNTRY_BY_CODE[event?.hostCountry]?.flag || host?.flag || '',
+    hostFlag: event?.hostFlag || COUNTRY_BY_CODE[event?.hostCountry]?.flag || host?.flag || '',
     courseInfo: {
       kind: course.kind,
       kindName: COURSE_KINDS[course.kind]?.name || course.kind,
@@ -289,6 +292,9 @@ function stateFor(game, user) {
       const info = W.rosterInfo(game.id, t);
       team = {
         ...t,
+        finances: financialOutlook(game.id, t),
+        transferWindowOpen: transferWindowOpen(game),
+        worldQualified: qualifiedTeamIds(game).includes(t.id),
         countryName: COUNTRY_BY_CODE[t.country]?.name,
         flag: COUNTRY_BY_CODE[t.country]?.flag,
         rules,
@@ -308,9 +314,9 @@ function stateFor(game, user) {
       for (const a of allAth) trainingHistory[a.id] = athleteTrainingHistory(game.id, a.id, 40);
       league = { country: t.country, division: t.division, standings: teamStandings(game.id, t.country, t.division) };
       const myRaces = all(
-        `SELECT * FROM races WHERE game_id=? AND season=? AND country=? AND division=? ORDER BY event_index, race_index`,
+        `SELECT * FROM races WHERE game_id=? AND season=? AND ((country=? AND division=?) OR competition='world') ORDER BY event_index, race_index`,
         game.id, game.season, t.country, t.division,
-      );
+      ).filter((race) => raceBelongsToTeam(game, race, t));
       const rosterIds = new Set(seniors.map((a) => a.id));
       const startedEvents = new Set(all(
         `SELECT DISTINCT event_index FROM races WHERE game_id=? AND season=? AND status != 'pending'`,
@@ -334,15 +340,17 @@ function stateFor(game, user) {
         }
         return {
           index: ev.index,
+          competition: ev.competition || 'classic',
+          rest: ev.competition === 'world' && (!teamCanEnterEvent(game, ev, t) || !evRaces.length),
           name: ev.name,
           venue: ev.venue || ev.name,
           hostCountry: ev.hostCountry,
-          hostName: COUNTRY_BY_CODE[ev.hostCountry]?.name,
-          hostFlag: COUNTRY_BY_CODE[ev.hostCountry]?.flag,
+          hostName: ev.hostName || COUNTRY_BY_CODE[ev.hostCountry]?.name,
+          hostFlag: ev.hostFlag || COUNTRY_BY_CODE[ev.hostCountry]?.flag,
           kind: ev.kind,
           kindName: COURSE_KINDS[ev.kind]?.name,
           category: ev.category || 3,
-          categoryName: def.name,
+          categoryName: ev.competition === 'world' ? 'Championnats du monde' : def.name,
           pointsMultiplier: def.pointsMultiplier,
           categoryDesc: def.desc,
           week: ev.week,
@@ -353,14 +361,14 @@ function stateFor(game, user) {
           dateLabel: dateLabel(date),
           endDateLabel: dateLabel(endDate),
           isCurrent: game.phase === 'season' && ev.index === game.current_event,
-          done: evRaces.length > 0 && evRaces.every((r) => r.status === 'finished'),
+          done: (ev.competition === 'world' && !evRaces.length && ev.index < game.current_event) || evRaces.length > 0 && evRaces.every((r) => r.status === 'finished'),
           sprintAthleteIds,
           registration: {
             registered: regIds.length > 0,
             athleteIds: regIds,
             minAthletes: 1,
             maxAthletes: rules.max,
-            locked: W.stageRegistrationLocked(game, ev.index),
+            locked: !teamCanEnterEvent(game, ev, t) || !evRaces.length || W.stageRegistrationLocked(game, ev.index),
             started: startedEvents.has(ev.index),
           },
           races: evRaces.map((r) => raceMeta(r, t.id, game)),
@@ -434,6 +442,7 @@ function stateFor(game, user) {
     offers,
     news,
     academy,
+    worldChampionship: worldChampionshipStandings(game),
     trainingHistory,
     history,
     leagues: leagueSummary(game.id, user),
@@ -441,7 +450,7 @@ function stateFor(game, user) {
       raceTypes: RACE_TYPES,
       divisions: DIVISIONS.map((d) => ({ division: d, ...DIVISION_RULES[d] })),
       maxForeign: MAX_FOREIGN,
-      salaryMonthsEvents: SALARY_MONTHS_EVENTS,
+      salaryMonthsEvents: calendar.length === 30 ? [9, 19, 29] : SALARY_MONTHS_EVENTS,
       eventCount: calendar.length,
       categories: CATEGORIES,
       trainingIntensities: TRAINING_INTENSITIES,
@@ -717,7 +726,7 @@ app.post('/api/games/:id/lineup', auth, wrap((req, res) => {
   if (!race) throw new Error('Course introuvable.');
   if (race.season !== game.season || game.phase !== 'season') throw new Error('Cette course n’est pas dans la saison en cours.');
   if (race.event_index !== game.current_event) throw new Error('Vous ne pouvez composer que pour l’étape en cours.');
-  if (race.country !== team.country || race.division !== team.division) throw new Error('Cette course n’appartient pas à votre ligue.');
+  if (!raceBelongsToTeam(game, race, team)) throw new Error('Votre équipe n’est pas qualifiée pour cette course.');
   if (race.status !== 'pending') throw new Error('Cette course a déjà commencé ou est terminée.');
   if (!['balanced', 'aggressive', 'cautious'].includes(tactic)) throw new Error('Tactique invalide.');
   const def = RACE_TYPES[race.type];
@@ -761,7 +770,7 @@ app.post('/api/games/:id/lineup/auto', auth, wrap((req, res) => {
   const race = get(`SELECT * FROM races WHERE id=? AND game_id=?`, raceId, game.id);
   if (!race) throw new Error('Course introuvable.');
   if (race.season !== game.season || race.event_index !== game.current_event || game.phase !== 'season') throw new Error('Course non modifiable.');
-  if (race.country !== team.country || race.division !== team.division) throw new Error('Cette course n’appartient pas à votre ligue.');
+  if (!raceBelongsToTeam(game, race, team)) throw new Error('Votre équipe n’est pas qualifiée pour cette course.');
   if (race.status !== 'pending') throw new Error('Cette course a déjà commencé ou est terminée.');
   if (race.type === 'mass') throw new Error('Le mass start est composé automatiquement des 30 meilleurs de l’étape.');
   W.ensureStageRegistrations(game.id, game.season, race.event_index);
@@ -800,6 +809,7 @@ app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   const calendar = W.worldOf(game).calendar || [];
   const event = calendar[eventIndex];
   if (!event) throw new Error('Étape introuvable.');
+  if (!teamCanEnterEvent(game, event, team)) throw new Error('Cette étape est réservée aux champions nationaux de D1 de la saison précédente.');
   if (W.stageRegistrationLocked(game, eventIndex)) throw new Error('Les inscriptions à cette étape sont closes.');
   const raw = req.body?.athleteIds;
   if (!Array.isArray(raw)) throw new Error('Liste d’athlètes invalide.');
@@ -905,6 +915,7 @@ app.post('/api/games/:id/academy/recruit', auth, wrap((req, res) => {
 
 app.post('/api/games/:id/academy/promote', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
+  assertTransferWindow(game);
   const { team } = requireTeam(game.id, req.user);
   const youthCount = W.academyProspectCount(game.id, team.id);
   if (!req.body?.athleteId || youthCount === 0) {
@@ -917,6 +928,9 @@ app.post('/api/games/:id/academy/promote', auth, wrap((req, res) => {
   const a = W.athleteFromRow(row);
   if (a.country !== team.country && info.foreign >= MAX_FOREIGN) throw new Error(`Limite de ${MAX_FOREIGN} coureurs étrangers atteinte.`);
   a.academy = 0;
+  a.retained = 1;
+  a.value = computeValue(a);
+  a.salary = computeSalary(a.value);
   a.teamId = team.id;
   W.applyTransferLock(a, W.gameClockMs(game));
   W.saveAthleteState(a);
@@ -979,7 +993,7 @@ app.get('/api/games/:id/market', auth, wrap((req, res) => {
   const midSeason = game.phase === 'season';
   const where = [`a.game_id=?`, `a.retired=0`, `a.academy=0`, `(a.team_id IS NULL OR a.team_id<>?)`];
   const params = [game.id, team.id];
-  if (midSeason) where.push(`a.transfer_listed=1`);
+  if (!windowOpen) where.push('0=1');
   if (country) { where.push(`a.country=?`); params.push(String(country)); }
   if (division) { where.push(`t.division=?`); params.push(Number(division)); }
   if (q) { where.push(`(a.first_name LIKE ? OR a.last_name LIKE ? OR t.name LIKE ?)`); params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
@@ -1012,12 +1026,12 @@ app.get('/api/games/:id/market', auth, wrap((req, res) => {
   res.json({
     items, total, page: pageN, limit, pages: Math.max(1, Math.ceil(total / limit)),
     myTeam: { id: team.id, name: team.name, budget: team.budget, country: team.country, division: team.division, rosterCount: activeSeniors.length, listedCount: seniors.length - activeSeniors.length, rosterMax: DIVISION_RULES[team.division].max, foreignCount: seniors.filter((s) => s.country !== team.country).length, foreignMax: MAX_FOREIGN },
-    canTransfer: ['preseason', 'offseason', 'season'].includes(game.phase), windowOpen, midSeason, phase: game.phase,
+    canTransfer: windowOpen, windowOpen, midSeason, phase: game.phase,
   });
 }));
 
 // Liste des transferts : un athlète de son effectif peut être listé / retiré,
-// y compris pendant la saison, pour libérer une place ou attirer des offres.
+// à l’intersaison, pour libérer une place ou attirer des offres.
 app.post('/api/games/:id/market/list', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   const { team } = requireTeam(game.id, req.user);
@@ -1026,8 +1040,8 @@ app.post('/api/games/:id/market/list', auth, wrap((req, res) => {
   let aiOffers = [];
   tx(() => {
     listed = W.setAthleteTransferListed(game.id, team, athleteId, true, { game, at: W.gameClockMs(game) });
-    if (game.phase === 'season') aiOffers = W.generateAiTransferOffers(game.id, team, listed);
-    W.addNews(game.id, team.id, `📋 ${fullName(listed)} placé sur la liste des transferts${game.phase === 'season' ? ' (saison en cours)' : ''}.`);
+    aiOffers = W.generateAiTransferOffers(game.id, team, listed);
+    W.addNews(game.id, team.id, `📋 ${fullName(listed)} placé sur la liste des transferts.`);
   });
   broadcast(game.id, 'game:update', { reason: 'transfer-list' });
   const offerMsg = aiOffers.length
@@ -1054,15 +1068,12 @@ app.post('/api/games/:id/market/unlist', auth, wrap((req, res) => {
 
 app.post('/api/games/:id/market/offer', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
-  const windowOpen = ['preseason', 'offseason'].includes(game.phase);
-  const midSeason = game.phase === 'season';
-  if (!windowOpen && !midSeason) throw new Error('Les transferts se déroulent à l’intersaison ou sur la liste des transferts pendant la saison.');
+  assertTransferWindow(game);
   const { team } = requireTeam(game.id, req.user);
   const amount = Math.round(Number(req.body?.amount));
   const row = get(`SELECT * FROM athletes WHERE id=? AND game_id=? AND retired=0 AND academy=0`, req.body?.athleteId, game.id);
   if (!row) throw new Error('Athlète introuvable.');
   if (row.team_id === team.id) throw new Error('Cet athlète appartient déjà à votre équipe.');
-  if (midSeason && !row.transfer_listed) throw new Error('Pendant la saison, seuls les athlètes inscrits sur la liste des transferts peuvent être recrutés.');
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('Montant invalide.');
   const a = W.athleteFromRow(row);
   if (amount < a.value) throw new Error(`Le montant minimum est la valeur de l’athlète : ${a.value.toLocaleString('fr-FR')} €.`);
@@ -1093,7 +1104,7 @@ app.post('/api/games/:id/market/offer', auth, wrap((req, res) => {
   const sellerIsHuman = W.isHumanTeam(game.id, seller.id);
   const sellerRoster = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0`, game.id, seller.id);
   const sellerRules = DIVISION_RULES[seller.division];
-  if (sellerRoster.length - 1 < sellerRules.min) {
+  if (!sellerIsHuman && sellerRoster.length - 1 < sellerRules.min) {
     throw new Error(`${seller.name} refuse de vendre : son effectif passerait sous le minimum de ${sellerRules.min} athlètes.`);
   }
 
@@ -1124,6 +1135,17 @@ app.post('/api/games/:id/offers/:offerId/respond', auth, wrap((req, res) => {
 // ---------------------------------------------------------------------------
 // Courses
 // ---------------------------------------------------------------------------
+app.get('/api/races/:raceId/start-list', auth, wrap((req, res) => {
+  const race = get(`SELECT * FROM races WHERE id=?`, req.params.raceId);
+  if (!race) throw new Error('Course introuvable.');
+  const game = getGameOr404(race.game_id);
+  if (!membership(game.id, req.user.id)) throw new Error('Vous n’êtes pas membre de cette partie.');
+  if (race.status !== 'pending' || race.season !== game.season) return res.json({ ready: false, entrants: [], message: 'Cette course a déjà commencé.' });
+  try { RS.assertRacePrerequisites(race); }
+  catch (error) { return res.json({ ready: false, entrants: [], message: error.message }); }
+  res.json({ ready: true, entrants: RS.raceStartList(race) });
+}));
+
 app.get('/api/races/:raceId', auth, wrap((req, res) => {
   const race = get(`SELECT * FROM races WHERE id=?`, req.params.raceId);
   if (!race) throw new Error('Course introuvable.');
@@ -1156,7 +1178,7 @@ app.post('/api/races/:raceId/start', auth, wrap((req, res) => {
   let allowed = game.owner_id === req.user.id;
   if (!allowed && member.team_id) {
     const t = get(`SELECT * FROM teams WHERE id=?`, member.team_id);
-    allowed = t && t.country === race.country && t.division === race.division;
+    allowed = t && raceBelongsToTeam(game, race, t);
   }
   if (!allowed) throw new Error('Vous ne pouvez lancer que les courses de votre ligue.');
   if (race.status === 'live' && mode !== 'live') throw new Error('Cette course est en direct.');
@@ -1266,6 +1288,8 @@ const migratedNames = W.migrateToMaleOnlyNames();
 if (migratedNames) console.log(`Migration prénoms masculins : ${migratedNames} athlète(s) mis à jour.`);
 const migratedLegacy = W.migrateLegacyData();
 if (migratedLegacy) console.log(`Migration des données (récupération, traits, sites, circuits, moral, entraînement) : ${migratedLegacy} athlète(s) mis à jour.`);
+const migratedSeasons = W.migrateSeasonRules();
+if (migratedSeasons) console.log(`Migration économie et calendrier : ${migratedSeasons} partie(s) mise(s) à jour.`);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🎿 Biathlon Academy server prêt sur http://0.0.0.0:${PORT}`);

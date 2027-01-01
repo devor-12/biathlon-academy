@@ -1,7 +1,9 @@
 // Relevés schématiques des plans de compétition publiés (coordonnées dans le plan).
 // Le premier point se situe au stade, à hauteur du pas de tir. Les distances sont
 // adaptées aux formats du jeu ; ce ne sont ni des traces GPS ni des homologations.
+import { WORLD_VENUE_LAYOUTS } from './worldVenueLayouts.js';
 export const VENUE_LAYOUTS = {
+  ...WORLD_VENUE_LAYOUTS,
   'Le Grand-Bornand': {
     source: 'https://www.legrandbornand.com/app/uploads/legrandbornand/2025/05/WC_ALGB24_PROGRAMME-OFFICIEL_FR.pdf',
     page: 14, variant: '3,3 km · Coupe du monde 2024', kind: 'technicien',

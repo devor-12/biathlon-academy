@@ -1,3 +1,4 @@
+import { WORLD_VENUES } from '../../shared/worldVenues.js';
 // Données statiques du monde Biathlon Academy : pays, noms, types de courses, points, traits...
 
 export const PURE_ATTRS = [
@@ -156,10 +157,11 @@ export const DIVISION_RULES = {
 
 export const DIVISIONS = [1, 2, 3];
 export const TEAMS_PER_DIVISION = 20;
-export const EVENT_COUNT = 30;
-export const SEASON_WEEKS = 15;
+export const EVENT_COUNT = 24;
+export const CALENDAR_SLOT_COUNT = 32;
+export const SEASON_WEEKS = 16;
 export const MAX_FOREIGN = 2;
-export const SALARY_MONTHS_EVENTS = [9, 19, 29]; // étapes (0-index) après lesquelles les salaires sont versés
+export const SALARY_MONTHS_EVENTS = [7, 15, 23, 31]; // créneaux (0-index), tous les quatre semaines
 export const RETENTION_RATE = 0.06; // prime de conservation = 6 % de la valeur
 
 // Catégories d'étape : importance du site, nombre de courses et multiplicateur de points.
@@ -362,7 +364,7 @@ export function facilityUpgradeCost(defOrKey, level) {
 
 export const INFRA_DEFAULT = { training: 1, shooting: 1, gym: 1, recovery: 1, academy: 0 };
 
-export const BUDGET_BY_DIVISION = { 1: 650000, 2: 380000, 3: 220000 };
+export const BUDGET_BY_DIVISION = { 1: 260000, 2: 130000, 3: 65000 };
 export const LEVEL_BY_DIVISION = { 1: 0.72, 2: 0.5, 3: 0.3 };
 
 const COUNTRIES_RAW = [
@@ -481,10 +483,10 @@ export const COUNTRY_BY_CODE = Object.fromEntries(COUNTRIES_RAW.map((c) => [c.co
 export const COUNTRY_CODES = COUNTRIES_RAW.map((c) => c.code);
 
 // Liste de tous les sites de course (les « parcours préférés » référencent désormais ces lieux).
-export const VENUE_NAMES = COUNTRIES_RAW.flatMap((c) => c.eventNames);
+export const VENUE_NAMES = [...new Set([...COUNTRIES_RAW.flatMap((c) => c.eventNames), ...WORLD_VENUES.map((v) => v.name)])];
 
 // Hiérarchie des sites : catégorie 1 = sites les plus prestigieux, catégorie 2 = intermédiaires,
-// catégorie 3 = sites secondaires. Chaque saison comporte 10 étapes de chaque catégorie.
+// catégorie 3 = sites secondaires. Chaque saison comporte 8 étapes classiques de chaque catégorie.
 export const VENUE_TIERS = {
   1: ['Le Grand-Bornand', 'Oberhof', 'Holmenkollen'],
   2: ['Ruhpolding', 'Beitostølen'],
@@ -499,6 +501,10 @@ for (const c of COUNTRIES_RAW) {
     else if (VENUE_TIERS[2].includes(name)) category = 2;
     VENUE_INFO[name] = { name, country: c.code, countryName: c.name, flag: c.flag, category };
   }
+}
+
+for (const site of WORLD_VENUES) {
+  VENUE_INFO[site.name] ||= { ...site, category: 1, countryName: { SWE: 'Suède', AUT: 'Autriche', CZE: 'Tchéquie', FIN: 'Finlande' }[site.country] || site.country };
 }
 
 // Le monde de Biathlon Academy est actuellement 100 % masculin.

@@ -42,6 +42,11 @@ export default function History({ ctx }: { ctx: any }) {
               <p className="muted small">Dernière étape : {h.lastEvent}</p>
             </div>
           </div>
+          {h.worldChampionship?.teamChampion && <div className="panel mb">
+            <h3>🌍 Champions du monde</h3>
+            <p>Équipe : <strong>{h.worldChampionship.teamChampion.name}</strong> · {h.worldChampionship.teamChampion.points} pts</p>
+            {h.worldChampionship.athleteChampion && <p>Athlète : <strong>{h.worldChampionship.athleteChampion.name}</strong> · {h.worldChampionship.athleteChampion.points} pts</p>}
+          </div>}
           <div className="champions-grid">
             {meta.countries.map((c: any) => (
               <div key={c.code} className="champion-country">

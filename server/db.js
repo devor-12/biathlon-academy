@@ -214,6 +214,7 @@ function ensureColumn(table, column, definition) {
 }
 ensureColumn('athletes', 'morale', 'REAL DEFAULT 50');
 ensureColumn('athletes', 'training', 'TEXT');
+ensureColumn('races', 'competition', "TEXT DEFAULT 'classic'");
 ensureColumn('races', 'category', 'INTEGER');
 ensureColumn('races', 'race_date', 'TEXT');
 ensureColumn('races', 'venue', 'TEXT');

@@ -9,6 +9,7 @@ export default function Standings({ ctx }: { ctx: any }) {
   const myTeam = state.team;
   const [country, setCountry] = useState(myTeam?.country || 'FRA');
   const [division, setDivision] = useState(myTeam?.division || 1);
+  const [competition, setCompetition] = useState<'classic' | 'world'>('classic');
   const [view, setView] = useState<'teams' | 'scorers'>('teams');
   const [data, setData] = useState<any>(null);
   const [scorers, setScorers] = useState<any[]>([]);
@@ -33,7 +34,9 @@ export default function Standings({ ctx }: { ctx: any }) {
     };
   }, [gameId, country, division, state.game.currentEvent, state.game.season, state.game.phase]);
 
-  const rows = data?.standings || [];
+  const world = state.worldChampionship || { teams: [], athletes: [] };
+  const rows = competition === 'world' ? world.teams.map((row: any) => ({ ...row, isMine: row.teamId === myTeam?.id })) : data?.standings || [];
+  const displayScorers = competition === 'world' ? world.athletes.map((row: any) => ({ ...row, isMine: row.teamId === myTeam?.id })) : scorers;
 
   return (
     <div className="standings-page">
@@ -48,7 +51,12 @@ export default function Standings({ ctx }: { ctx: any }) {
         </div>
       </div>
 
-      <div className="filters-row">
+      <div className="seg mb">
+        <button className={`seg-btn ${competition === 'classic' ? 'active' : ''}`} onClick={() => setCompetition('classic')}>Circuit classique</button>
+        <button className={`seg-btn ${competition === 'world' ? 'active' : ''}`} onClick={() => setCompetition('world')}>🌍 Championnats du monde</button>
+      </div>
+      {competition === 'world' && <p className="muted">Les champions nationaux de D1 de la saison précédente se disputent les titres mondial par équipe et individuel. Même barème de points, primes ×3 D1. Premier championnat à partir de la saison 2.</p>}
+      {competition === 'classic' && <div className="filters-row">
         <div className="seg">
           {meta.countries.map((c: any) => (
             <button key={c.code} className={`seg-btn ${country === c.code ? 'active' : ''}`} onClick={() => setCountry(c.code)}>
@@ -63,15 +71,15 @@ export default function Standings({ ctx }: { ctx: any }) {
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
-      {loading && !data ? (
+      {competition === 'classic' && loading && !data ? (
         <Loading text="Chargement du classement…" />
       ) : view === 'teams' ? (
         <div className="panel table-wrap">
           <div className="table-caption">
-            <strong>{data?.label}</strong>
-            <span className="muted small">20 clubs · {rows[0]?.played || 0} course(s) jouée(s) · points doublés selon l’importance de la course</span>
+            <strong>{competition === 'world' ? 'Classement mondial des clubs' : data?.label}</strong>
+            <span className="muted small">{rows.length} clubs · {rows[0]?.played || 0} course(s) jouée(s) · barème selon la catégorie</span>
           </div>
           <table className="data-table standings-table">
             <thead>
@@ -87,7 +95,7 @@ export default function Standings({ ctx }: { ctx: any }) {
             </thead>
             <tbody>
               {rows.map((r: any) => {
-                const zone = (division > 1 && r.rank <= 3) ? 'zone-up' : (division < 3 && r.rank > rows.length - 3) ? 'zone-down' : '';
+                const zone = competition === 'world' ? '' : (division > 1 && r.rank <= 3) ? 'zone-up' : (division < 3 && r.rank > rows.length - 3) ? 'zone-down' : '';
                 return (
                   <tr key={r.teamId} className={`${r.isMine ? 'mine' : ''} ${zone}`}>
                     <td>{r.rank}</td>
@@ -102,19 +110,19 @@ export default function Standings({ ctx }: { ctx: any }) {
               })}
             </tbody>
           </table>
-          <div className="standings-legend">
+          {competition === 'classic' && <div className="standings-legend">
             {division > 1 && <span><i className="dot dot-up" /> Montée en {meta.divisions.find((d: any) => d.division === division - 1)?.label}</span>}
             {division < 3 && <span><i className="dot dot-down" /> Descente en {meta.divisions.find((d: any) => d.division === division + 1)?.label}</span>}
             {division === 1 && <span><i className="dot dot-gold" /> Titre de champion national</span>}
-          </div>
+          </div>}
         </div>
       ) : (
         <div className="panel table-wrap">
           <div className="table-caption">
-            <strong>Meilleurs athlètes — {data?.label}</strong>
+            <strong>Meilleurs athlètes — {competition === 'world' ? 'Mondiaux' : data?.label}</strong>
             <span className="muted small">Points marqués cette saison (toutes courses confondues)</span>
           </div>
-          {scorers.length === 0 ? (
+          {displayScorers.length === 0 ? (
             <div className="empty">Aucun athlète n’a encore marqué de points dans cette ligue.</div>
           ) : (
             <table className="data-table standings-table">
@@ -128,7 +136,7 @@ export default function Standings({ ctx }: { ctx: any }) {
                 </tr>
               </thead>
               <tbody>
-                {scorers.map((s: any) => (
+                {displayScorers.map((s: any) => (
                   <tr key={s.athleteId} className={s.isMine ? 'mine' : ''}>
                     <td>{s.rank}</td>
                     <td><strong>{s.flag} {s.name}</strong>{s.isMine && <span className="tag tag-blue tiny">Vous</span>}</td>

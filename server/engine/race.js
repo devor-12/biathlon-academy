@@ -47,12 +47,13 @@ export function racePoints(rank, weight) {
   return Math.round(POINTS[rank - 1] * weight * 10) / 10;
 }
 
-export function racePrize(type, rank, weight = 1) {
+export function racePrize(type, rank, weight = 1, division = 1, competition = 'classic') {
   const def = RACE_TYPES[type];
   if (!def || rank < 1 || rank > POINTS.length) return 0;
   const share = POINTS[rank - 1] / 90;
   const catFactor = 0.55 + 0.15 * (Number(weight) || 1);
-  return Math.round((def.prizeBase * share * catFactor) / 10) * 10;
+  const divisionThreePrize = Math.round((def.prizeBase * share * catFactor) / 40) * 10;
+  return divisionThreePrize * 2 ** (3 - division) * (competition === 'world' ? 3 : 1);
 }
 
 export class RaceSim {

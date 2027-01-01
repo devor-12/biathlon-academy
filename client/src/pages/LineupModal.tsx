@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, Modal, OverallBadge } from '../ui';
 import { RACE_ICONS, RACE_NAMES, TACTICS, attrColor, traitSummary } from '../util';
@@ -44,6 +44,28 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [startList, setStartList] = useState<any>(null);
+  useEffect(() => {
+    let active = true;
+    api(`/races/${race.id}/start-list`).then((data) => { if (active) setStartList(data); })
+      .catch((e) => { if (active) setStartList({ ready: false, message: e.message }); });
+    return () => { active = false; };
+  }, [race.id]);
+  const participants = (
+    <details className="mt" open={race.type === 'mass' || race.type === 'pursuit' || undefined}>
+      <summary>Participants et ordre de départ{startList?.ready ? ` (${startList.entrants.length})` : ''}</summary>
+      {!startList ? <p className="muted small">Chargement…</p> : !startList.ready ? <p className="muted small">{startList.message}</p> : <>
+        {race.type !== 'mass' && <p className="muted small">Selon les compositions actuellement enregistrées.</p>}
+        {startList.entrants.length === 0 ? <p className="muted small">Aucun athlète qualifié.</p> : <div className="table-wrap"><table className="data-table">
+          <thead><tr><th>Place</th><th>Coureur</th><th>Équipe</th>{race.startMode !== 'mass' && <th>Départ</th>}</tr></thead>
+          <tbody>{startList.entrants.map((entry: any) => <tr key={`${entry.athleteId}:${entry.leg}`} className={entry.teamId === state.team.id ? 'mine' : ''}>
+            <td>{entry.position}{race.type === 'relay' ? ` · R${entry.leg + 1}` : ''}</td><td>{entry.name}</td><td>{entry.teamName}</td>
+            {race.startMode !== 'mass' && <td>+{Math.floor(entry.startAt / 60)}:{String(Math.floor(entry.startAt % 60)).padStart(2, '0')}{entry.startAt % 1 ? `.${Math.round(entry.startAt % 1 * 10)}` : ''}</td>}
+          </tr>)}</tbody>
+        </table></div>}
+      </>}
+    </details>
+  );
 
   const validCount = race.type === 'relay' ? selected.length === 4 : selected.length >= minSelect && selected.length <= maxSelect;
 
@@ -112,6 +134,7 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
             <p className="small warn-text">⚠️ Votre équipe n’est pas inscrite à cette étape : aucun de vos athlètes ne peut être qualifié.</p>
           )}
         </div>
+        {participants}
         <div className="row gap mt">
           <button className="btn btn-secondary" onClick={onClose}>Fermer</button>
         </div>
@@ -179,6 +202,7 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
 
       {error && <div className="alert alert-error">{error}</div>}
       {info && <div className="alert alert-ok">{info}</div>}
+      {participants}
 
       <div className="lineup-list">
         {(eligible.length ? eligible : seniors).map((a: any) => {

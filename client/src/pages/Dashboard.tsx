@@ -15,17 +15,20 @@ export default function Dashboard({ ctx }: { ctx: any }) {
   const undecided = seniors.filter((a: any) => !a.retained).length;
   const unsignedSponsor = (sponsors || []).some((s: any) => s.signed === 0);
   const incoming = offers?.incoming?.length || 0;
-  const salaryEvents: number[] = meta.salaryMonthsEvents || state.meta?.salaryMonthsEvents || [];
+  const salaryEvents: number[] = state.meta?.salaryMonthsEvents || meta.salaryMonthsEvents || [];
   const isOwner = game.isOwner;
 
   return (
     <div className="dashboard">
+      {team.finances?.fundingGap > 0 && game.phase !== 'season' && <div className="alert alert-warn">
+        Financement à trouver : <strong>{euro(team.finances.fundingGap)}</strong> pour renouveler les contrats et garder la réserve du premier mois. Vendez des coureurs ou réduisez la masse salariale avant la reprise.
+      </div>}
       <div className="dash-grid">
         <div className="stat-card">
           <span className="stat-card-label">Budget du club</span>
           <strong className={`stat-card-value ${team.budget < 0 ? 'neg' : ''}`}>{euro(team.budget)}</strong>
           <span className="stat-card-sub">
-            Masse salariale : {euroShort(salaryMass)}/mois · versée après les étapes {salaryEvents.map((i: number) => i + 1).join(', ')}
+            Masse salariale : {euroShort(salaryMass)}/mois · Fonctionnement : {euroShort(team.finances?.weeklyOperatingCost || 0)}/semaine · versée après les étapes {salaryEvents.map((i: number) => i + 1).join(', ')}
           </span>
           <div className="stat-card-foot">
             {team.sponsor ? <>🤝 {team.sponsor.name}</> : <span className="warn">Aucun sponsor signé</span>}
@@ -102,11 +105,10 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                 <div>
                   <h3>
                     <span className="panel-eyebrow">Étape {currentEvent.index + 1}/{seasonLen} · {currentEvent.categoryName || 'Étape'} · points ×{currentEvent.pointsMultiplier || 1}</span>
-                    {currentEvent.hostFlag} {currentEvent.name} — {currentEvent.kindName} {currentEvent.dateLabel ? `· ${currentEvent.dateLabel}` : ''}
+                    {currentEvent.rest ? '🛌 Récupération' : `${currentEvent.hostFlag || ''} ${currentEvent.name} — ${currentEvent.kindName}`} {currentEvent.dateLabel ? `· ${currentEvent.dateLabel}` : ''}
                   </h3>
                   <p className="muted small">
-                    Inscrivez vos athlètes à l’étape, composez vos alignements, puis courez chaque course en direct (vue 3D, pente, vent, aspiration et contrôle d’effort) ou simulez-la.
-                    Dès que toutes les courses de l’étape sont terminées, l’étape suivante se charge automatiquement.
+                    {currentEvent.rest ? 'Ce créneau est réservé aux Mondiaux. Votre équipe reste au club pour récupérer.' : 'Inscrivez vos athlètes à l’étape, composez vos alignements, puis courez les courses en direct ou simulez-les.'}
                   </p>
                 </div>
                 <div className="row gap wrap">
@@ -119,14 +121,14 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                     <button className="btn btn-primary btn-lg" onClick={() => advance('simulateEvent')} disabled={!!busy}>
                       {busy === 'simulateEvent'
                         ? (currentEvent.done ? 'Passage à l’étape suivante…' : 'Simulation en cours…')
-                        : (currentEvent.done
+                        : (currentEvent.rest ? '⏭️ Avancer le calendrier' : currentEvent.done
                           ? (currentEvent.index + 1 >= seasonLen ? '🏁 Clôturer la saison' : '⏭️ Passer à l’étape suivante')
                           : '⏭️ Simuler l’étape')}
                     </button>
                   )}
                 </div>
               </div>
-              {currentEvent.registration && !currentEvent.registration.registered && (
+              {!currentEvent.rest && currentEvent.registration && !currentEvent.registration.registered && (
                 <div className="alert alert-warn">
                   ⚠️ Votre équipe n’est pas inscrite à cette étape : vos athlètes ne participeront à aucune course.
                   {!currentEvent.registration.locked && <> <button className="btn btn-sm btn-secondary" onClick={() => ctx.openRegistration(currentEvent)}>📝 Inscrire mes athlètes</button></>}
@@ -229,7 +231,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   <h3><span className="panel-eyebrow">Pré-saison · Saison 1</span>Préparez votre club avant le coup d’envoi</h3>
                   <p className="muted small">
                     Signez un sponsor, recrutez ou vendez des athlètes, construisez l’academy et améliorez vos infrastructures.
-                    La saison compte 30 étapes sur 15 semaines. La première se déroulera à {events[0]?.hostFlag} {events[0]?.name} ({events[0]?.kindName}, {events[0]?.categoryName || 'catégorie'}).
+                    La saison compte 24 étapes classiques et 8 créneaux Mondiaux/repos sur 16 semaines. La première se déroulera à {events[0]?.hostFlag} {events[0]?.name} ({events[0]?.kindName}, {events[0]?.categoryName || 'catégorie'}).
                     Vous pourrez inscrire vos athlètes dès l’ouverture.
                   </p>
                 </div>
@@ -259,7 +261,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
                   <span>🧭</span>
                   <div>
                     <strong>Calendrier</strong>
-                    <div className="small muted">{seasonLen} étapes sur 15 semaines en 3 catégories (×3, ×2, ×1 points) : 4 courses individuelles + relais en cat. 1, 3 courses + relais en cat. 2, 2 courses sans relais en cat. 3. Le Mass Start clôture les courses individuelles avec les 30 meilleurs de l’étape.</div>
+                    <div className="small muted">{seasonLen} créneaux sur 16 semaines, dont 24 étapes classiques en 3 catégories (×3, ×2, ×1 points) : 4 courses individuelles + relais en cat. 1, 3 courses + relais en cat. 2, 2 courses sans relais en cat. 3. Le Mass Start clôture les courses individuelles avec les 30 meilleurs de l’étape.</div>
                   </div>
                 </div>
               </div>

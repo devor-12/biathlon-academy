@@ -178,8 +178,7 @@ export default function Market({ ctx }: { ctx: any }) {
           <h2>Marché des transferts</h2>
           <p className="muted">
             À l’intersaison et en pré-saison, tout le marché est ouvert au prix minimum de la valeur de l’athlète.
-            Pendant la saison, seuls les athlètes inscrits sur la liste des transferts sont recrutables : placez l’un des vôtres sur la liste
-            pour libérer une place (promotion d’un jeune de l’academy, recrutement d’un autre athlète listé) ou provoquer des offres.
+            Le marché et les promotions en équipe première ferment pendant la saison.
             Négociez avec les clubs : chaque club peut accepter, refuser ou faire une contre-proposition (4 contre-propositions maximum par offre).
             Délai de 2 mois en temps de jeu avant de mettre un athlète sur la liste après un achat, une promotion ou un retrait de la liste.
           </p>
@@ -191,16 +190,10 @@ export default function Market({ ctx }: { ctx: any }) {
         </div>
       </div>
 
-      {!canTransfer && (
+      {!canTransfer && !midSeason && (
         <div className="alert alert-warn">🔒 Le marché est indisponible pour le moment.</div>
       )}
-      {midSeason && (
-        <div className="alert alert-info">
-          📋 Fenêtre de mi-saison : seuls les athlètes inscrits sur la liste des transferts sont proposés ci-dessous.
-          Utilisez « Ma liste des transferts » ci-dessous pour inscrire un athlète de votre effectif ; sa place active est aussitôt libérée
-          pour promouvoir un jeune de l’academy ou signer un autre athlète listé.
-        </div>
-      )}
+      {midSeason && <div className="alert alert-info">Le marché est fermé pendant la saison. Les transferts et les promotions en équipe première rouvriront à l’intersaison.</div>}
       {canTransfer && canSign.length > 0 && (
         <div className="alert alert-warn">{canSign.join(' ')} Vous pouvez tout de même vendre ou mettre des athlètes sur la liste.</div>
       )}
@@ -227,7 +220,7 @@ export default function Market({ ctx }: { ctx: any }) {
                 {a.transferListed && <span className="tag tag-amber">Sur la liste</span>}
                 <button
                   className={`btn btn-sm ${a.transferListed ? 'btn-secondary' : 'btn-primary'}`}
-                  disabled={listBusy === a.id || (!a.transferListed && a.transferLocked)}
+                  disabled={!canTransfer || listBusy === a.id || (!a.transferListed && a.transferLocked)}
                   title={!a.transferListed && a.transferLocked ? `Délai de 2 mois après achat/promotion/retrait : ${a.transferLockLabel || '2 mois'} restants (temps de jeu)` : undefined}
                   onClick={() => toggleListed(a, !a.transferListed)}
                 >

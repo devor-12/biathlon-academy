@@ -77,6 +77,7 @@ export default function Facilities({ ctx }: { ctx: any }) {
       <div className="page-head">
         <div>
           <h2>Infrastructures & Academy</h2>
+          {!team.transferWindowOpen && <p className="muted">Les talents continuent d’arriver pendant la saison. Leur promotion en équipe première sera possible à l’intersaison.</p>}
           <p className="muted">Investissez votre budget pour développer votre club sur la durée. Les plans d’entraînement individuels se règlent dans l’onglet <strong>Entraînement</strong> ; ici, chaque niveau améliore l’effet de l’infrastructure sur la progression et la récupération.</p>
         </div>
         <div className="market-summary">
@@ -172,9 +173,9 @@ export default function Facilities({ ctx }: { ctx: any }) {
                   <span className="small">Forme {Math.round(y.form)} · Fatigue {Math.round(y.fatigue)}</span>
                   <button
                     className="btn btn-sm btn-secondary"
-                    disabled={busy === 'promote-' + y.id || seniorsCount >= team.rules.max || (y.foreign && team.foreignCount >= team.foreignMax)}
+                    disabled={!team.transferWindowOpen || busy === 'promote-' + y.id || seniorsCount >= team.rules.max || (y.foreign && team.foreignCount >= team.foreignMax)}
                     onClick={(e) => { e.stopPropagation(); promote(y); }}
-                    title={seniorsCount >= team.rules.max ? 'Effectif professionnel plein (placez un athlète sur la liste des transferts pour libérer une place)' : y.foreign && team.foreignCount >= team.foreignMax ? `Limite de ${team.foreignMax} coureurs étrangers atteinte` : 'Promouvoir en équipe première (verrou transfert de 2 mois de temps de jeu)'}
+                    title={!team.transferWindowOpen ? 'Promotion possible uniquement à l’intersaison' : seniorsCount >= team.rules.max ? 'Effectif professionnel plein (placez un athlète sur la liste des transferts pour libérer une place)' : y.foreign && team.foreignCount >= team.foreignMax ? `Limite de ${team.foreignMax} coureurs étrangers atteinte` : 'Promouvoir en équipe première (verrou transfert de 2 mois de temps de jeu)'}
                   >
                     ⬆ Promouvoir
                   </button>

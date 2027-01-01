@@ -9,10 +9,10 @@ try {
   run(`INSERT INTO users (id,name,name_key,token,created_at) VALUES ('venues','Venues','venues','venues',1)`);
   const game = W.createGame({ name: 'Circuits', ownerId: 'venues', seed: 123 });
   const world = W.worldOf(game);
-  assert.equal(world.calendar.length, 30);
+  assert.equal(world.calendar.length, 32);
   assert(VENUE_NAMES.every((v) => VENUE_LAYOUTS[v]));
   assert(world.calendar.every((e) => VENUE_LAYOUTS[e.venue]));
-  for (const cat of [1, 2, 3]) assert.equal(world.calendar.filter((e) => e.category === cat).length, 10);
+  for (const cat of [1, 2, 3]) assert.equal(world.calendar.filter((e) => e.competition !== 'world' && e.category === cat).length, 8);
   for (const row of all(`SELECT venue,course FROM races WHERE game_id=?`, game.id)) {
     const course = JSON.parse(row.course);
     assert.equal(course.venue, row.venue);

@@ -60,7 +60,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
         <div>
           <h2>Calendrier — Saison {game.season}</h2>
           <p className="muted">
-            {events.length} étapes sur {meta.seasonWeeks || state.meta?.seasonWeeks || 15} semaines · 2 étapes de catégories différentes par semaine dans votre ligue ({team.rules.label} {team.flag}).
+            {events.filter((e: any) => e.competition !== 'world').length} étapes classiques et 8 créneaux Mondiaux/repos sur {Math.max(...events.map((e: any) => e.week || 0)) + 1} semaines dans votre ligue ({team.rules.label} {team.flag}).
             Les points dépendent de la catégorie de l’étape : ×3 (cat. 1), ×2 (cat. 2), ×1 (cat. 3).
           </p>
         </div>
@@ -109,7 +109,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
               )}
               <div className={`cal-event ${isCurrent ? 'current' : ''} ${isPast ? 'past' : ''} ${ev.done ? 'done' : ''}`}>
                 <div className="cal-event-num">
-                  <span>Étape</span>
+                  <span>{ev.rest ? 'Repos' : ev.competition === 'world' ? 'Mondiaux' : 'Étape'}</span>
                   <strong>{ev.index + 1}</strong>
                   <span className="muted small">{ev.done ? 'Terminée' : isCurrent ? 'En cours' : 'À venir'}</span>
                   <span className={`cat-badge cat-${ev.category}`} title={`${ev.categoryName} · points ×${ev.pointsMultiplier}`}>×{ev.pointsMultiplier}</span>
@@ -117,7 +117,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
                 <div className="cal-event-body">
                   <div className="cal-event-head">
                     <div>
-                      <h3>{ev.hostFlag} {ev.name} <span className={`cat-tag cat-${ev.category}`}>{ev.categoryName}</span></h3>
+                      <h3>{ev.rest ? '🛌 Récupération' : `${ev.competition === 'world' ? '🌍 ' : ''}${ev.hostFlag || ''} ${ev.name}`} <span className={`cat-tag cat-${ev.category}`}>{ev.categoryName}</span></h3>
                       <span className="muted small">
                         {ev.hostName} · {ev.kindName} ·
                         {' '}📅 {ev.dateLabel}{ev.endDate && ev.endDate !== ev.date ? ` → ${ev.endDateLabel}` : ''}
@@ -127,21 +127,21 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
                       </span>
                     </div>
                     <div className="cal-event-reg">
-                      {reg.registered ? (
+                      {ev.rest ? <span className="tag tag-slate">Repos · équipe non qualifiée</span> : reg.registered ? (
                         <span className="tag tag-green" title={regNames.join(', ')}>📝 {reg.athleteIds.length} inscrit{(reg.athleteIds || []).length > 1 ? 's' : ''}</span>
                       ) : (
                         <span className="tag tag-amber">Non inscrit</span>
                       )}
-                      {canRegister ? (
+                      {!ev.rest && canRegister ? (
                         <button className="btn btn-sm btn-secondary" onClick={() => ctx.openRegistration(ev)}>
                           📝 {reg.registered ? 'Modifier l’inscription' : 'S’inscrire'}
                         </button>
-                      ) : isCurrent && !reg.registered ? (
+                      ) : !ev.rest && isCurrent && !reg.registered ? (
                         <span className="small neg">Inscriptions closes</span>
                       ) : null}
                     </div>
                   </div>
-                  {isCurrent && !reg.registered && game.phase === 'season' && (
+                  {!ev.rest && isCurrent && !reg.registered && game.phase === 'season' && (
                     <div className="alert alert-warn">
                       ⚠️ Votre équipe n’est pas inscrite à cette étape : vos athlètes ne participeront à aucune course.{canRegister ? ' Inscrivez-les avant le début de l’étape.' : ''}
                     </div>

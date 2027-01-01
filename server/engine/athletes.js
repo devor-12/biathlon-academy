@@ -31,8 +31,9 @@ export function computeValue(a) {
   const age = a.age;
   const ageF = age <= 19 ? 1.0 : age <= 22 ? 1.12 : age <= 25 ? 1.18 : age <= 29 ? 1.05 : age <= 31 ? 0.7 : age <= 33 ? 0.4 : 0.2;
   const potential = Math.max(0, potAvg - r) * (age <= 23 ? 0.025 : age <= 26 ? 0.012 : 0.002);
-  let v = Math.pow(r / 100, 2.4) * 1100000 * ageF * (1 + potential);
-  v += (a.seasonPoints || 0) * 2200 + (a.careerPoints || 0) * 300;
+  // Le palmarès augmente la demande sans faire croître la valeur sans limite.
+  const performance = 1 + .30 * Math.tanh((a.seasonPoints || 0) / 1800) + .08 * Math.tanh((a.careerPoints || 0) / 9000);
+  let v = Math.pow(r / 100, 3.2) * 1600000 * ageF * (1 + Math.min(.5, potential)) * performance;
   if (a.academy) v *= 0.6;
   v = Math.max(8000, Math.round(v / 1000) * 1000);
   return v;
@@ -284,7 +285,7 @@ export function developWeekly(a, opts) {
   const hidden = a.hidden;
   const age = a.age;
   let phase;
-  if (age < hidden.goldenAge) phase = age <= 19 ? 1.4 : age <= 23 ? 1.1 : 0.85;
+  if (age < hidden.goldenAge) phase = clamp(4 - (age - 16) * .32, .85, 4);
   else if (age <= hidden.declineAge) phase = 0.32;
   else phase = 0;
 
@@ -294,8 +295,14 @@ export function developWeekly(a, opts) {
   const gymLevel = infra.gym ?? 1;
   const recoveryLevel = infra.recovery ?? 1;
 
+  // Les bons résultats de la semaine accélèrent l'apprentissage, surtout jeune.
+  // Une moyenne évite de récompenser artificiellement le nombre de courses.
+  const recent = hidden.developmentResults;
+  const success = recent?.races > 0 ? clamp(recent.quality / recent.races, 0, 1) : 0;
+  const experienceFactor = 1 + .6 * clamp((30 - age) / 14, 0, 1) * success;
+  delete hidden.developmentResults;
   const baseFactor =
-    phase * intensityFactor * (focus.progression ?? 1) * (1 + 0.12 * (trainingLevel - 1)) *
+    phase * experienceFactor * intensityFactor * (focus.progression ?? 1) * (1 + 0.12 * (trainingLevel - 1)) *
     (hasTrait(a, 'travailleur') ? 1.2 : 1) * (hasTrait(a, 'professionnel') ? 1.08 : 1) *
     (a.academy ? 1.3 : 1);
 
@@ -415,6 +422,10 @@ export function applyRaceOutcome(a, { rank, fieldSize, expectedRank, points, fat
     a.form = clamp(round1(a.form + formDelta), 5, 100);
     a.seasonRaces = (a.seasonRaces || 0) + 1;
     a.careerRaces = (a.careerRaces || 0) + 1;
+    const recent = a.hidden.developmentResults || { races: 0, quality: 0 };
+    const percentile = fieldSize > 1 ? clamp((fieldSize - rank) / (fieldSize - 1), 0, 1) : 0;
+    const surpriseBonus = fieldSize > 1 ? clamp((expectedRank - rank) / (fieldSize - 1), 0, 1) : 0;
+    a.hidden.developmentResults = { races: recent.races + 1, quality: recent.quality + clamp((percentile - .5) * 2 + surpriseBonus, 0, 1) };
     a.seasonPoints = round1((a.seasonPoints || 0) + points);
     a.careerPoints = round1((a.careerPoints || 0) + points);
   }

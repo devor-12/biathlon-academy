@@ -18,6 +18,8 @@ try {
   const [seller, buyer, third] = teams;
   run(`INSERT INTO members (game_id,user_id,team_id,joined_at) VALUES (?,'manager',?,1)`, game.id, seller.id);
   run(`UPDATE games SET phase='season' WHERE id=?`, game.id);
+  assert.throws(() => W.setAthleteTransferListed(game.id, seller, 'unused', true), /intersaison/);
+  run(`UPDATE games SET phase='preseason' WHERE id=?`, game.id);
   const current = W.getGame(game.id);
   const clock = W.gameClockMs(current);
   const athlete = W.athleteFromRow(get(`SELECT * FROM athletes WHERE team_id=? AND academy=0 AND country='FRA' ORDER BY value LIMIT 1`, seller.id));
@@ -92,6 +94,7 @@ try {
   assert.deepEqual([1, 2, 3].map((d) => DIVISION_RULES[d].max), [20, 10, 8]);
 
   run(`UPDATE teams SET infra=? WHERE id=?`, JSON.stringify({ ...seller.infra, academy: 2 }), seller.id);
+  run(`UPDATE games SET phase='season' WHERE id=?`, game.id);
   W.setAcademyPool(game.id, seller.id, 0);
   assert.equal(W.getAcademyPool(game.id, seller.id), 0);
   W.refreshAcademyPools(game.id, () => 0);

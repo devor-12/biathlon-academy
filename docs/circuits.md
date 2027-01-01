@@ -18,7 +18,7 @@ Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des
 - Une variante par site est redimensionnée pour chaque format existant. La longueur visuelle représente 90 % de la distance logique par tour. Les distances et séquences de tirs du jeu restent les mêmes.
 - Le relief reste un profil de simulation correspondant au type du site ; il ne s’agit pas d’un relevé altimétrique de terrain. Les montées compensent les descentes. Les 150 premiers et derniers mètres de chaque tour restent plats.
 - Le stade, les trajets vers les tapis et la boucle de pénalité sont adaptés aux animations existantes. La position, le côté et le gabarit de la boucle de pénalité sont choisis selon l’espace libre autour de la sortie du tir, en évitant les autres passages de piste et les tapis. Le raccord reste commun à la sortie du tir ; les 150 m de pénalité dans la simulation restent identiques pour tous les sites. Les portions communes et croisements des plans sont schématisés ; ponts et tunnels ne sont pas reproduits.
-- Les 30 étapes restent réparties en trois catégories. Les sites documentés accueillent plusieurs étapes. Les anciens noms de lieux sont remplacés au démarrage, ainsi que les préférences des athlètes, sans modifier les résultats historiques ni les dates.
+- Les 24 étapes classiques sont réparties en trois catégories (8 chacune). Huit créneaux supplémentaires accueillent les Mondiaux ou du repos. Les sites documentés accueillent plusieurs étapes. Les anciens noms de lieux sont remplacés au démarrage, ainsi que les préférences des athlètes, sans modifier les résultats historiques ni les dates.
 
 Pour ajouter un site, conserver un lien vers un plan de compétition vérifiable, indiquer sa page et sa variante, relever les points dans leur ordre de parcours et mettre à jour le calendrier et les tests. La météo ne doit jamais changer le tracé du site.
 
@@ -43,3 +43,14 @@ Les fautes ne sont ajoutées au total qu'à la fin du tir. Le client conserve au
 Le premier générateur pouvait réserver toute la longueur du tour au terrain, puis enregistrer un segment de tir de longueur nulle ou négative après arrondi. La fermeture du parcours supprimait ces segments et les anciennes données ne décrivaient pas encore les boucles de pénalité.
 
 À la lecture et au démarrage du serveur, les zones de tir manquantes sont rétablies en prélevant leur longueur sur le terrain existant, avec 150 m plats à l'arrivée. Les distances, le nombre de tours, les séquences de tir et la météo sont conservés. Les métadonnées de pénalité sont alignées sur les règles du format utilisées par la simulation. La migration enregistre la correction pour les courses à venir ou en direct ; les parcours enregistrés et résultats des courses terminées restent inchangés.
+
+## Sites supplémentaires des Mondiaux
+
+Les huit étapes utilisent Östersund, Hochfilzen, Le Grand-Bornand, Oberhof, Ruhpolding, Nové Město, Kontiolahti et Holmenkollen. Les quatre nouveaux relevés de `shared/worldVenueLayouts.js` complètent ceux ci-dessus :
+
+| Site | Plan de compétition | Variante |
+|---|---|---|
+| Östersund | [Présentation de la fédération suédoise, p. 13](https://sportta-api.skidskytte.se/api/activities/84d88c0d-8375-4159-3c29-08dd097e78a4/documents/4b6a3b81-8b89-4505-b7c0-08dd1b4f62b7) | Verte, 2,5 km |
+| Hochfilzen | [Plan officiel, p. 1](https://www.biathlon-hochfilzen.at/files/content/Pl%C3%A4ne%20Strecke/Course%20Map%20-%207%2C5%20km%20WOMEN%20Sprint.pdf) | Sprint femmes, 2,5 km |
+| Kontiolahti | [Instructions officielles GP 2024, p. 9](https://kontiolahtibiathlon.com/dataflow/kontiolahtibiathlon2/files/media/kilpailuohje_gp_2024_final_1311_1868.pdf) | Rouge, 2,5 km |
+| Nové Město | [Invitation IBU Cup 2022, p. 10](https://biatlons.lv/wp-content/uploads/2021/11/NMNM-Invitation-IBU-Cup-Biathlon-2022-EN.pdf) | Sprint femmes, 2,5 km |

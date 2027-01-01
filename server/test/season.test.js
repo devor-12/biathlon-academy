@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 
-process.env.DATA_DIR = '/tmp/opencode/biathlon-test';
-fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+process.env.DATA_DIR = fs.mkdtempSync('/tmp/biathlon-season-');
 
 const { get, all, run } = await import('../db.js');
 const W = await import('../engine/world.js');
@@ -35,7 +34,7 @@ const raceCount = get(`SELECT COUNT(*) c FROM races WHERE game_id=?`, game.id).c
 log(`Équipes: ${teamCount}, athlètes: ${athleteCount}, courses: ${raceCount}`);
 assert(teamCount === 180, '180 équipes (3 pays × 3 divisions × 20)');
 assert(athleteCount > 1000, 'plus de 1000 athlètes générés');
-assert(EVENT_COUNT === 30 && SEASON_WEEKS === 15, 'constantes : 30 étapes sur 15 semaines');
+assert(EVENT_COUNT === 24 && SEASON_WEEKS === 16, 'constantes : 24 étapes classiques sur 16 semaines');
 
 // Monde 100 % masculin
 const bannedFirstNames = new Set(PREVIOUSLY_GENERATED_FEMALE_NAMES);
@@ -72,11 +71,11 @@ assert(legacyAfter.character.includes('gagneur') && legacyAfter.character.includ
 
 // Calendrier : 30 étapes, 3 catégories, semaines sans mélange de catégorie, dates dans la semaine
 const calendar = W.worldOf(W.getGame(game.id)).calendar;
-assert(calendar.length === 30, '30 étapes générées');
+assert(calendar.length === 32, '24 étapes classiques et 8 créneaux Mondiaux/repos');
 const catCount = { 1: 0, 2: 0, 3: 0 };
 let calendarErrors = 0;
 for (const ev of calendar) {
-  catCount[ev.category]++;
+  if (ev.competition !== 'world') catCount[ev.category]++;
   const def = CATEGORIES[ev.category];
   const inds = ev.program.filter((t) => t !== 'relay');
   if (inds.length !== def.individualRaces) calendarErrors++;
@@ -99,16 +98,16 @@ for (const ev of calendar) {
 assert(calendarErrors === 0, 'programmes et dates valides (mass start en dernier, poursuite après sprint, cat. 1 = 4 courses, cat. 2 = 3, cat. 3 = 2 sans relais, aucune étape à cheval sur deux semaines)');
 assert(calendar.some((e) => e.category !== 3 && e.program.includes('relay')) && calendar.some((e) => e.category !== 3 && !e.program.includes('relay')), 'relais optionnel selon les étapes de cat. 1/2');
 // Note : le relais est optionnel (une étape sur deux) ; on vérifie juste qu'il n'apparaît jamais en catégorie 3.
-assert(catCount[1] === 10 && catCount[2] === 10 && catCount[3] === 10, '10 étapes par catégorie (30 au total)');
+assert(catCount[1] === 8 && catCount[2] === 8 && catCount[3] === 8, '8 étapes classiques par catégorie');
 for (let w = 0; w < SEASON_WEEKS; w++) {
   const evs = calendar.filter((e) => e.week === w);
   if (evs.length !== 2 || evs[0].category === evs[1].category) calendarErrors++;
 }
-assert(calendarErrors === 0, '2 étapes de catégories différentes par semaine sur 15 semaines');
+assert(calendarErrors === 0, '2 étapes de catégories différentes par semaine sur 16 semaines');
 // Chevauchement minimal des jours de course : deux étapes de 5 et 2 jours ne se chevauchent pas
 const w0 = calendar.filter((e) => e.week === 0);
 const daysW0 = w0.flatMap((e) => e.dates);
-assert(new Set(daysW0).size === daysW0.length, 'semaine 1 : aucun jour de course en double quand les étapes tiennent dans la semaine');
+assert(daysW0.length > 7 || new Set(daysW0).size === daysW0.length, 'semaine 1 : aucun jour de course en double quand les étapes tiennent dans la semaine');
 
 // Prendre une équipe de D3 (ou D1) et vérifier les effectifs par division
 for (const div of [1, 2, 3]) {
@@ -204,14 +203,14 @@ assert(regAfter.some((a, i) => a.fatigue !== regBefore[i].fatigue || a.form !== 
 // Simuler le reste de la saison en inscrivant l'équipe à chaque étape et en vérifiant les salaires
 const newsBefore = get(`SELECT COUNT(*) c FROM news WHERE game_id=? AND team_id=? AND message LIKE '%Salaires%'`, game.id, team.id).c;
 const budgetSnapshots = [];
-for (let ev = 2; ev < 30; ev++) {
+for (let ev = 2; ev < calendar.length; ev++) {
   if (get(`SELECT phase FROM games WHERE id=?`, game.id).phase !== 'season') break;
   W.setStageRegistration(game.id, 1, ev, team.id, roster.map((a) => a.id));
-  if (ev === 9 || ev === 19 || ev === 29) {
+  if (SALARY_MONTHS_EVENTS.includes(ev)) {
     budgetSnapshots.push({ ev, budget: get(`SELECT budget FROM teams WHERE id=?`, team.id).budget });
   }
   const s = RS.simulateEvent(game.id);
-  if (ev === 9 || ev === 19 || ev === 29) {
+  if (SALARY_MONTHS_EVENTS.includes(ev)) {
     const after = get(`SELECT budget FROM teams WHERE id=?`, team.id).budget;
     const prev = budgetSnapshots[budgetSnapshots.length - 1];
     // Les primes de course peuvent compenser, mais on vérifie les news de salaire
@@ -222,9 +221,9 @@ for (let ev = 2; ev < 30; ev++) {
 const afterSeason = W.getGame(game.id);
 assert(afterSeason.phase === 'offseason', 'la saison se termine en intersaison');
 const salaryNews = get(`SELECT COUNT(*) c FROM news WHERE game_id=? AND team_id=? AND message LIKE '%Salaires%'`, game.id, team.id).c;
-assert(salaryNews - newsBefore === 3, 'salaires versés aux 3 échéances (étapes 10, 20 et 30)');
+assert(salaryNews - newsBefore === 4, 'salaires versés aux quatre échéances mensuelles');
 const seasonRacesCount = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=1`, game.id).c;
-assert(seasonRacesCount === 9 * calendar.reduce((s, e) => s + e.program.length, 0), 'toutes les courses de la saison générées et simulées');
+assert(seasonRacesCount === 9 * calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0), 'toutes les courses de la saison générées et simulées');
 const allFinished = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=1 AND status='finished'`, game.id).c;
 assert(allFinished === seasonRacesCount, 'toutes les courses de la saison sont terminées');
 
@@ -268,49 +267,33 @@ for (const fa of freePool) {
   run(`UPDATE athletes SET team_id=?, retained=1 WHERE id=?`, team.id, fa.id);
   rosterNow = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND retained=1`, game.id, team.id);
 }
+run(`UPDATE teams SET budget=2000000 WHERE id=?`, team.id); // Les règles de financement sont testées séparément.
 const cal2Check = W.startNextSeason(game.id);
 const g2 = W.getGame(game.id);
 log(`Nouvelle saison : ${g2.season}, phase ${g2.phase}`);
 assert(g2.phase === 'season' && g2.season === 2, 'saison 2 démarrée');
 const race2 = get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND season=2`, game.id).c;
-const expectedRaceCount2 = 9 * W.worldOf(g2).calendar.reduce((s, e) => s + e.program.length, 0);
-assert(race2 === expectedRaceCount2 && W.worldOf(g2).calendar.length === 30, `calendrier de la saison 2 généré (${race2} courses, 30 étapes)`);
+const expectedRaceCount2 = 40 + 9 * W.worldOf(g2).calendar.filter((e) => e.competition !== 'world').reduce((s, e) => s + e.program.length, 0);
+assert(race2 === expectedRaceCount2 && W.worldOf(g2).calendar.length === 32, `calendrier de la saison 2 généré (${race2} courses, 32 créneaux)`);
 const team2 = W.teamFromRow(get(`SELECT * FROM teams WHERE id=?`, team.id));
 const roster2 = all(`SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 ORDER BY value DESC`, game.id, team.id).map(W.athleteFromRow);
 const focused = roster2[0];
 const rested = roster2[1];
 
-// --- Liste des transferts en cours de saison : persistance, libération de place active, expiration des offres
+// Le marché ferme au démarrage de la saison.
 {
-  const aiListed = get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND transfer_listed=1`, game.id).c;
-  assert(aiListed > 0, `liste des transferts : ${aiListed} athlètes IA listés pour la saison`);
-  const listTarget = roster2.find((a) => a.country === team2.country) || roster2[0];
-  const infoBefore = W.rosterInfo(game.id, team2);
-  W.setAthleteTransferListed(game.id, team2, listTarget.id, true);
-  const infoListed = W.rosterInfo(game.id, team2);
-  const storedListed = get(`SELECT transfer_listed FROM athletes WHERE id=?`, listTarget.id).transfer_listed;
-  assert(storedListed === 1 && infoListed.count === infoBefore.count - 1 && infoListed.total === infoBefore.total && infoListed.listed === 1,
-    'athlète listé : persistant et libère une place dans l’effectif actif');
-  const otherTeam = get(`SELECT id FROM teams WHERE game_id=? AND id<>? ORDER BY slot LIMIT 1`, game.id, team2.id);
-  const offerId = `offer-list-${game.id}`;
-  run(
-    `INSERT INTO offers (id, game_id, athlete_id, from_team_id, to_team_id, amount, status, season, created_at, kind) VALUES (?,?,?,?,?,?,'pending',?,?,'transfer')`,
-    offerId, game.id, listTarget.id, team2.id, otherTeam.id, listTarget.value, 2, Date.now(),
-  );
-  W.setAthleteTransferListed(game.id, team2, listTarget.id, false);
-  const infoUnlisted = W.rosterInfo(game.id, team2);
-  const storedUnlisted = get(`SELECT transfer_listed FROM athletes WHERE id=?`, listTarget.id).transfer_listed;
-  const offerAfter = get(`SELECT status FROM offers WHERE id=?`, offerId).status;
-  assert(storedUnlisted === 0 && infoUnlisted.count === infoBefore.count && offerAfter === 'expired',
-    'retrait de la liste : place active restituée et offres en attente expirées');
+  assert(get(`SELECT COUNT(*) c FROM athletes WHERE game_id=? AND transfer_listed=1`, game.id).c === 0, 'aucun athlète listé pendant la saison');
+  let closed = false;
+  try { W.setAthleteTransferListed(game.id, team2, roster2[0].id, true); } catch (e) { closed = /intersaison/.test(e.message); }
+  assert(closed, 'la liste des transferts est fermée pendant la saison');
 }
 
 // --- Relais : points d'équipe uniquement (aucun point individuel pour les relayeurs)
 {
   const relayRace2 = get(
-    `SELECT * FROM races WHERE game_id=? AND season=2 AND type='relay' AND status='pending' AND country<>? ORDER BY event_index, race_index LIMIT 1`,
+    `SELECT * FROM races WHERE game_id=? AND season=2 AND competition='classic' AND type='relay' AND status='pending' AND country<>? ORDER BY event_index, race_index LIMIT 1`,
     game.id, team2.country,
-  ) || get(`SELECT * FROM races WHERE game_id=? AND season=2 AND type='relay' AND status='pending' LIMIT 1`, game.id);
+  ) || get(`SELECT * FROM races WHERE game_id=? AND season=2 AND competition='classic' AND type='relay' AND status='pending' LIMIT 1`, game.id);
   assert(!!relayRace2, 'une course de relais est disponible en saison 2');
   const beforePts = new Map(all(`SELECT id, season_points, career_points FROM athletes WHERE game_id=?`, game.id)
     .map((r) => [r.id, { season: r.season_points, career: r.career_points }]));
@@ -1063,7 +1046,7 @@ if (pendingRace) {
   assert(formatTime(3725) === '01:02:05.0' && formatTime(3725.4) === '01:02:05.4' && formatTime(65.07) === '00:01:05.1', 'formatTime gère les longues durées au 1/10 de seconde (hh:mm:ss.d)');
   assert(formatGap(0) === '—' && formatGap(0.04) === '+0.1 s' && formatGap(0.4) === '+0.4 s' && formatGap(1.4) === '+1.4 s' && formatGap(12.6) === '+12.6 s' && formatGap(65) === '+1:05.0' && formatGap(3725) === '+1:02:05.0', 'formatGap : écarts au 1/10 de seconde (minimum +0,1 s) puis mm:ss.d/hh:mm:ss.d');
   assert(Object.keys(CATEGORIES).length === 3, '3 catégories d’étapes');
-  assert(SALARY_MONTHS_EVENTS.join(',') === '9,19,29', 'salaires versés après les étapes 10, 20 et 30');
+  assert(SALARY_MONTHS_EVENTS.join(',') === '7,15,23,31', 'salaires versés après les quatre mois de course');
   assert(PURE_ATTRS.includes('recovery'), 'Récupération dans les caractéristiques pures');
   const baseTraining = FACILITIES.training.baseCost;
   assert(
