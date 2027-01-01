@@ -1,4 +1,5 @@
 import { financialOutlook } from './engine/economy.js';
+import { individualStandings, athleteCompetitionResults } from './engine/individualStandings.js';
 import { transferWindowOpen, assertTransferWindow, raceBelongsToTeam, teamCanEnterEvent, qualifiedTeamIds, worldChampionshipStandings } from './engine/competition.js';
 import { notifyAcceptedCounterOffer } from './transferNotifications.js';
 import 'dotenv/config';
@@ -657,6 +658,15 @@ app.get('/api/games/:id/athletes/:athleteId/history', auth, wrap((req, res) => {
   };
 }));
 
+app.get('/api/games/:id/athletes/:athleteId/results', auth, wrap((req, res) => {
+  const game = getGameOr404(req.params.id);
+  requireMember(game.id, req.user);
+  if (!get(`SELECT id FROM athletes WHERE game_id=? AND id=?`, game.id, req.params.athleteId)) throw new Error('Athlète introuvable.');
+  const season = req.query.season == null ? game.season : Number(req.query.season);
+  if (!Number.isInteger(season) || season < 1 || season > game.season) throw new Error('Saison invalide.');
+  res.json(athleteCompetitionResults(game, req.params.athleteId, season));
+}));
+
 app.get('/api/games/:id/standings', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   requireMember(game.id, req.user);
@@ -679,18 +689,12 @@ app.get('/api/games/:id/scorers', auth, wrap((req, res) => {
   const myTeam = member?.team_id ? get(`SELECT * FROM teams WHERE id=?`, member.team_id) : null;
   const country = String(req.query.country || myTeam?.country || COUNTRY_CODES[0]);
   const division = Number(req.query.division || myTeam?.division || 1);
-  const rows = all(
-    `SELECT a.id, a.first_name, a.last_name, a.country, a.season_points, a.age, t.name AS team_name, t.id AS team_id, m.user_id AS owner_user
-     FROM athletes a JOIN teams t ON t.id=a.team_id LEFT JOIN members m ON m.game_id=t.game_id AND m.team_id=t.id
-     WHERE a.game_id=? AND a.academy=0 AND a.retired=0 AND t.country=? AND t.division=? AND a.season_points>0
-     ORDER BY a.season_points DESC, a.first_name LIMIT 25`,
-    game.id, country, division,
-  );
+  const category = req.query.category == null ? null : Number(req.query.category);
+  if (!COUNTRY_BY_CODE[country] || !DIVISIONS.includes(division)) throw new Error('Ligue invalide.');
+  if (category != null && ![1, 2, 3].includes(category)) throw new Error('Catégorie invalide.');
+  const rows = individualStandings(game.id, { season: game.season, country, division, category });
   res.json({
-    scorers: rows.map((r, i) => ({
-      rank: i + 1, athleteId: r.id, name: `${r.first_name} ${r.last_name}`, country: r.country, flag: COUNTRY_BY_CODE[r.country]?.flag,
-      points: round1(r.season_points), teamId: r.team_id, teamName: r.team_name, age: r.age, isMine: !!(myTeam && myTeam.id === r.team_id),
-    })),
+    category, scorers: rows.map((r) => ({ ...r, isMine: !!(myTeam && myTeam.id === r.teamId) })),
   });
 }));
 
@@ -1290,6 +1294,8 @@ const migratedLegacy = W.migrateLegacyData();
 if (migratedLegacy) console.log(`Migration des données (récupération, traits, sites, circuits, moral, entraînement) : ${migratedLegacy} athlète(s) mis à jour.`);
 const migratedSeasons = W.migrateSeasonRules();
 if (migratedSeasons) console.log(`Migration économie et calendrier : ${migratedSeasons} partie(s) mise(s) à jour.`);
+const migratedRatings = W.migrateAthleteRatings();
+if (migratedRatings) console.log(`Plafond des caractéristiques à 95 : ${migratedRatings} athlète(s) mis à jour.`);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`🎿 Biathlon Academy server prêt sur http://0.0.0.0:${PORT}`);

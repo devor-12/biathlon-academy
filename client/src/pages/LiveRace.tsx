@@ -1,6 +1,6 @@
 import { checkpointStandings } from '../checkpointStandings.js';
 import { pickRaceAthlete } from '../raceSelection.js';
-import { normalizeShotPlan, shootProgress, visibleShootingTotal } from '../shootingPresentation.js';
+import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
 import { createArticulatedSkier, animateArticulatedSkier } from '../skierAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
@@ -68,8 +68,6 @@ const LIVE_SPEEDS = [1, 2, 4, 8, 16];
 // En direct, ×1 correspond à 2,5× le temps réel (pas de course de 0,5 s toutes
 // les 200 ms) : 1 s de simulation de tir = 400 ms réelles à ×1.
 const LIVE_RATE = 2.5;
-const SHOOT_ANIM_MIN_MS = 1600;
-const SHOOT_ANIM_MAX_MS = 60000;
 const SHOOT_HOLD_MS = 900;
 const RANGE_APPROACH_MS = 650;
 
@@ -82,7 +80,7 @@ function clampNumber(v: number, lo: number, hi: number): number {
 // garantit une durée minimale pour que les cibles restent observables.
 function buildShootSessionFromEvent(ev: any, meta: any, now: number, speed: number) {
   const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
-  const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, speed || 1)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
+  const animMs = shootingAnimationDuration(shootDur, speed, LIVE_RATE);
   const fireAt = shotsAt.map((off) => now + RANGE_APPROACH_MS + clampNumber(off / shootDur, 0, 1.05) * animMs);
   const lastFire = Math.max(...fireAt);
   const name = meta?.name || '';
@@ -115,7 +113,7 @@ function buildShootSessionFromSnapshot(key: string, meta: any, info: any, snapT:
   const { hits, shotsAt, shootDur, targets, misses } = normalizeShotPlan(info.hits, info.shotsAt, Number(info.shootDur ?? info.dur ?? 24), info.targets);
   const elapsed = Math.max(0, Number(snapT) - Number(info.startT ?? snapT));
   const remaining = Math.max(0, shootDur - elapsed);
-  const realRemMs = clampNumber((remaining * 1000) / (LIVE_RATE * Math.max(1, speed || 1)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
+  const realRemMs = shootingAnimationDuration(remaining, speed, LIVE_RATE);
   const fireAt = shotsAt.map((off) => {
     if (off <= elapsed + 1e-6) return now - 1;
     if (remaining <= 0.05) return now;
@@ -1170,7 +1168,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.visualPenalty = null;
               const { shotsAt, shootDur } = normalizeShotPlan(ev.hits, ev.shotsAt, Number(ev.shootDur ?? ev.dur ?? 24), ev.targets);
               const spd = Number(snap.speed) || 1;
-              const animMs = clampNumber((shootDur * 1000) / (LIVE_RATE * Math.max(1, spd)), SHOOT_ANIM_MIN_MS, SHOOT_ANIM_MAX_MS);
+              const animMs = shootingAnimationDuration(shootDur, spd, LIVE_RATE);
               // Horaires réels des 5 balles : à ×8/×16 le passage simulé peut tenir
               // dans un seul tick, l'animation garde donc une durée minimale lisible.
               const approachMs = RANGE_APPROACH_MS;
@@ -1179,7 +1177,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
               evRunner.approachUntil = now + approachMs;
               evRunner.shotTimes = shotsAt.map((off) => now + approachMs + clampNumber(off / shootDur, 0, 1.05) * animMs);
               evRunner.reloadWindows = (ev.reloadsAt || []).map((r: any) => ({ start: now + approachMs + r.start / shootDur * animMs, end: now + approachMs + r.end / shootDur * animMs }));
-              evRunner.visualRangeUntil = Math.max(...evRunner.shotTimes) + 420;
+              evRunner.visualRangeUntil = now + approachMs + animMs;
               if (evStage != null) evRunner.shootStageIndex = Math.min(rangeStations.length - 1, evStage);
             } else if (ev.type === 'penalty' && evRunner && (evRunner.flags & 8)) {
               // La pénalité commence dès la sortie du pas de tir dans la simulation.
@@ -1220,6 +1218,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         st.shotTargets = session.targets;
         st.shotTimes = session.fireAt;
         st.reloadWindows = session.reloadWindows;
+        st.visualRangeUntil = session.completedAt;
         st.shootPlanStartT = info.startT;
         st.shotIndex = -1;
       }

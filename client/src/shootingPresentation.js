@@ -1,3 +1,8 @@
+// Préserver les tirs lents au-delà d'une minute réelle et les rendre lisibles à ×16.
+export function shootingAnimationDuration(seconds, speed = 1, rate = 2.5) {
+  return Math.max(1600, Math.max(0, seconds) * 1000 / (rate * Math.max(1, speed || 1)));
+}
+
 export function normalizeShotPlan(rawHits, rawShotsAt, shootDur, rawTargets) {
   const hits = Array.isArray(rawHits) && rawHits.length >= 5 ? rawHits.slice(0, 8).map((h) => h ? 1 : 0) : [1, 1, 1, 1, 1];
   const dur = Math.max(1, Number(shootDur) || 24);

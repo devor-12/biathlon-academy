@@ -170,7 +170,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
             </span>
           </div>
           {detailAthlete ? (
-            <AthleteDetail a={detailAthlete} showHidden />
+            <AthleteDetail a={detailAthlete} gameId={gameId} showHidden />
           ) : (
             <p className="muted small">Cliquez sur un athlète pour afficher toutes ses caractéristiques.</p>
           )}

@@ -529,9 +529,10 @@ if (pendingRace) {
   // Rapidité de tir : lent = précis mais long, rapide = imprécis mais court
   const shootSlow = new RaceSim({ race: { id: 'unit-shoot-slow', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
   const shootFast = new RaceSim({ race: { id: 'unit-shoot-fast', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
-  shootSlow.rng = () => 0.9;
-  shootFast.rng = () => 0.9;
-  assert(shootSlow.setShootSpeed('1', 0) && shootFast.setShootSpeed('1', 100), 'rapidité de tir réglable de 0 à 100');
+  shootSlow.windAt = shootFast.windAt = () => ({ speed: 0, dir: 0 });
+  shootSlow.rng = () => 0.5;
+  shootFast.rng = () => 0.5;
+  assert(shootSlow.setShootSpeed('1', 0) && shootFast.setShootSpeed('1', 100), 'protocole de rapidité : ancien minimum 0 ramené au cran 1, maximum au cran 10');
   const slowEv = shootSlow.enterRange(shootSlow.runners[0], shootSlow.stops[0]);
   const fastEv = shootFast.enterRange(shootFast.runners[0], shootFast.stops[0]);
   assert(slowEv.misses < fastEv.misses, `rapidité de tir : ralentir améliore la précision (${slowEv.misses} vs ${fastEv.misses} fautes)`);
@@ -540,8 +541,8 @@ if (pendingRace) {
   const shotsAt = slowEv.shotsAt;
   assert(Array.isArray(shotsAt) && shotsAt.length === 5 && shotsAt.every((x, i) => i === 0 || x > shotsAt[i - 1]), 'tir : 5 horaires de balles strictement croissants');
   const shotIntervals = shotsAt.slice(1).map((x, i) => x - shotsAt[i]);
-  assert(shotIntervals.every((iv) => iv >= 1.6 && iv <= 7.4), `tir : intervalles entre balles réalistes (${shotIntervals.map((v) => v.toFixed(1)).join(', ')} s)`);
-  assert(slowEv.shootDur > shotsAt[4] && slowEv.shootDur >= 10 && slowEv.shootDur <= 55, 'tir : durée de passage cohérente entre installation, tirs et sortie');
+  assert(shotIntervals.every((iv) => Math.abs(iv - (1 + (100 - shootSlow.runners[0].attrs.proneSpeed) * .15) * 3) < .02), `tir : intervalles entre balles réalistes (${shotIntervals.map((v) => v.toFixed(1)).join(', ')} s)`);
+  assert(slowEv.shootDur > shotsAt[4] && Math.abs(slowEv.shootDur - (17 + (100 - shootSlow.runners[0].attrs.proneSpeed) * .8) * 3) < .02, 'tir : durée de passage cohérente entre installation, tirs et sortie');
   assert(fastEv.shootDur < slowEv.shootDur && fastEv.shotsAt.length === 5, 'tir : passage plus rapide avec une rapidité élevée');
   // Les attributs de vitesse de tir couché/debout accélèrent le passage.
   const shootSkilled = new RaceSim({ race: { id: 'unit-shoot-attr', type: 'sprint', weight: 1 }, course: sprintCourse, entrants: [mkE('1', 0)], rng: createRng(19) });
@@ -574,7 +575,7 @@ if (pendingRace) {
   penRunner.nextStopIdx = 1;
   const shootEv = penSim.enterRange(penRunner, penSim.stops[0]);
   assert(shootEv.misses === 5 && shootEv.penMode === 'loop' && penRunner.pendingPenalty === 5, 'sprint : fautes converties en boucles de pénalité en attente');
-  assert(penRunner.rangeTotal < 60, 'sprint : aucun temps de pénalité fixe ajouté au temps de tir');
+  assert(penRunner.rangeTotal === shootEv.shootDur, 'sprint : aucun temps de pénalité fixe ajouté au temps de tir');
   assert(penSim.pendingEvents.some((e) => e.type === 'rangeEnter' && e.stage === penSim.stops[0].shoot && e.lap === 0), 'sprint : événement d’entrée sur le pas de tir émis');
   for (let i = 0; i < 100 && !penRunner.inPenalty; i++) penSim.step(1);
   const penaltyEv = penSim.pendingEvents.find((e) => e.type === 'penalty');
@@ -602,7 +603,7 @@ if (pendingRace) {
   indivRunner.nextStopIdx = 1;
   const shootIndiv = indivSim.enterRange(indivRunner, indivSim.stops[0]);
   assert(shootIndiv.misses === 5 && shootIndiv.penMode === 'time' && shootIndiv.pen === 60 && indivRunner.pendingPenalty === 0, 'individuel : 60 s de pénalité par faute');
-  assert(indivRunner.rangeTotal === shootIndiv.shootDur && indivRunner.rangeTotal < 60,
+  assert(indivRunner.rangeTotal === shootIndiv.shootDur,
     'individuel : les fautes ne rallongent pas le temps passé au tapis');
   let timeExitEv = null;
   for (let i = 0; i < 120 && !timeExitEv; i++) {

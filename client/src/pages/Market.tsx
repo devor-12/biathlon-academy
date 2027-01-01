@@ -473,7 +473,7 @@ export default function Market({ ctx }: { ctx: any }) {
 
       {detail && (
         <Modal title={`${detail.flag} ${detail.name}`} onClose={() => setDetail(null)} wide>
-          <AthleteDetail a={detail} showHidden={false} />
+          <AthleteDetail a={detail} gameId={gameId} showHidden={false} />
           <div className="row gap end mt">
             <button className="btn btn-secondary" onClick={() => setDetail(null)}>Fermer</button>
             {canTransfer && (

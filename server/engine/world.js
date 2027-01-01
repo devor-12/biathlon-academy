@@ -7,12 +7,12 @@ import {
   COUNTRIES, COUNTRY_BY_CODE, COUNTRY_CODES, DIVISIONS, DIVISION_RULES, TEAMS_PER_DIVISION, RACE_TYPES,
   INFRA_DEFAULT, BUDGET_BY_DIVISION, LEVEL_BY_DIVISION, MAX_FOREIGN, RETENTION_RATE,
   PREVIOUSLY_GENERATED_FEMALE_NAMES, CATEGORIES, VENUE_TIERS, VENUE_INFO, VENUE_NAMES, SEASON_WEEKS,
-  PURE_ATTRS, TRAITS, TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, COURSE_KINDS,
+  PURE_ATTRS, TRAITS, TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, COURSE_KINDS, MAX_ATHLETE_RATING,
 } from './data.js';
 import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
   generateAthlete, raceScore, developWeekly, ageOffseason, ratingOf, normalizeTraining,
-  teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline, computeValue, computeSalary,
+  teamStatuses, weeklyMoraleUpdate, isPreferredVenue, hasTrait, fullName, moraleBaseline, computeValue, computeSalary, normalizeAthleteRatings,
 } from './athletes.js';
 import { generateCourse, repairCourseFacilities, normalizeCourse } from './course.js';
 
@@ -32,7 +32,8 @@ export function athleteFromRow(row) {
   const attrs = parseJson(row.attrs, {});
   const potentials = parseJson(row.potentials, {});
   if (attrs.recovery == null) attrs.recovery = 50;
-  if (potentials.recovery == null) potentials.recovery = Math.min(99, attrs.recovery + 8);
+  if (potentials.recovery == null) potentials.recovery = Math.min(MAX_ATHLETE_RATING, attrs.recovery + 8);
+  normalizeAthleteRatings({ attrs, potentials });
   const hidden = parseJson(row.hidden, {});
   if (!hidden.preferredCourse) {
     const legacy = canonicalVenue(hidden.preferredVenue);
@@ -87,6 +88,7 @@ export function athleteFromRow(row) {
 }
 
 export function insertAthlete(gameId, teamId, a, id = randomUUID()) {
+  normalizeAthleteRatings(a);
   const morale = round1(a.morale ?? a.teamConf ?? 50);
   run(
     `INSERT INTO athletes (id, game_id, team_id, country, first_name, last_name, age, attrs, potentials, hidden, character, form, fatigue, conf_long, conf_short, team_conf, morale, training, value, salary, season_points, career_points, career_races, season_races, academy, retained, retired, transfer_listed, transfer_locked_until)
@@ -101,6 +103,7 @@ export function insertAthlete(gameId, teamId, a, id = randomUUID()) {
 }
 
 export function saveAthleteState(a) {
+  normalizeAthleteRatings(a);
   const morale = round1(a.morale ?? a.teamConf ?? 50);
   a.morale = morale;
   a.teamConf = morale;
@@ -1648,7 +1651,7 @@ export function migrateLegacyData() {
       if (JSON.stringify(rawChar) !== JSON.stringify(a.character)) needsSave = true;
       if (!needsSave) continue;
       if (rawAttrs.recovery == null) a.attrs.recovery = 50;
-      if (rawPot.recovery == null) a.potentials.recovery = Math.min(99, a.attrs.recovery + 8);
+      if (rawPot.recovery == null) a.potentials.recovery = Math.min(MAX_ATHLETE_RATING, a.attrs.recovery + 8);
       saveAthleteState(a);
       changed++;
     }
@@ -1728,6 +1731,21 @@ export function migrateSeasonRules() {
       run(`UPDATE offers SET status='expired' WHERE game_id=? AND status='pending'`, game.id);
       if (!transferWindowOpen(game)) run(`UPDATE athletes SET transfer_listed=0 WHERE game_id=?`, game.id);
       run(`UPDATE games SET world=? WHERE id=?`, JSON.stringify({ ...world, economyVersion: ECONOMY_VERSION }), game.id);
+      changed++;
+    }
+  });
+  return changed;
+}
+
+export function migrateAthleteRatings() {
+  let changed = 0;
+  tx(() => {
+    for (const row of all(`SELECT * FROM athletes`)) {
+      const athlete = athleteFromRow(row);
+      const previous = parseJson(row.attrs, {}), potentials = parseJson(row.potentials, {});
+      if (!PURE_ATTRS.some((key) => previous[key] !== athlete.attrs[key] || potentials[key] !== athlete.potentials[key])) continue;
+      athlete.value = computeValue(athlete);
+      saveAthleteState(athlete);
       changed++;
     }
   });

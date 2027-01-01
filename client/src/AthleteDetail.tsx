@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { Bar, OverallBadge, StatBar, useMeta } from './ui';
 import { ATTR_KEYS, INTENSITY_LABEL, attrColor, euro, traitSummary } from './util';
+import AthleteResults from './AthleteResults';
 
-export default function AthleteDetail({ a, showHidden = true, raceMode = false, extra }: { a: any; showHidden?: boolean; raceMode?: boolean; extra?: ReactNode }) {
+export default function AthleteDetail({ a, gameId, showHidden = true, raceMode = false, extra }: { a: any; gameId?: string; showHidden?: boolean; raceMode?: boolean; extra?: ReactNode }) {
   const meta = useMeta();
   if (!a) return null;
   const raceNames = Object.fromEntries(meta.raceTypes.map((r: any) => [r.key, r.name]));
@@ -44,6 +45,8 @@ export default function AthleteDetail({ a, showHidden = true, raceMode = false, 
           {a.retained !== undefined && !a.academy && <div><span>Contrat</span><strong>{a.retained ? 'Conservé' : 'À décider'}</strong></div>}
         </div>
       )}
+
+      {!raceMode && gameId && !a.academy && <AthleteResults key={`${gameId}:${a.id}`} gameId={gameId} athlete={a} />}
 
       <div className="ad-columns">
         <div>

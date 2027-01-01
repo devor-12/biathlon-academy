@@ -1,8 +1,19 @@
 import {
   PURE_ATTRS, ATTR_WEIGHTS, TRAITS, COURSE_KINDS, COUNTRY_BY_CODE, VENUE_NAMES,
-  TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES,
+  TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, MAX_ATHLETE_RATING, MIN_GENERATED_SHOOTING_PRECISION,
 } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
+
+export function normalizeAthleteRatings(a) {
+  a.attrs ||= {}; a.potentials ||= {};
+  for (const key of PURE_ATTRS) {
+    const value = Number(a.attrs[key]);
+    a.attrs[key] = clamp(Number.isFinite(value) ? value : 50, 0, MAX_ATHLETE_RATING);
+    const potential = Number(a.potentials[key] ?? a.attrs[key]);
+    a.potentials[key] = clamp(Number.isFinite(potential) ? potential : a.attrs[key], a.attrs[key], MAX_ATHLETE_RATING);
+  }
+  return a;
+}
 
 export function ratingOf(attrs) {
   let s = 0;
@@ -104,13 +115,14 @@ export function generateAthlete(rng, opts = {}) {
   const specialties = rng.shuffle(PURE_ATTRS).slice(0, rng.int(1, 3));
   const attrs = {};
   for (const k of PURE_ATTRS) {
-    attrs[k] = clamp(Math.round(mean + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), 22, 95);
+    const minimum = k === 'pronePrecision' || k === 'standingPrecision' ? MIN_GENERATED_SHOOTING_PRECISION : 22;
+    attrs[k] = clamp(Math.round(mean + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), minimum, MAX_ATHLETE_RATING);
   }
 
   const room = age <= 17 ? 34 : age <= 19 ? 26 : age <= 22 ? 18 : age <= 25 ? 11 : age <= 27 ? 5 : 1;
   const potentials = {};
   for (const k of PURE_ATTRS) {
-    potentials[k] = clamp(attrs[k] + Math.max(0, Math.round(room * (0.35 + rng() * 0.65))), attrs[k], 99);
+    potentials[k] = clamp(attrs[k] + Math.max(0, Math.round(room * (0.35 + rng() * 0.65))), attrs[k], MAX_ATHLETE_RATING);
   }
 
   const goldenAge = rng.int(24, 28);
@@ -161,14 +173,15 @@ export function generateAthlete(rng, opts = {}) {
 // +2 dans la caractéristique associée au terrain si le site (parcours préféré) correspond.
 export function effectiveAttrs(athlete, raceType, courseKind, venue) {
   const out = { ...athlete.attrs };
+  for (const k of PURE_ATTRS) out[k] = clamp(out[k] ?? 50, 0, MAX_ATHLETE_RATING);
   const hidden = athlete.hidden || {};
   if (hidden.preferredType === raceType) {
-    for (const k of PURE_ATTRS) out[k] = Math.min(99, out[k] + 2);
+    for (const k of PURE_ATTRS) out[k] = Math.min(MAX_ATHLETE_RATING, out[k] + 2);
   }
   const preferredVenue = hidden.preferredCourse || hidden.preferredVenue;
   if (preferredVenue && venue && preferredVenue === venue) {
     const bonusAttr = COURSE_KINDS[courseKind]?.bonusAttr;
-    if (bonusAttr && out[bonusAttr] != null) out[bonusAttr] = Math.min(99, out[bonusAttr] + 2);
+    if (bonusAttr && out[bonusAttr] != null) out[bonusAttr] = Math.min(MAX_ATHLETE_RATING, out[bonusAttr] + 2);
   }
   return out;
 }
@@ -279,6 +292,7 @@ export function applyStageParticipation(a, { brought = false, status = null } = 
 // Développement hebdomadaire (après chaque semaine de course) et à l'intersaison.
 // Le plan d'entraînement individuel (intensité + axe) pilote la progression et la récupération.
 export function developWeekly(a, opts) {
+  normalizeAthleteRatings(a);
   const { rng, infra = {}, raced = true, traveled = raced } = opts;
   const plan = normalizeTraining(opts.plan || { intensity: opts.intensity ?? 1, focus: opts.focus || 'equilibre' });
   const focus = TRAINING_FOCUSES[plan.focus] || TRAINING_FOCUSES.equilibre;

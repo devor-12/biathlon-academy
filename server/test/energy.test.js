@@ -137,7 +137,7 @@ for (const type of ['mass', 'sprint']) {
 }
 {
   const full = make(), depleted = make();
-  full.rng = depleted.rng = () => 0.9;
+  full.rng = depleted.rng = () => 0.45;
   full.runners[0].shortEnergy = 100;
   depleted.runners[0].shortEnergy = 0;
   const stop = { start: 0, end: 100, shoot: 'prone', lap: 0 };

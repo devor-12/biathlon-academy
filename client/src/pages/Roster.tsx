@@ -120,6 +120,7 @@ export default function Roster({ ctx }: { ctx: any }) {
           {selected ? (
             <AthleteDetail
               a={selected}
+              gameId={gameId}
               showHidden
               extra={!selected.academy ? (
                 <div className={`roster-list-action ${selected.transferListed ? 'listed' : ''}`}>

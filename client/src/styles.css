@@ -950,6 +950,9 @@ input[type='checkbox'] {
 .roster-row-side small { font-weight: 500; color: var(--muted); }
 
 .athlete-detail { display: flex; flex-direction: column; gap: 12px; }
+.athlete-results { min-width: 0; }
+.athlete-results-table { max-height: 340px; overflow-y: auto; }
+.athlete-results .ad-quick { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
 .ad-head { display: flex; justify-content: space-between; gap: 12px; }
 .ad-ident { display: flex; gap: 12px; align-items: center; }
 .ad-name { font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

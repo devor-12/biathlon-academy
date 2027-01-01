@@ -6,6 +6,8 @@ Le calendrier comporte 32 créneaux sur 16 semaines : 24 étapes classiques (8 d
 
 Chaque étape mondiale programme sprint, poursuite, individuel, mass start et relais. Les points suivent le barème classique de catégorie 1 mais alimentent des classements mondiaux distincts par équipe et par athlète. Les relais ne distribuent que des points d'équipe. Les deux titres sont archivés à la fin de la saison. Les huit sites et leurs plans sont décrits dans [circuits.md](circuits.md).
 
+Le classement individuel classique est consultable au général et par catégorie d'étape (1, 2 ou 3), dans chaque ligue. Il utilise les points enregistrés des courses terminées, sans limite au top 25 et sans intégrer les relais ni les Mondiaux. À égalité de points, les victoires puis les podiums départagent les athlètes, puis leur nom. La fiche de chaque professionnel affiche ses rangs actuels et ses places finales, avec un sélecteur de saison pour les résultats passés. La place d'un relayeur est celle de son équipe ; les classements historiques restent rattachés à la ligue où les courses ont été disputées.
+
 ## Recettes, charges et marché
 
 - À classement et catégorie identiques, les primes de D1 valent deux fois celles de D2, qui valent deux fois celles de D3. Une prime mondiale vaut exactement trois primes classiques de D1.

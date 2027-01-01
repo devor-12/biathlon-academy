@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { normalizeShotPlan, shootProgress, visibleShootingTotal } from '../src/shootingPresentation.js';
+import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration } from '../src/shootingPresentation.js';
+
+assert.equal(shootingAnimationDuration(207, 1), 82800, 'un tir lent ne termine pas prématurément son animation après une minute');
+for (const speed of [1, 2, 4, 8, 16]) assert.equal(shootingAnimationDuration(207, speed), 82800 / speed);
+assert.equal(shootingAnimationDuration(10.5, 16), 1600, 'les cinq balles restent lisibles à grande vitesse');
 
 const plan = normalizeShotPlan([0, 1, 0, 1, 0, 1, 0, 1], [1, 2, 3, 4, 5, 12, 19, 26], 28, [0, 1, 2, 3, 4, 0, 2, 2]);
 const session = { ...plan, sparesAllowed: 3, fireAt: plan.shotsAt, completedAt: 28, missesBefore: 2,

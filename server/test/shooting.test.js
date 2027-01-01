@@ -11,8 +11,8 @@ function make(type = 'relay', spareHits = []) {
     leg, key: leg ? `a${leg}` : 'a', athleteId: 'a', teamId: 't', name: 'Test', attrs: Object.fromEntries(PURE_ATTRS.map((a) => [a, 50])),
     hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50, playerControlled: true,
   })), rng: createRng(1) });
-  // 5 premiers tirages pour les balles, puis bruit des horaires (3+4), puis pioches.
-  const rolls = [0.99, 0.1, 0.99, 0.1, 0.99, ...Array(7).fill(0.5), ...spareHits.map((hit) => hit ? 0.1 : 0.99)];
+  // Cinq tirages pour les balles, puis les pioches ; les horaires sont déterministes.
+  const rolls = [0.99, 0.1, 0.99, 0.1, 0.99, ...spareHits.map((hit) => hit ? 0.1 : 0.99)];
   sim.rng = () => rolls.shift() ?? 0.5;
   const r = sim.runners[0];
   const stop = sim.stops[0];
@@ -60,7 +60,7 @@ function make(type = 'relay', spareHits = []) {
 }
 {
   const { sim, r, stop } = make('relay');
-  const rolls = [0.99, 0.1, 0.1, 0.1, 0.1, ...Array(7).fill(0.5), 0.1];
+  const rolls = [0.99, 0.1, 0.1, 0.1, 0.1, 0.1];
   sim.rng = () => rolls.shift() ?? 0.1;
   const event = sim.enterRange(r, stop, 0);
   assert.equal(event.sparesUsed, 1, 'arrêter les pioches dès que les cinq cibles sont tombées');

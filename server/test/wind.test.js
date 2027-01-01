@@ -79,8 +79,8 @@ const stop = { start: 0, end: 100, shoot: 'standing', lap: 0 };
 {
   const calm = make(), windy = make(crosswind);
   assert(windy.shootRapidity(windy.runners[0], 'standing') < calm.shootRapidity(calm.runners[0], 'standing'));
-  assert(windy.shootRapidity(windy.runners[0], 'standing') < windy.shootRapidity(windy.runners[0], 'prone'));
-  calm.rng = windy.rng = () => 0.8;
+  assert.equal(windy.shootRapidity(windy.runners[0], 'standing'), windy.shootRapidity(windy.runners[0], 'prone'), 'même perte de précision liée à la force du vent dans les deux positions');
+  calm.rng = windy.rng = () => 0.4;
   const fast = calm.enterRange(calm.runners[0], stop), slow = windy.enterRange(windy.runners[0], stop);
   assert(slow.shootDur > fast.shootDur, 'les IA ralentissent leur tir par vent gênant');
   windy.setShootSpeed('a', 100);
@@ -90,13 +90,13 @@ const stop = { start: 0, end: 100, shoot: 'standing', lap: 0 };
 }
 {
   const calm = make(undefined, true), windy = make(crosswind, true);
-  calm.rng = windy.rng = () => 0.8;
+  calm.rng = windy.rng = () => 0.4;
   const a = calm.enterRange(calm.runners[0], stop), b = windy.enterRange(windy.runners[0], stop);
   assert(b.misses > a.misses, 'le vent dégrade la précision à cadence égale');
-  assert(shootingWindPenalty(crosswind, rangeAxis, 50, false) > shootingWindPenalty(crosswind, rangeAxis, 50, true));
+  close(shootingWindPenalty(crosswind), .27);
   const changing = make(undefined, true);
-  changing.rng = () => 0.8;
-  changing.windAt = (t) => t < 10 ? { speed: 0, dir: 0 } : crosswind;
+  changing.rng = () => 0.4;
+  changing.windAt = (t) => t < 15 ? { speed: 0, dir: 0 } : crosswind;
   const shots = changing.enterRange(changing.runners[0], stop);
   assert.equal(shots.hits[0], 1);
   assert(shots.hits.slice(1).some((hit) => hit === 0), 'la météo est évaluée à chaque balle');

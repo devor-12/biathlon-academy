@@ -203,7 +203,7 @@ export default function Facilities({ ctx }: { ctx: any }) {
               <h3>Fiche du jeune — {selectedYouth.name}</h3>
               <button className="btn btn-sm btn-ghost" onClick={() => setSelectedYouth(null)}>Fermer</button>
             </div>
-            <AthleteDetail a={selectedYouth} showHidden />
+            <AthleteDetail a={selectedYouth} gameId={gameId} showHidden />
           </div>
         )}
       </section>

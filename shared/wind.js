@@ -45,7 +45,6 @@ export function createWindField(wind = {}, seed = '') {
   };
 }
 
-export function shootingWindPenalty(wind, direction, precision, prone) {
-  const { head, cross } = relativeWind(wind, direction);
-  return cross * (prone ? 0.014 : 0.024) * clamp(1.25 - precision / 180, 0.35, 1.2) + Math.abs(head) * (prone ? 0.004 : 0.007);
+export function shootingWindPenalty(wind) {
+  return Math.max(0, wind?.speed || 0) * .03;
 }

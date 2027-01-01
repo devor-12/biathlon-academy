@@ -1,6 +1,7 @@
-import { advanceShortEnergy, shortEnergyRate, shortEnergyAccuracyPenalty, downhillLongEnergyDrain } from './energy.js';
+import { advanceShortEnergy, shortEnergyRate, downhillLongEnergyDrain } from './energy.js';
 import { timingPoints } from '../../shared/course.js';
-import { RACE_TYPES } from './data.js';
+import { shootingTiming, shootingAccuracy } from './shooting.js';
+import { RACE_TYPES, MAX_ATHLETE_RATING } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 import { effectiveAttrs, isPreferredVenue } from './athletes.js';
 import { windInfo } from './course.js';
@@ -110,7 +111,7 @@ export class RaceSim {
         if (hasJovial && !r.character.includes('jovial')) boost += 1.5;
         if (boost) {
           r.confShort = clamp(r.confShort + boost, 0, 100);
-          if (hasLeader) r.mental = clamp(r.mental + 2, 0, 100);
+          if (hasLeader) r.mental = clamp(r.mental + 2, 0, MAX_ATHLETE_RATING);
         }
       }
     }
@@ -125,10 +126,10 @@ export class RaceSim {
     const prefVenue = isPreferredVenue({ hidden: e.hidden }, venue);
     // Caractéristiques mentales dues aux traits de personnalité.
     const character = e.character || [];
-    if (character.includes('stable')) eff.mental = Math.min(99, eff.mental + 3);
+    if (character.includes('stable')) eff.mental = Math.min(MAX_ATHLETE_RATING, eff.mental + 3);
     if (character.includes('negatif')) eff.mental = Math.max(1, eff.mental - 2);
-    if (character.includes('gagneur')) eff.sprint = Math.min(99, eff.sprint + 2);
-    if (character.includes('professionnel')) eff.endurance = Math.min(99, eff.endurance + 1);
+    if (character.includes('gagneur')) eff.sprint = Math.min(MAX_ATHLETE_RATING, eff.sprint + 2);
+    if (character.includes('professionnel')) eff.endurance = Math.min(MAX_ATHLETE_RATING, eff.endurance + 1);
     const leg = e.leg || 0;
     const legStart = leg * this.legLen;
     const legEnd = legStart + this.legLen;
@@ -544,15 +545,13 @@ export class RaceSim {
     return Math.max(1.0, v);
   }
 
-  // Rapidité de tir réglée par le manager (0 = très lent et précis, 100 = très rapide
-  // et imprécis, null = automatique). Les IA prennent davantage de temps pour
-  // stabiliser leur visée par vent gênant, particulièrement au tir debout.
+  // Rapidité de tir : protocole 10..100, soit les crans visibles 1..10 ; 50 est neutre.
+  // null laisse la cadence automatique. Les IA prennent davantage de temps pour
+  // stabiliser leur visée lorsque la force du vent augmente.
   shootRapidity(r, stage = r.stage || 'prone', at = this.t) {
-    if (r.shootSpeed != null) return clamp(r.shootSpeed, 0, 100);
+    if (r.shootSpeed != null) return clamp(r.shootSpeed, 10, 100);
     if (r.playerControlled) return 50;
-    const prone = stage === 'prone';
-    const precision = prone ? r.attrs.pronePrecision : r.attrs.standingPrecision;
-    const penalty = shootingWindPenalty(this.windAt(at), this.headings.rangeDirection, precision, prone);
+    const penalty = shootingWindPenalty(this.windAt(at));
     return clamp(50 - penalty * 220, 10, 50);
   }
 
@@ -565,7 +564,7 @@ export class RaceSim {
     }
     const value = Number(speed);
     if (!Number.isFinite(value)) return false;
-    const v = clamp(value, 0, 100);
+    const v = clamp(value, 10, 100);
     for (const r of rs) r.shootSpeed = v;
     return true;
   }
@@ -578,54 +577,22 @@ export class RaceSim {
     const prec = isProne ? r.attrs.pronePrecision : r.attrs.standingPrecision;
     const spd = isProne ? r.attrs.proneSpeed : r.attrs.standingSpeed;
     const rapidity = this.shootRapidity(r, stop.shoot, runT);
-    const rapidityDelta = (rapidity - 50) / 50; // -1 (lent) .. +1 (rapide)
-    const fatPenalty = r.fatigue / 600 + (r.energy < 25 ? 0.05 : 0);
-    const confBonus = (r.confShort - 50) / 450;
-    const mentalBonus = (r.mental - 50) / 650;
-    const base = isProne ? 0.94 : 0.87;
-    // Tirer plus vite dégrade la précision, tirer plus lentement l'améliore.
-    const accuracy = base + (prec - 50) / 210 + confBonus + mentalBonus - fatPenalty;
     const shotRolls = Array.from({ length: 5 }, () => this.rng());
-
-    // Temps de tir réaliste : installation au poste, puis 4 intervalles entre
-    // les 5 balles, puis départ du pas de tir. Les attributs de vitesse de tir
-    // (couché/debout), la rapidité choisie, la fatigue et un léger bruit propre
-    // à chaque athlète déterminent chaque intervalle (≈ 3 à 5 s entre deux tirs).
-    const speedDelta = (50 - clamp(spd, 0, 100)) / 50; // -1 (rapide) .. +1 (lent)
-    const setup = clamp(
-      (isProne ? 5.8 : 6.8) + speedDelta * 1.6 - rapidityDelta * 2.2 + r.fatigue * 0.006 + (this.rng() - 0.5) * 0.7,
-      3.0, 11.0,
-    );
-    const baseInterval = clamp(
-      (isProne ? 3.4 : 3.9) + speedDelta * 1.15 - rapidityDelta * 1.15 + r.fatigue * 0.0025 + (this.rng() - 0.5) * 0.5,
-      1.8, 7.0,
-    );
-    const exitDelay = clamp(
-      (isProne ? 2.0 : 1.7) + speedDelta * 0.55 - rapidityDelta * 0.55 + (this.rng() - 0.5) * 0.4,
-      1.0, 3.6,
-    );
+    const timingAt = (at) => shootingTiming(spd, this.shootRapidity(r, stop.shoot, runT + at) / 10);
     const shotsAt = [];
     const rapidities = [];
-    let clock = setup;
-    for (let s = 0; s < 5; s++) {
-      const shotRapidity = this.shootRapidity(r, stop.shoot, runT + clock);
-      if (s > 0) {
-        const jitter = (this.rng() - 0.5) * 0.45;
-        clock += clamp(baseInterval + jitter - (shotRapidity - rapidity) / 50 * 1.15, 1.6, 7.4);
-      }
+    let clock = shootingTiming(spd, rapidity / 10).setup;
+    for (let shot = 0; shot < 5; shot++) {
+      if (shot > 0) clock += timingAt(clock).interval;
       shotsAt.push(round2(clock));
-      rapidities.push(shotRapidity);
+      rapidities.push(this.shootRapidity(r, stop.shoot, runT + clock));
     }
-    let shootTime = clamp(clock + exitDelay, 10, 55);
-    // Si le bornage global a raccourci/allongé le passage, on garde des tirs
-    // ordonnés dans la durée réelle de tir.
-    const scale = shootTime > 0 ? shootTime / Math.max(0.001, clock + exitDelay) : 1;
-    const finalShotsAt = shotsAt.map((x) => round2(Math.min(shootTime - 0.2, Math.max(0.1, x * scale))));
+    let shootTime = clock + timingAt(clock).exit;
+    const finalShotsAt = shotsAt.slice();
     const rollShot = (at, shotRapidity, roll) => {
-      const windPenalty = shootingWindPenalty(this.windAt(runT + at), this.headings.rangeDirection, prec, isProne);
-      const p = clamp(accuracy - windPenalty - (shotRapidity - 50) / 50 * 0.085, 0.05, 0.985);
       const recovered = advanceShortEnergy(r.shortEnergy, 0, at, true);
-      return roll < clamp(p - shortEnergyAccuracyPenalty(recovered), 0.05, 0.985) ? 1 : 0;
+      const probability = shootingAccuracy(prec, this.windAt(runT + at).speed, shotRapidity / 10, recovered);
+      return roll < probability ? 1 : 0;
     };
     const shots = finalShotsAt.map((at, i) => rollShot(at, rapidities[i], shotRolls[i]));
     const targets = [0, 1, 2, 3, 4];
@@ -636,22 +603,22 @@ export class RaceSim {
       clock = finalShotsAt[4];
       while (targetHits.includes(0) && sparesUsed < 3) {
         const target = targetHits.indexOf(0);
-        const reloadTime = clamp(4.5 + speedDelta * 0.8 + r.fatigue * 0.004, 3.5, 6.5);
+        const reloadTime = clamp(4.5 + (50 - spd) / 50 * 0.8 + r.fatigue * 0.004, 3.5, 6.5);
         reloadsAt.push({ start: round2(clock), end: round2(clock + reloadTime), shot: shots.length });
         clock += reloadTime;
+        clock += timingAt(clock).interval;
         const shotRapidity = this.shootRapidity(r, stop.shoot, runT + clock);
-        clock += clamp(baseInterval - (shotRapidity - rapidity) / 50 * 1.15, 1.6, 7.4);
         const hit = rollShot(clock, shotRapidity, this.rng());
         targets.push(target); shots.push(hit); finalShotsAt.push(round2(clock));
         if (hit) targetHits[target] = 1;
         sparesUsed++;
       }
-      shootTime = clock + exitDelay;
+      shootTime = clock + timingAt(clock).exit;
     }
     const misses = targetHits.filter((hit) => !hit).length;
     const loopPenalty = this.penaltyMode === 'loop';
     const penValue = loopPenalty ? this.penaltyLoop : this.penaltySeconds;
-    r.shootTime = round1(shootTime);
+    r.shootTime = round2(shootTime);
     r.shootStartT = round2(runT);
     r.shootSchedule = {
       stage: stop.shoot,
