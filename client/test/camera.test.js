@@ -53,7 +53,10 @@ for (const aspect of [320 / 500, 390 / 740, 844 / 260, 1440 / 800]) {
     camera.position.copy(framing.position);
     camera.lookAt(framing.target);
     camera.updateMatrixWorld();
-    if (mode === 'stadium') assert(camera.getWorldDirection(new Vector3()).y < -0.99, 'Stade est une vue du dessus, indépendante de la poursuite');
+    if (mode === 'stadium') {
+      const elevation = Math.asin(-camera.getWorldDirection(new Vector3()).y) * 180 / Math.PI;
+      assert(elevation > 20 && elevation < 22, 'Stade est une vue rasante fixe, indépendante de la poursuite');
+    }
     for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]) {
       const p = new Vector3(x, y, z).project(camera);
       assert(Math.abs(p.x) < 0.781 && Math.abs(p.y) < 0.781 && Math.abs(p.z) < 1);
@@ -62,4 +65,4 @@ for (const aspect of [320 / 500, 390 / 740, 844 / 260, 1440 / 800]) {
 }
 assert.equal(fixedRaceCamera('follow', 'all', areas, 1, 48), null);
 assert.equal(fixedRaceCamera('close', 'all', areas, 1, 48), null);
-console.log('✓ Stade, tirs et pénalités : vues fixes du dessus, sans athlète, en portrait et paysage');
+console.log('✓ Stade, tirs et pénalités : vues fixes rasantes, sans athlète, en portrait et paysage');

@@ -20,6 +20,11 @@ export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed 
   const hip = prone ? [0, 0.32, -0.35] : [wave * 0.14 - lean * 0.8, downhill ? 0.87 : 1.03, -0.07];
   const shoulder = prone ? [0, 0.48, 0.62] : [hip[0] - lean * 0.65, standing ? 1.83 : downhill ? 1.2 : 1.65 + poleWave * 0.04, standing ? 0.01 : downhill ? 0.65 : 0.24 + Math.max(grade, 0) * 0.012];
   const head = prone ? [0, 0.58, 0.98] : [shoulder[0], shoulder[1] + 0.32, shoulder[2] + 0.08];
+  // Décaler la carabine suivant la normale du dos, même en position de descente.
+  const torsoY = shoulder[1] - hip[1], torsoZ = shoulder[2] - hip[2];
+  const torsoLength = Math.hypot(torsoY, torsoZ);
+  const backRifle = [shoulder[0], hip[1] + torsoY * 0.65 + torsoZ / torsoLength * 0.43,
+    hip[2] + torsoZ * 0.65 - torsoY / torsoLength * 0.43];
   const sides = [-1, 1].map((side) => {
     const foot = prone ? [side * 0.23, 0.13, -1.02] : [side * (0.25 + Math.max(0, wave * side) * 0.42), 0.13 + (skating ? Math.max(0, -push * side) * 0.08 : 0), skating ? push * side * 0.42 : -0.06];
     const legHip = [hip[0] + side * 0.18, hip[1], hip[2]];
@@ -47,7 +52,8 @@ export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed 
   });
   return { hip, shoulder, head, sides, prone, standing, downhill,
     technique: prone ? 'prone' : standing ? 'standing' : downhill ? 'downhill' : !moving ? 'idle' : oneTime ? 'skate-1' : 'skate-2',
-    rifle: prone ? [0.23, 0.56, 0.96 - recoil * 0.1] : standing ? [0.23, 1.64, 0.69 - recoil * 0.1] : [shoulder[0], shoulder[1] - 0.16, shoulder[2] - 0.29] };
+    rifle: prone ? [0.23, 0.56, 0.96 - recoil * 0.1] : standing ? [0.23, 1.64, 0.69 - recoil * 0.1] : backRifle,
+    riflePitch: -Math.atan2(torsoY, torsoZ) };
 }
 
 export function createArticulatedSkier(teamMaterial) {
@@ -124,7 +130,7 @@ export function animateArticulatedSkier(rig, state, dt) {
   });
   rig.rifle.position.copy(point('rifle', target.rifle));
   const aim = target.prone || target.standing;
-  const riflePitch = aim ? -0.025 + (state.recoil || 0) * 0.09 : -1.25;
+  const riflePitch = aim ? -0.025 + (state.recoil || 0) * 0.09 : target.riflePitch;
   rig.rifle.rotation.x += (riflePitch - rig.rifle.rotation.x) * blend;
   rig.rifle.rotation.z += ((aim ? 0 : -0.28) - rig.rifle.rotation.z) * blend;
   rig.flash.visible = aim && !!state.flash;

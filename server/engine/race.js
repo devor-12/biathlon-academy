@@ -516,9 +516,13 @@ export class RaceSim {
     const grad = seg.grad;
     if (grad > 0) v /= 1 + (grad * 0.085 * (1 - a.power / 170));
     else if (grad < 0) v *= Math.min(1.45, 1 + -grad * 0.045);
-    const remain = r.legEnd - r.dist;
-    if (remain < 900) {
-      v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 900) * (has(r, 'gagneur') ? 1.35 : 1);
+    const remain = this.total - r.dist;
+    // Sprint final après le dernier tir et la sortie des éventuelles pénalités.
+    // En relais, seule l'arrivée du dernier relayeur termine la course.
+    if (remain >= 0 && remain <= 200 && r.leg === this.legCount - 1
+      && r.stops.length > 0 && r.nextStopIdx >= r.stops.length
+      && !r.inRange && !r.inPenalty && r.rangeExitDist == null) {
+      v *= 1 + (a.sprint / 100) * 0.1 * (1 - remain / 200) * i * (has(r, 'gagneur') ? 1.35 : 1);
     }
     const asp = a.aspiration / 100;
     const wind = relativeWind(this.wind, this.headings.tangentAt(r.dist));

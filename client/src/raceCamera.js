@@ -29,5 +29,5 @@ export function fixedRaceCamera(mode, focus, areas, aspect, fov) {
     : null;
   if (!bounds || bounds.isEmpty()) return null;
   return fitRaceCamera(bounds, aspect, fov,
-    mode === 'stadium' ? new Vector3(0, 1, 0.02) : new Vector3(16, 23, 35));
+    mode === 'stadium' ? new Vector3(0, 0.38, 1) : new Vector3(16, 23, 35));
 }
