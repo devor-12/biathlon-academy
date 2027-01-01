@@ -3,22 +3,30 @@ import * as THREE from 'three';
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const up = new THREE.Vector3(0, 1, 0);
 
+// Un cycle comprend les deux appuis. Cadence en radians par seconde réelle à ×1,
+// indépendante de l'accélération interne de l'horloge de simulation.
+export function skierCycleRate({ speed = 5, effort = 0.7 }) {
+  return 2 * Math.PI * (0.42 + 0.6 * clamp(effort, 0, 1)) * clamp(speed / 6, 0.75, 1.15);
+}
+
 // Repère local : +Z vers l'avant, +Y vers le haut. Les articulations sont
 // placées explicitement pour garder les mains sur les bâtons et les skis aux pieds.
-export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed = 5, recoil = 0, reloading = false }) {
+export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed = 5, effort = 0.7, recoil = 0, reloading = false }) {
   const prone = pose === 'prone';
   const standing = pose === 'standing';
   const downhill = grade < -2 && !prone && !standing;
   const oneTime = grade > 2 || speed < 4;
   const moving = speed > 0.5;
   const skating = !prone && !standing && !downhill && moving;
+  const intensity = clamp(effort, 0, 1);
+  const stroke = 0.55 + intensity * 0.45;
   const wave = skating ? Math.sin(phase) : 0;
   const push = skating ? Math.cos(phase) : 0;
   // Un double planté par pas (1 temps) ou pour deux pas (2 temps).
   const poleWave = skating ? Math.sin(oneTime ? phase * 2 : phase) : 0;
   const lean = clamp(turn, -0.3, 0.3);
-  const hip = prone ? [0, 0.32, -0.35] : [wave * 0.14 - lean * 0.8, downhill ? 0.87 : 1.03, -0.07];
-  const shoulder = prone ? [0, 0.48, 0.62] : [hip[0] - lean * 0.65, standing ? 1.83 : downhill ? 1.2 : 1.65 + poleWave * 0.04, standing ? 0.01 : downhill ? 0.65 : 0.24 + Math.max(grade, 0) * 0.012];
+  const hip = prone ? [0, 0.32, -0.35] : [wave * 0.14 * stroke - lean * 0.8, downhill ? 0.87 : 1.03, -0.07];
+  const shoulder = prone ? [0, 0.48, 0.62] : [hip[0] - lean * 0.65, standing ? 1.83 : downhill ? 1.2 : 1.65 + poleWave * 0.04 * stroke, standing ? 0.01 : downhill ? 0.65 : 0.24 + Math.max(grade, 0) * 0.012 + (skating ? intensity * 0.12 : 0)];
   const head = prone ? [0, 0.58, 0.98] : [shoulder[0], shoulder[1] + 0.32, shoulder[2] + 0.08];
   // Décaler la carabine suivant la normale du dos, même en position de descente.
   const torsoY = shoulder[1] - hip[1], torsoZ = shoulder[2] - hip[2];
@@ -26,7 +34,7 @@ export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed 
   const backRifle = [shoulder[0], hip[1] + torsoY * 0.65 + torsoZ / torsoLength * 0.43,
     hip[2] + torsoZ * 0.65 - torsoY / torsoLength * 0.43];
   const sides = [-1, 1].map((side) => {
-    const foot = prone ? [side * 0.23, 0.13, -1.02] : [side * (0.25 + Math.max(0, wave * side) * 0.42), 0.13 + (skating ? Math.max(0, -push * side) * 0.08 : 0), skating ? push * side * 0.42 : -0.06];
+    const foot = prone ? [side * 0.23, 0.13, -1.02] : [side * (0.25 + Math.max(0, wave * side) * 0.42 * stroke), 0.13 + (skating ? Math.max(0, -push * side) * 0.08 * stroke : 0), skating ? push * side * 0.42 * stroke : -0.06];
     const legHip = [hip[0] + side * 0.18, hip[1], hip[2]];
     const knee = prone ? [side * 0.22, 0.23, -0.69] : [(legHip[0] + foot[0]) / 2, (legHip[1] + foot[1]) / 2 - 0.06, (legHip[2] + foot[2]) / 2 + (downhill ? 0.4 : 0.23)];
     const armShoulder = [shoulder[0] + side * 0.26, shoulder[1], shoulder[2]];
@@ -41,14 +49,14 @@ export function skierPose({ phase = 0, pose = 'ski', grade = 0, turn = 0, speed 
         elbow = [0.52, prone ? 0.35 : 1.5, 0.3];
       }
     } else {
-      hand = [shoulder[0] + side * 0.43, downhill ? 0.85 : 1.03 + poleWave * 0.35, downhill ? 0.83 : 0.23 + poleWave * 0.63];
+      hand = [shoulder[0] + side * 0.43, downhill ? 0.85 : 1.03 + poleWave * 0.35 * stroke, downhill ? 0.83 : 0.23 + poleWave * 0.63 * stroke];
       elbow = [(armShoulder[0] + hand[0]) / 2 + side * 0.12, (armShoulder[1] + hand[1]) / 2, (armShoulder[2] + hand[2]) / 2 - 0.16];
       // Bâton de longueur constante : la pointe ne traverse pas la neige.
       const vertical = Math.min(1.48, hand[1] - 0.07);
       poleTip = [hand[0] + side * 0.12, hand[1] - vertical, hand[2] - Math.sqrt(Math.max(0.01, 1.5 ** 2 - vertical ** 2))];
     }
     return { hip: legHip, knee, foot, shoulder: armShoulder, elbow, hand, poleTip,
-      skiYaw: prone || standing ? side * 0.035 : downhill ? -lean * 0.4 : side * (0.09 + Math.max(0, wave * side) * 0.26), side };
+      skiYaw: prone || standing ? side * 0.035 : downhill ? -lean * 0.4 : side * (0.09 + Math.max(0, wave * side) * 0.26 * stroke), side };
   });
   return { hip, shoulder, head, sides, prone, standing, downhill,
     technique: prone ? 'prone' : standing ? 'standing' : downhill ? 'downhill' : !moving ? 'idle' : oneTime ? 'skate-1' : 'skate-2',
@@ -91,7 +99,7 @@ export function createArticulatedSkier(teamMaterial) {
 export function animateArticulatedSkier(rig, state, dt) {
   const rate = Math.max(0, state.rate ?? 1);
   const elapsed = Math.max(0, dt) * rate;
-  if (state.pose === 'ski' && state.speed > 0.5) rig.phase += elapsed * (3.4 + clamp(state.speed, 0, 12) * 0.3);
+  if (state.pose === 'ski' && state.speed > 0.5) rig.phase += elapsed * skierCycleRate(state);
   const target = skierPose({ ...state, phase: rig.phase + (state.seed || 0) });
   const blend = rig.initialized ? 1 - Math.exp(-elapsed * 10) : 1;
   const point = (name, value) => {

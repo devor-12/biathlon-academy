@@ -30,10 +30,29 @@ const phase = rig.phase, positions = rig.group.children.map((o) => o.position.to
 animateArticulatedSkier(rig, { pose: 'ski', speed: 8, rate: 40 }, 0);
 assert.equal(rig.phase, phase);
 assert.deepEqual(rig.group.children.map((o) => o.position.toArray()), positions, 'pause : aucune dérive des articulations');
-const poseAtSpeed = (multiplier) => {
+const phaseAfter = ({ multiplier = 1, effort = 0.7, frames = 60, pose = 'ski', speed = 6 } = {}) => {
   const r = createArticulatedSkier(new THREE.MeshStandardMaterial());
-  animateArticulatedSkier(r, { pose: 'ski', speed: 6, rate: multiplier * 2.5 }, 0.1);
+  for (let frame = 0; frame < frames; frame++) {
+    animateArticulatedSkier(r, { pose, speed, effort, rate: multiplier }, 1 / frames);
+  }
   return r.phase;
 };
-assert.equal(poseAtSpeed(16), poseAtSpeed(1) * 16);
-console.log('✓ Skieurs articulés : 1/2 temps, montée, descente, virages, tirs, transitions, pause et accélération');
+const normalPhase = phaseAfter();
+const stepsPerSecond = normalPhase / Math.PI;
+assert(stepsPerSecond > 1 && stepsPerSecond < 2.5, 'à ×1, cadence naturelle des deux appuis par cycle');
+for (const multiplier of [2, 4, 8, 16]) {
+  assert(Math.abs(phaseAfter({ multiplier }) - normalPhase * multiplier) < 1e-10, 'les gestes suivent le multiplicateur choisi');
+}
+assert(Math.abs(phaseAfter({ frames: 30 }) - phaseAfter({ frames: 120 })) < 1e-10, 'cadence indépendante du nombre d’images par seconde');
+assert(phaseAfter({ effort: 1 }) > phaseAfter({ effort: 0.3 }) * 1.4, 'une attaque augmente nettement la cadence, même à vitesse égale');
+for (const phase of [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2]) {
+  const easy = skierPose({ phase, effort: 0.3 });
+  const attack = skierPose({ phase, effort: 1 });
+  assert(Math.abs(attack.sides[0].foot[2]) >= Math.abs(easy.sides[0].foot[2]), 'appuis plus amples à fort effort');
+  assert(Math.abs(attack.sides[0].hand[2] - 0.23) >= Math.abs(easy.sides[0].hand[2] - 0.23), 'poussée des bras plus ample à fort effort');
+  assert(attack.shoulder[2] > easy.shoulder[2], 'buste plus engagé pendant une accélération');
+}
+assert.equal(phaseAfter({ pose: 'standing' }), 0, 'pas de patinage au tir');
+assert.equal(phaseAfter({ speed: 0 }), 0, 'pas de patinage à l’arrêt');
+assert.deepEqual(skierPose({ grade: -6, effort: 0.3 }), skierPose({ grade: -6, effort: 1 }), 'la descente conserve la position de glisse');
+console.log('✓ Skieurs articulés : cadence naturelle, pas adaptés à l’effort, 1/2 temps, pentes, virages, tirs, pause et accélération');

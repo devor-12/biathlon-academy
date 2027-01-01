@@ -2,7 +2,7 @@ import { checkpointStandings } from '../checkpointStandings.js';
 import { pickRaceAthlete } from '../raceSelection.js';
 import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingAnimationDuration } from '../shootingPresentation.js';
 import { advancePenaltyAnimation, syncPenaltyAnimation, advanceRaceAccess } from '../penaltyAnimation.js';
-import { createArticulatedSkier, animateArticulatedSkier } from '../skierAnimation.js';
+import { createArticulatedSkier, animateArticulatedSkier, skierCycleRate } from '../skierAnimation.js';
 import { sceneryPositionIsClear } from '../sceneryClearance.js';
 import { raceProgress } from '../raceProgress.js';
 import { fitRaceCamera, fixedRaceCamera } from '../raceCamera.js';
@@ -1120,6 +1120,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           if (!st) continue;
           st.target = row[1];
           st.speed = row[2];
+          st.effort = row[4] ?? 0.7;
           st.flags = row[5] || 0;
           st.rangeLeft = row[6] || 0;
           st.rank = row[8] || 99;
@@ -1568,7 +1569,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.flash.visible = false;
           st.rifle.rotation.set(0, 0, 0);
           if (!(st.flags & 3) && st.speed > 0.5) {
-            st.group.position.y += Math.sin(now * 0.012 + (hashStr(key) % 100)) * 0.08;
+            st.stridePhase = (st.stridePhase || 0) + dt * playbackSpeed * skierCycleRate(st);
+            st.group.position.y += Math.sin(st.stridePhase * 2 + (hashStr(key) % 100)) * (0.04 + (st.effort ?? 0.7) * 0.04);
           }
         }
         if (st.pose !== 'ski') {
@@ -1593,10 +1595,12 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           st.turnLean = (st.turnLean || 0) + (turnTarget - (st.turnLean || 0)) * (1 - Math.exp(-dt * 10));
           // L'inclinaison agit sur le haut du corps ; les skis restent sur la neige.
           animateArticulatedSkier(st.articulated, {
-            pose: st.pose, speed: st.speed, grade, turn: st.turnLean,
+            pose: st.pose, speed: st.speed, effort: st.effort, grade, turn: st.turnLean,
             recoil: st.recoil, flash: now < st.flashUntil,
             reloading: (st.reloadWindows || []).some((w: any) => now >= w.start && now < w.end),
-            seed: (hashStr(key) % 628) / 100, rate: LIVE_RATE * playbackSpeed,
+            // Les gestes suivent le multiplicateur choisi, sans le ×2,5 interne
+            // de la simulation : à ×1, leur cadence reste naturelle.
+            seed: (hashStr(key) % 628) / 100, rate: playbackSpeed,
           }, dt);
           const pitch = st.pose === 'ski' ? -Math.atan(grade * ELEV_SCALE / 100) : 0;
           st.articulated.group.rotation.x += (pitch - st.articulated.group.rotation.x) * (1 - Math.exp(-dt * 10));
