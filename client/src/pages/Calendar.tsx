@@ -94,7 +94,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
         {events.map((ev: any) => {
           const isCurrent = ev.index === currentIndex;
           const isPast = currentIndex >= 0 && ev.index < currentIndex;
-          const reg = ev.registration || { registered: false, athleteIds: [], maxAthletes: team.rules.registrationLimit ?? team.rules.starters, locked: true };
+          const reg = ev.registration || { registered: false, athleteIds: [], maxAthletes: null, locked: true };
           const regNames = (reg.athleteIds || []).map((id: string) => seniors.find((a: any) => a.id === id)?.name).filter(Boolean);
           const newWeek = ev.week !== lastWeek;
           lastWeek = ev.week;
@@ -148,7 +148,7 @@ export default function CalendarTab({ ctx }: { ctx: any }) {
                   )}
                   {reg.registered && (
                     <div className="cal-reg-line muted small">
-                      👥 Inscrits ({reg.athleteIds.length}/{reg.maxAthletes}) : {regNames.join(', ') || '—'}
+                      👥 Inscrits ({reg.athleteIds.length}) : {regNames.join(', ') || '—'}
                     </div>
                   )}
                   <div className="cal-races">

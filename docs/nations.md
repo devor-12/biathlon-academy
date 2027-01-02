@@ -24,6 +24,9 @@ athlètes dépasse 75 en moyenne sur les skis et 80 au tir. Les meilleurs approc
 90 sur les skis et 90–95 au tir, avec des écarts entre clubs, pays et spécialités.
 Les notes et potentiels restent plafonnés à 95. Ce réglage s'applique à la génération,
 sans relever automatiquement les caractéristiques des athlètes déjà présents.
+Le haut de la distribution des notes globales est resserré à partir de 86 : seuls
+quelques athlètes générés dépassent 88, et aucun ne dépasse 90 de moyenne globale.
+Les notes individuelles de spécialistes peuvent toujours atteindre 95.
 
 ## Choix de club et Mondiaux
 

@@ -11,7 +11,7 @@ export default function Standings({ ctx }: { ctx: any }) {
   const [division, setDivision] = useState(myTeam?.division || 1);
   const [competition, setCompetition] = useState<'classic' | 'world'>('classic');
   const [view, setView] = useState<'teams' | 'scorers'>('teams');
-  const [category, setCategory] = useState('');
+  const [raceType, setRaceType] = useState('');
   const [data, setData] = useState<any>(null);
   const [scorers, setScorers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,7 +21,7 @@ export default function Standings({ ctx }: { ctx: any }) {
     setLoading(true);
     Promise.all([
       api(`/games/${gameId}/standings?country=${country}&division=${division}`),
-      api(`/games/${gameId}/scorers?country=${country}&division=${division}${category ? `&category=${category}` : ''}`),
+      api(`/games/${gameId}/scorers?country=${country}&division=${division}&competition=${competition}${raceType ? `&type=${raceType}` : ''}`),
     ])
       .then(([s, sc]) => {
         if (cancelled) return;
@@ -33,11 +33,11 @@ export default function Standings({ ctx }: { ctx: any }) {
     return () => {
       cancelled = true;
     };
-  }, [gameId, country, division, category, state.game.currentEvent, state.game.season, state.game.phase, state.worldChampionship]);
+  }, [gameId, country, division, raceType, competition, state.game.currentEvent, state.game.season, state.game.phase, state.worldChampionship]);
 
   const world = state.worldChampionship || { teams: [], athletes: [] };
   const rows = competition === 'world' ? world.teams.map((row: any) => ({ ...row, isMine: row.teamId === myTeam?.id })) : data?.standings || [];
-  const displayScorers = competition === 'world' ? world.athletes.map((row: any) => ({ ...row, isMine: row.teamId === myTeam?.id })) : scorers;
+  const displayScorers = scorers;
 
   return (
     <div className="standings-page">
@@ -74,12 +74,12 @@ export default function Standings({ ctx }: { ctx: any }) {
         </div>
       </div>}
 
-      {competition === 'classic' && view === 'scorers' && <div className="seg mb wrap" role="group" aria-label="Catégorie du classement individuel">
-        <button className={`seg-btn ${!category ? 'active' : ''}`} onClick={() => setCategory('')}>Général</button>
-        {[1, 2, 3].map((cat) => <button key={cat} className={`seg-btn ${category === String(cat) ? 'active' : ''}`} onClick={() => setCategory(String(cat))}>Catégorie {cat}</button>)}
+      {view === 'scorers' && <div className="seg mb wrap" role="group" aria-label="Type de course du classement individuel">
+        <button className={`seg-btn ${!raceType ? 'active' : ''}`} onClick={() => setRaceType('')}>Général</button>
+        {meta.raceTypes.filter((type: any) => type.key !== 'relay').map((type: any) => <button key={type.key} className={`seg-btn ${raceType === type.key ? 'active' : ''}`} onClick={() => setRaceType(type.key)}>{type.name}</button>)}
       </div>}
 
-      {competition === 'classic' && loading ? (
+      {loading ? (
         <Loading text="Chargement du classement…" />
       ) : view === 'teams' ? (
         <div className="panel table-wrap">
@@ -126,7 +126,7 @@ export default function Standings({ ctx }: { ctx: any }) {
         <div className="panel table-wrap">
           <div className="table-caption">
             <strong>Meilleurs athlètes — {competition === 'world' ? 'Mondiaux' : data?.label}</strong>
-            <span className="muted small">{competition === 'classic' && category ? `Catégorie ${category}` : 'Classement général'} · points individuels de la saison</span>
+            <span className="muted small">{raceType ? meta.raceTypes.find((type: any) => type.key === raceType)?.name : 'Classement général'} · points individuels de la saison</span>
           </div>
           {displayScorers.length === 0 ? (
             <div className="empty">Aucun athlète n’a encore marqué de points dans cette ligue.</div>

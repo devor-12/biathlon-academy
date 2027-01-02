@@ -136,7 +136,7 @@ export default function Dashboard({ ctx }: { ctx: any }) {
               )}
               {currentEvent.registration?.registered && (
                 <div className="cal-reg-line muted small">
-                  👥 Athlètes inscrits à l’étape ({currentEvent.registration.athleteIds.length}/{currentEvent.registration.maxAthletes}) :{' '}
+                  👥 Athlètes inscrits à l’étape ({currentEvent.registration.athleteIds.length}) :{' '}
                   {currentEvent.registration.athleteIds.map((id: string) => seniors.find((a: any) => a.id === id)?.name).filter(Boolean).join(', ') || '—'}
                   {!currentEvent.registration.locked && <> · <button className="link-btn" onClick={() => ctx.openRegistration(currentEvent)}>modifier l’inscription</button></>}
                 </div>

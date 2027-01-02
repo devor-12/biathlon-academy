@@ -149,6 +149,20 @@ export function generateAthlete(rng, opts = {}) {
     attrs[k] = clamp(Math.round(mean + eliteBonus + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), minimum, MAX_ATHLETE_RATING);
   }
 
+  // Resserrer seulement le haut de la distribution, sans affaiblir le gros
+  // des effectifs. Dépasser 88 reste réservé aux rares profils initialement
+  // au-dessus de 91 ; la moyenne à la génération ne dépasse jamais 90.
+  const overall = PURE_ATTRS.reduce((sum, key) => sum + attrs[key] * ATTR_WEIGHTS[key], 0);
+  if (overall > 86) {
+    const target = Math.min(90, 86 + (overall - 86) * 0.4);
+    const minimum = (key) => SHOOTING_ATTRS.includes(key) ? MIN_SHOOTING_RATING : 22;
+    const floor = PURE_ATTRS.reduce((sum, key) => sum + minimum(key) * ATTR_WEIGHTS[key], 0);
+    const scale = (target - floor) / (overall - floor);
+    for (const key of PURE_ATTRS) {
+      attrs[key] = Math.floor((minimum(key) + (attrs[key] - minimum(key)) * scale) * 10) / 10;
+    }
+  }
+
   const room = age <= 17 ? 34 : age <= 19 ? 26 : age <= 22 ? 18 : age <= 25 ? 11 : age <= 27 ? 5 : 1;
   const potentials = {};
   for (const k of PURE_ATTRS) {

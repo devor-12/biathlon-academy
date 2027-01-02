@@ -521,16 +521,13 @@ function aiRegistrationScore(a, event, kind, status, venue) {
     - Math.min(20, (a.value || 0) / 200000) + (prefVenue ? 4 : 0);
 }
 
-export function registrationLimitFor(team, event = null) {
-  const limit = DIVISION_RULES[team.division]?.registrationLimit ?? DIVISION_RULES[team.division]?.starters ?? 5;
-  // Un relais a besoin de quatre relayeurs : ne jamais bloquer l'inscription
-  // d'une équipe qui doit aligner un relais.
-  const relay = (event?.program || []).includes('relay');
-  return relay ? Math.max(limit, 4) : limit;
+export function registrationLimitFor() {
+  // Tous les professionnels éligibles peuvent être inscrits à l'étape.
+  // Les quotas de division s'appliquent ensuite aux départs de chaque course.
+  return null;
 }
 
 function aiRegistrationForTeam(game, season, event, team) {
-  const maxRegister = registrationLimitFor(team, event);
   const roster = all(
     `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`,
     game.id, team.id,
@@ -558,8 +555,8 @@ function aiRegistrationForTeam(game, season, event, team) {
   let target;
   if (category === 1) target = Math.min(roster.length, Math.max(minNeed, minNeed + Math.ceil((roster.length - minNeed) / 2)));
   else target = Math.min(roster.length, Math.max(minNeed, minNeed + 1));
-  target = Math.min(target, maxRegister, pool.length);
-  const chosen = pool.slice(0, Math.max(target, Math.min(minNeed, maxRegister, pool.length)));
+  target = Math.min(target, pool.length);
+  const chosen = pool.slice(0, Math.max(target, Math.min(minNeed, pool.length)));
   if (chosen.length < minNeed) {
     for (const a of roster) {
       if (chosen.length >= minNeed) break;

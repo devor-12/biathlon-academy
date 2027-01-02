@@ -9,7 +9,7 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "start": "node server/index.js",
-    "test": "node server/test/energy.test.js && node server/test/finalSprint.test.js && node server/test/wind.test.js && node server/test/shooting.test.js && node server/test/shootingRules.test.js && node server/test/academy.test.js && node server/test/nations.test.js && node server/test/tactics.test.js && node server/test/visibility.test.js && node server/test/resumeSpeed.test.js && node server/test/checkpointRanks.test.js && node server/test/course.test.js && node server/test/legacyCourses.test.js && node server/test/venues.test.js && node server/test/transfers.test.js && node server/test/competitionEconomy.test.js && node server/test/individualStandings.test.js && node server/test/season.test.js"
+    "test": "node server/test/energy.test.js && node server/test/finalSprint.test.js && node server/test/wind.test.js && node server/test/shooting.test.js && node server/test/shootingRules.test.js && node server/test/academy.test.js && node server/test/athleteBalance.test.js && node server/test/nations.test.js && node server/test/tactics.test.js && node server/test/visibility.test.js && node server/test/resumeSpeed.test.js && node server/test/checkpointRanks.test.js && node server/test/course.test.js && node server/test/legacyCourses.test.js && node server/test/venues.test.js && node server/test/transfers.test.js && node server/test/competitionEconomy.test.js && node server/test/individualStandings.test.js && node server/test/stageRegistration.test.js && node server/test/season.test.js"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",

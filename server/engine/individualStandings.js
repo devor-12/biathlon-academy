@@ -1,5 +1,5 @@
 import { all, get } from '../db.js';
-import { COUNTRY_BY_CODE, DIVISION_RULES } from './data.js';
+import { COUNTRY_BY_CODE, DIVISION_RULES, RACE_TYPES } from './data.js';
 
 function seasonResults(gameId, season, league = null) {
   const rows = all(`SELECT id,season,event_index,race_index,type,category,venue,race_date,country,division,competition,results
@@ -42,9 +42,10 @@ function rankIndividuals(races, metadata) {
     .map((athlete, index) => ({ ...athlete, points: Math.round(athlete.points * 10) / 10, rank: index + 1 }));
 }
 
-export function individualStandings(gameId, { season, country, division, category = null }) {
-  const races = seasonResults(gameId, season, { country, division })
-    .filter((r) => r.competition !== 'world' && (category == null || r.category === category));
+export function individualStandings(gameId, { season, country, division, type = null, competition = 'classic' }) {
+  const races = seasonResults(gameId, season, competition === 'world' ? null : { country, division })
+    .filter((r) => (competition === 'world' ? r.competition === 'world' : r.competition !== 'world')
+      && (type == null || r.type === type));
   return rankIndividuals(races, athleteMetadata(gameId));
 }
 
@@ -79,7 +80,8 @@ export function athleteCompetitionResults(game, athleteId, resultsSeason = game.
       season: game.season,
       league: league ? { ...league, label: `${DIVISION_RULES[league.division]?.label || ''} · ${COUNTRY_BY_CODE[league.country]?.name || league.country}` } : null,
       overall: ownRank(classic),
-      categories: Object.fromEntries([1, 2, 3].map((category) => [category, ownRank(classic.filter((r) => r.category === category))])),
+      types: Object.fromEntries(Object.keys(RACE_TYPES).filter((type) => type !== 'relay')
+        .map((type) => [type, ownRank(classic.filter((r) => r.type === type))])),
       world: ownRank(currentRaces.filter((r) => r.competition === 'world')),
     },
     results: (resultsSeason === game.season ? currentFinishes : athleteFinishes(seasonResults(game.id, resultsSeason), athleteId)).reverse(),

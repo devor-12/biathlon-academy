@@ -19,8 +19,8 @@ try {
     id, game.id, season, eventIndex, type, category, country, division, competition, status, JSON.stringify({ results }));
   };
   addRace('cat1', 1, [result(a, teams[0], 1, 270), result(b, teams[1], 2, 225)]);
-  addRace('cat2', 2, [result(b, teams[1], 1, 180), result(a, teams[0], 2, 150)]);
-  addRace('cat3', 3, [result(b, teams[1], 3, 60), result(a, teams[0], 4, 50)]);
+  addRace('cat2', 2, [result(b, teams[1], 1, 180), result(a, teams[0], 2, 150)], { type: 'individual' });
+  addRace('cat3', 3, [result(b, teams[1], 3, 60), result(a, teams[0], 4, 50)], { type: 'pursuit' });
   addRace('relay', 1, [{ rank: 1, points: 9999, teamId: teams[0].id, members: [{ athleteId: a.id, rank: 99 }] }], { type: 'relay' });
   addRace('world', 1, [result(a, teams[0], 1, 9999)], { competition: 'world', country: 'WORLD' });
   addRace('pending', 1, [result(a, teams[0], 1, 999999)], { status: 'pending' });
@@ -30,11 +30,19 @@ try {
   let overall = individualStandings(game.id, query);
   assert.deepEqual(overall.map((r) => [r.athleteId, r.rank, r.points]), [[a.id, 1, 470], [b.id, 2, 465]]);
   assert.equal(overall[0].country, 'NOR', 'la nationalité ne détermine pas la ligue');
-  assert.deepEqual(individualStandings(game.id, { ...query, category: 1 }).map((r) => r.athleteId), [a.id, b.id]);
-  assert.deepEqual(individualStandings(game.id, { ...query, category: 2 }).map((r) => r.athleteId), [b.id, a.id]);
-  assert.deepEqual(individualStandings(game.id, { ...query, category: 3 }).map((r) => r.athleteId), [b.id, a.id]);
+  assert.deepEqual(individualStandings(game.id, { ...query, type: 'sprint' }).map((r) => r.athleteId), [a.id, b.id]);
+  assert.deepEqual(individualStandings(game.id, { ...query, type: 'individual' }).map((r) => r.athleteId), [b.id, a.id]);
+  assert.deepEqual(individualStandings(game.id, { ...query, type: 'pursuit' }).map((r) => r.athleteId), [b.id, a.id]);
+  assert.deepEqual(individualStandings(game.id, { ...query, type: 'mass' }), []);
+  assert.deepEqual(individualStandings(game.id, { ...query, competition: 'world', type: 'sprint' }).map((r) => r.athleteId), [a.id]);
+  assert.deepEqual(individualStandings(game.id, { ...query, competition: 'world', type: 'individual' }), []);
+  // Deux catégories différentes alimentent le même classement de sprint.
+  addRace('second-sprint', 3, [result(b, teams[1], 1, 90)], { season: 4 });
+  addRace('first-sprint', 1, [result(a, teams[0], 1, 270)], { season: 4 });
+  addRace('other-format', 1, [result(b, teams[1], 1, 9999)], { season: 4, type: 'individual' });
+  assert.deepEqual(individualStandings(game.id, { ...query, season: 4, type: 'sprint' }).map((r) => [r.athleteId, r.points]), [[a.id, 270], [b.id, 90]]);
   let profile = athleteCompetitionResults(game, a.id);
-  assert.deepEqual(profile.currentStandings.categories, { 1: 1, 2: 2, 3: 2 });
+  assert.deepEqual(profile.currentStandings.types, { sprint: 1, pursuit: 2, individual: 2, mass: null });
   assert.equal(profile.currentStandings.overall, 1);
   assert.equal(profile.currentStandings.world, 1);
   assert.equal(profile.results.length, 6, 'résultats terminés uniquement, relais et Mondiaux compris');
@@ -62,10 +70,10 @@ try {
   assert.equal(profile.currentStandings.overall, 31);
   assert.equal(profile.currentStandings.season, 2, 'les classements restent actuels quand on consulte une saison passée');
   assert(profile.results.every((r) => r.season === 1));
-  assert.deepEqual(profile.seasons, [2, 1]);
+  assert.deepEqual(profile.seasons, [4, 2, 1]);
   addRace('tie', 1, [{ ...result(a, teams[0], 1, 90), name: 'Zéphyr' }, { ...result(b, teams[1], 2, 90), name: 'Antoine' }], { season: 3 });
   assert.deepEqual(individualStandings(game.id, { ...query, season: 3 }).map((r) => r.athleteId), [a.id, b.id], 'les victoires départagent avant le nom');
-  console.log('✓ Classements individuels général/catégories, fiches, relais, Mondiaux, saisons et historique après transfert');
+  console.log('✓ Classements individuels général/formats de course, fiches, relais, Mondiaux, saisons et historique après transfert');
 } finally {
   db.close(); fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
 }

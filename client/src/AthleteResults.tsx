@@ -24,7 +24,7 @@ export default function AthleteResults({ gameId, athlete }: { gameId: string; at
       {data.currentStandings.league && <p className="muted small">{data.currentStandings.league.label}</p>}
       <div className="ad-quick">
         <div><span>Général</span><strong>{place(data.currentStandings.overall)}</strong></div>
-        {[1, 2, 3].map((category) => <div key={category}><span>Catégorie {category}</span><strong>{place(data.currentStandings.categories[category])}</strong></div>)}
+        {meta.raceTypes.filter((type: any) => type.key !== 'relay').map((type: any) => <div key={type.key}><span>{type.name}</span><strong>{place(data.currentStandings.types?.[type.key] ?? null)}</strong></div>)}
         {data.currentStandings.world != null && <div><span>Mondiaux</span><strong>{place(data.currentStandings.world)}</strong></div>}
       </div>
       <div className="row gap wrap mt">

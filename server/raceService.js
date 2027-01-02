@@ -73,7 +73,9 @@ function stageTop30(gameId, season, eventIndex, country, division, beforeRaceInd
     try { stored = JSON.parse(pr.results); } catch { continue; }
     for (const r of stored.results || []) {
       if (!r.athleteId) continue;
-      const cur = agg.get(r.athleteId) || { athleteId: r.athleteId, points: 0, bestRank: 999, races: 0 };
+      const cur = agg.get(r.athleteId) || { athleteId: r.athleteId,
+        teamId: r.teamId || get(`SELECT team_id FROM athletes WHERE id=? AND game_id=?`, r.athleteId, gameId)?.team_id,
+        points: 0, bestRank: 999, races: 0 };
       cur.points += r.points || 0;
       cur.bestRank = Math.min(cur.bestRank, r.rank || 999);
       cur.races += 1;
@@ -81,7 +83,15 @@ function stageTop30(gameId, season, eventIndex, country, division, beforeRaceInd
     }
   }
   const ranked = [...agg.values()].sort((a, b) => b.points - a.points || a.bestRank - b.bestRank || b.races - a.races);
-  return new Set(ranked.slice(0, 30).map((r) => r.athleteId));
+  const counts = new Map(), qualifiers = [];
+  for (const athlete of ranked) {
+    const count = counts.get(athlete.teamId) || 0;
+    if (count >= DIVISION_RULES[division].starters) continue;
+    qualifiers.push(athlete.athleteId);
+    counts.set(athlete.teamId, count + 1);
+    if (qualifiers.length === 30) break;
+  }
+  return new Set(qualifiers);
 }
 
 // Vérifie les prérequis sportifs d'une course (poursuite après sprint, mass start après les courses individuelles).

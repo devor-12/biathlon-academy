@@ -28,6 +28,15 @@ function make(type = 'mass', grade = 0) {
     hidden: {}, character: [], form: 50, fatigue: 0, confShort: 50, morale: 50,
   }], rng: createRng(1) });
 }
+// Calibration à effort maximal, hors sprint final et sans modificateur d'état.
+{
+  const sim = make(), r = sim.runners[0];
+  for (const [rating, expected] of [[50, 19], [70, 23], [90, 27]]) {
+    r.attrs.speed = rating;
+    assert(Math.abs(sim.computeSpeed(r, { grad: 0 }, 1) * 3.6 - expected) < 1e-10);
+    assert(sim.computeSpeed(r, { grad: 0 }, 0.7) * 3.6 < expected, 'un effort réduit diminue la vitesse');
+  }
+}
 // La vitesse distingue beaucoup moins les skieurs dans une forte descente,
 // sans modifier son effet sur le plat et sans neutraliser l'effort.
 {

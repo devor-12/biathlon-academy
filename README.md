@@ -109,9 +109,9 @@ Les **plans d'entraînement individuels** se gèrent dans l'onglet **Entraîneme
 ### Calendrier et points
 
 - **30 étapes sur 15 semaines** (2 étapes par semaine, sans jamais chevaucher deux semaines), réparties en 3 catégories : 10 étapes de catégorie 1 (4 courses individuelles + relais optionnel, points ×3, sites les plus prestigieux), 10 de catégorie 2 (3 courses individuelles + relais optionnel, points ×2) et 10 de catégorie 3 (2 courses individuelles sans relais, points ×1).
-- Chaque étape se déroule sur une date précise et un site ; les équipes s'inscrivent ou non à une étape avec **1 à leur nombre maximal de titulaires** (D1 5, D2 4, D3 3), modifiable jusqu'au premier départ de l'étape. Seuls les athlètes inscrits peuvent courir.
+- Chaque étape se déroule sur une date précise et un site ; les équipes s'inscrivent ou non à une étape avec **autant de professionnels éligibles qu'elles le souhaitent**, jusqu'au premier départ de l'étape (liste vide = forfait). Les quotas **D1 5, D2 4, D3 3** s'appliquent aux départs de chaque course individuelle, y compris au mass start ; un relais comporte quatre athlètes. Seuls les athlètes inscrits peuvent courir, avec des compositions différentes d'une course à l'autre.
 - Le programme inclut sprint, poursuite (uniquement après un sprint de la même étape, temps du sprint et écarts de départ), individuel, mass start (dernière course individuelle de l'étape, rassemblant les 30 meilleurs de l'étape) et relais (4 relayeurs, catégories 1 et 2 uniquement).
-- Les primes et les points dépendent du format, du classement et de la catégorie de l'étape.
+- Les primes et les points dépendent du format, du classement et de la catégorie de l'étape. Les classements individuels détaillés et la fiche athlète déclinent le classement général par **format** : sprint, poursuite, individuel et mass start, toutes catégories d'étape confondues.
 - À l'ouverture du calendrier, le focus se place automatiquement sur la **prochaine course** (encadré et badge « Prochaine course ») ; un bouton **🎯 Prochaine course** permet d'y revenir à tout moment.
 - **En relais, seules les équipes marquent des points** au classement : les relayeurs ne reçoivent aucun point individuel (`season_points`/`career_points` inchangés), mais la course compte bien pour leur fatigue, leur forme et leur moral.
 
@@ -128,6 +128,7 @@ Depuis le tableau de bord ou le calendrier, lancez **▶ Courir en direct** sur 
 - **Caméras** : `🎥 Poursuite` suit le coureur sélectionné, `🔍 Rapprochée` offre un gros plan dynamique sur lui, `🗺️ Vue globale` montre l'ensemble du parcours.
 - **HUD repliable** : classement, distance, tour/boucles, chrono `hh:mm:ss.d` (temps écoulé depuis son départ individuel en sprint/individuel, compte à rebours avant le départ), pente et type de terrain, énergie, vitesse, effort courant, rapidité de tir (manuelle/automatique), fautes, alerte de tir (couché/debout avec temps restant) accompagnée de la **simulation de tir en temps réel** de l'athlète sélectionné (5 cibles progressives touchées/manquées et compte à rebours), alerte de boucle de pénalité et **état d'aspiration** (skieur suivi et pourcentage d'énergie économisé). La barre supérieure propose les boutons de vitesse **×1 / ×2 / ×4 / ×8 / ×16** et, sur ordinateur, un petit **panneau de tirs en direct** en bas à droite affiche les athlètes actuellement au pas de tir avec leur nom et leurs 5 cibles.
 - **Météo** : température, qualité de la neige, vent (direction et vitesse). Le vent et la pente influencent la vitesse et le tir.
+- **Vitesse de ski** : sur le plat, sans vent, à 100 % d'effort et à état neutre (sans aspiration ni sprint final), une note de 50 donne 19 km/h et une note de 90 donne 27 km/h. L'interpolation est linéaire : `9 + 0,2 × note` en km/h. L'effort, la pente et les états de course modulent ensuite cette vitesse ; les écarts de niveau restent réduits en descente.
 - **Aspiration** : un skieur qui se trouve à moins de 25 m derrière un autre skieur (d'avancement) bénéficie d'une aspiration d'autant plus forte qu'il est proche. L'aspiration réduit sa dépense d'énergie et le protège partiellement du vent de face ; son efficacité augmente avec la caractéristique **aspiration** de l'athlète. Le mode automatique en tient compte.
 - **Curseur d'effort intégré à la fiche athlète** (30 % à 100 %) : pour les formats sans peloton (sprint, individuel), réglez un effort fixe pour l'un de **vos** athlètes. Plus l'effort est élevé, plus l'athlète avance vite… mais plus son énergie chute vite, et une énergie trop basse fait s'effondrer la vitesse.
 - **Deux curseurs min/max en course de peloton** (poursuite, mass start, relais) : l'athlète reste dans la plage choisie et cale son effort pour rester dans les skis du skieur devant (gap cible ≈ 5 m, suivi jusqu'à 100 m) afin de profiter de l'aspiration. Sans skieur devant, il tient l'effort minimum. Le mode **Automatique** laisse l'athlète gérer son effort. En relais, effort et fatigue s'adaptent à la longueur totale de l'épreuve (4 × 7,5 km). (Les gestionnaires de l'athlète envoient les consignes en direct via Socket.IO ; les autres spectateurs regardent la course.)
@@ -312,7 +313,7 @@ Toutes les routes `/api/*` (sauf `/api/meta` et `/api/auth/login`) attendent l'e
 | `POST` | `/api/games/:id/academy/promote` | `{ athleteId }` : promeut un jeune en équipe professionnelle. |
 | `POST` | `/api/games/:id/training` | `{ athleteId, intensity, focus }` ou `{ athletes: [...] }` : plan d'entraînement individuel (intensité 0/1/2, axe `equilibre`/`vitesse`/`endurance`/`tir`/`recuperation`). |
 | `GET` | `/api/games/:id/athletes/:athleteId/history` | Historique d'évolution détaillé d'un athlète de son effectif (160 derniers points de contrôle). |
-| `POST` | `/api/games/:id/registration` | `{ eventIndex, athleteIds }` : inscrit l'équipe (0 à max titulaires) à une étape, jusqu'à son premier départ. |
+| `POST` | `/api/games/:id/registration` | `{ eventIndex, athleteIds }` : inscrit l'équipe (tous ses professionnels éligibles, sans quota d'étape) à une étape, jusqu'à son premier départ. |
 | `POST` | `/api/games/:id/sponsor` | `{ offerId? }` : signe un sponsor. |
 | `POST` | `/api/games/:id/retain` | `{ athleteId }` : conserve un athlète à l'intersaison (6 % de sa valeur). |
 | `POST` | `/api/games/:id/release` | `{ athleteId }` : libère un athlète à l'intersaison. |
@@ -322,7 +323,7 @@ Toutes les routes `/api/*` (sauf `/api/meta` et `/api/auth/login`) attendent l'e
 | `POST` | `/api/games/:id/market/offer` | `{ athleteId, amount }` : offre de transfert (signature immédiate, offre en attente ou acceptation IA ; en saison, athlète listé uniquement). |
 | `POST` | `/api/games/:id/offers/:offerId/respond` | `{ accept }` : réponse du vendeur à une offre. |
 | `GET` | `/api/games/:id/standings` | Classement d'une ligue (`country`, `division`). |
-| `GET` | `/api/games/:id/scorers` | Meilleurs athlètes d'une ligue. |
+| `GET` | `/api/games/:id/scorers` | Classement individuel général ou par `type` (`sprint`, `pursuit`, `individual`, `mass`), avec `competition=classic\|world`, `country`, `division`. |
 | `GET` | `/api/games/:id` | Résumé d'une partie. |
 | `GET` | `/api/me` | Manager connecté et ses parties. |
 

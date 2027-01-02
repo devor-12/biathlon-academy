@@ -687,12 +687,14 @@ app.get('/api/games/:id/scorers', auth, wrap((req, res) => {
   const myTeam = member?.team_id ? get(`SELECT * FROM teams WHERE id=?`, member.team_id) : null;
   const country = String(req.query.country || myTeam?.country || COUNTRY_CODES[0]);
   const division = Number(req.query.division || myTeam?.division || 1);
-  const category = req.query.category == null ? null : Number(req.query.category);
+  const type = req.query.type == null ? null : String(req.query.type);
+  const competition = String(req.query.competition || 'classic');
   if (!COUNTRY_BY_CODE[country] || !DIVISIONS.includes(division)) throw new Error('Ligue invalide.');
-  if (category != null && ![1, 2, 3].includes(category)) throw new Error('Catégorie invalide.');
-  const rows = individualStandings(game.id, { season: game.season, country, division, category });
+  if (type != null && (!Object.hasOwn(RACE_TYPES, type) || type === 'relay')) throw new Error('Type de course individuelle invalide.');
+  if (!['classic', 'world'].includes(competition)) throw new Error('Compétition invalide.');
+  const rows = individualStandings(game.id, { season: game.season, country, division, type, competition });
   res.json({
-    category, scorers: rows.map((r) => ({ ...r, isMine: !!(myTeam && myTeam.id === r.teamId) })),
+    type, competition, scorers: rows.map((r) => ({ ...r, isMine: !!(myTeam && myTeam.id === r.teamId) })),
   });
 }));
 
@@ -803,7 +805,7 @@ app.post('/api/games/:id/lineup/auto', auth, wrap((req, res) => {
   res.json({ ok: true, lineup: { athleteIds: selected, tactic } });
 }));
 
-// Inscriptions d'une équipe à une étape (1 à max athlètes ; liste vide = désinscription).
+// Tous les professionnels éligibles peuvent être inscrits ; liste vide = désinscription.
 app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   const game = getGameOr404(req.params.id);
   const { team } = requireTeam(game.id, req.user);
@@ -817,7 +819,6 @@ app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   if (!Array.isArray(raw)) throw new Error('Liste d’athlètes invalide.');
   const ids = [...new Set(raw.filter((id) => typeof id === 'string'))];
   const maxAthletes = W.registrationLimitFor(team, event);
-  if (ids.length > maxAthletes) throw new Error(`Vous pouvez inscrire au maximum ${maxAthletes} athlètes à une étape.`);
   for (const id of ids) {
     const row = get(`SELECT id, first_name, last_name, transfer_listed FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
     if (!row) throw new Error('Athlète invalide dans votre liste d’inscription.');

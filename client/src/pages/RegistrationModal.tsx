@@ -14,12 +14,11 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
 }) {
   const team = state.team;
   const seniors = useMemo(
-    () => (state.roster || []).filter((a: any) => !a.academy).sort((a: any, b: any) => b.overall - a.overall),
+    () => (state.roster || []).filter((a: any) => !a.academy && !a.retired).sort((a: any, b: any) => b.overall - a.overall),
     [state.roster],
   );
-  const maxAthletes = Math.min(event.registration?.maxAthletes ?? team.rules.registrationLimit ?? team.rules.starters, seniors.length);
   const regIds = event.registration?.athleteIds || [];
-  const [selected, setSelected] = useState<string[]>(() => regIds.filter((id: string) => seniors.some((a: any) => a.id === id)).slice(0, maxAthletes));
+  const [selected, setSelected] = useState<string[]>(() => regIds.filter((id: string) => seniors.some((a: any) => a.id === id && !a.transferListed)));
   const [detailId, setDetailId] = useState<string>(() => {
     const firstReg = regIds.find((id: string) => seniors.some((a: any) => a.id === id));
     return firstReg || seniors[0]?.id || '';
@@ -32,17 +31,12 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
     setError('');
     setSelected((cur) => {
       if (cur.includes(id)) return cur.filter((x) => x !== id);
-      if (cur.length >= maxAthletes) return cur;
       return [...cur, id];
     });
   }
 
   async function save() {
     setError('');
-    if (selected.length > maxAthletes) {
-      setError(`Vous pouvez inscrire au maximum ${maxAthletes} athlètes.`);
-      return;
-    }
     setBusy(true);
     try {
       await api(`/games/${gameId}/registration`, {
@@ -73,7 +67,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
       wide
       footer={
         <div className="lineup-foot">
-          <span className={`counter ${selected.length ? 'ok' : 'warn'}`}>{selected.length} / {maxAthletes} inscrit{selected.length > 1 ? 's' : ''}</span>
+          <span className={`counter ${selected.length ? 'ok' : 'warn'}`}>{selected.length} inscrit{selected.length > 1 ? 's' : ''}</span>
           <div className="row gap">
             <button className="btn btn-secondary" onClick={onClose}>Annuler</button>
             <button className="btn btn-primary" onClick={save} disabled={busy || locked}>
@@ -89,7 +83,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
           {event.dateLabel && <> · {event.dateLabel}{event.endDateLabel && event.endDate !== event.date ? ` → ${event.endDateLabel}` : ''}</>}
         </p>
         <p className="muted small">
-          Inscrivez entre 0 (forfait) et {maxAthletes} athlète{maxAthletes > 1 ? 's' : ''} pour cette étape. Seuls les athlètes inscrits pourront être alignés sur les courses de l’étape.
+          Inscrivez autant d’athlètes éligibles que vous le souhaitez pour cette étape. La limite de {team.rules.starters} partants s’applique à chaque course individuelle ; un relais nécessite 4 athlètes. Une inscription vide vaut forfait.
           Un athlète dont le site préféré est <strong>📍 {venue}</strong> apprécie particulièrement cette étape (bonus de moral et de confiance).
         </p>
         {locked && <p className="small neg">🔒 Les inscriptions à cette étape sont closes.</p>}
@@ -103,21 +97,20 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
           <div className="lineup-list">
             {seniors.map((a: any) => {
               const isSel = selected.includes(a.id);
-              const full = !isSel && selected.length >= maxAthletes;
               const prefVenue = (a.hidden?.preferredCourse || a.hidden?.preferredVenue) === venue;
               const blocked = !!a.transferListed;
               return (
                 <button
                   key={a.id}
                   type="button"
-                  className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${full || locked || blocked ? 'full' : ''}`}
+                  className={`lineup-row ${isSel ? 'selected' : ''} ${detailId === a.id ? 'focused' : ''} ${locked || blocked ? 'full' : ''}`}
                   onClick={() => {
-                    // Même inscription complète ou close, la fiche complète reste consultable.
+                    // Même inscription close, la fiche complète reste consultable.
                     setDetailId(a.id);
-                    if (!locked && !full && !blocked) toggle(a.id);
+                    if (!locked && !blocked) toggle(a.id);
                   }}
-                  aria-disabled={locked || full || blocked}
-                  title={blocked ? 'Sur la liste des transferts : indisponible pour courir' : locked ? 'Inscriptions closes · consultation de la fiche' : full ? 'Effectif complet · consultation de la fiche' : 'Cliquer pour inscrire ou retirer et afficher la fiche'}
+                  aria-disabled={locked || blocked}
+                  title={blocked ? 'Sur la liste des transferts : indisponible pour courir' : locked ? 'Inscriptions closes · consultation de la fiche' : 'Cliquer pour inscrire ou retirer et afficher la fiche'}
                 >
                   <span className="lineup-top">
                     <span className="lineup-check">{isSel ? '✓' : ''}</span>
