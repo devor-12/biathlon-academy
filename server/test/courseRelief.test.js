@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { boundedCourseProfile, COURSE_ELEVATION_SCALE, MAX_COURSE_GRADE, MIN_COURSE_GRADE, BRIDGE_CLEARANCE } from '../../shared/courseProfile.js';
+import { boundedCourseProfile, COURSE_ELEVATION_SCALE, PREFERRED_COURSE_GRADE, MAX_COURSE_GRADE, MIN_COURSE_GRADE, BRIDGE_CLEARANCE } from '../../shared/courseProfile.js';
+import { planCourseBridges } from '../../shared/courseBridges.js';
 import { courseRelief } from '../../shared/courseRelief.js';
 import { VENUE_LAYOUTS } from '../../shared/venues.js';
 import { generateCourse } from '../engine/course.js';
@@ -35,15 +36,39 @@ assert(repaired.heightAt(375) < cliff(375) - 30, 'la falaise est réellement rem
 assert.equal(boundedCourseProfile(1000, () => 0, [{ upper: 50, lower: 900, halfSpan: 10 }], reserved), null,
   'un franchissement impossible est détecté sans boucle infinie');
 
+// La limite préférée allonge réellement les rampes lorsque le terrain le permet.
+const gentle = boundedCourseProfile(1000, () => 0, [bridge], reserved,
+  { maxGrade: PREFERRED_COURSE_GRADE, minGrade: -PREFERRED_COURSE_GRADE });
+checkProfile(gentle, 1000);
+for (let d = 0; d < 1000; d++) {
+  const grade = (gentle.heightAt(d + 1) - gentle.heightAt(d)) / COURSE_ELEVATION_SCALE * 100;
+  assert(Math.abs(grade) <= 15 + 1e-5, 'approches douces quand les contraintes le permettent');
+}
+// Deux branches très proches imposent une exception : essayer d'abord 18 %,
+// plutôt que d'utiliser directement le plafond absolu de 25 %.
+const tight = planCourseBridges([
+  { x: -5, z: 0, d: 270 }, { x: 5, z: 0, d: 290 },
+  { x: 0, z: -5, d: 370 }, { x: 0, z: 5, d: 390 },
+], 1000, () => 0);
+let tightMaximum = 0;
+for (let d = 0; d < 1000; d++) {
+  tightMaximum = Math.max(tightMaximum, Math.abs((tight.heightAt(d + 1) - tight.heightAt(d)) / COURSE_ELEVATION_SCALE * 100));
+}
+assert(tightMaximum > 15.1 && tightMaximum <= 18 + 1e-5, 'recours au plus petit dépassement nécessaire');
+assert(tight.heightAt(tight.bridges[0].upper) - tight.heightAt(tight.bridges[0].lower) >= BRIDGE_CLEARANCE - 1e-5);
+
 // Sites réels, plusieurs reliefs et les cinq formats : inclure les anciens
 // parcours en passant par le même calcul à la lecture que la course en direct.
-let tested = 0;
+let tested = 0, totalLength = 0, steepLength = 0, nearMaximumLength = 0;
 for (let seed = 1; seed <= 12; seed++) for (const [venue, layout] of Object.entries(VENUE_LAYOUTS)) {
   for (const type of ['sprint', 'pursuit', 'mass', 'relay', 'individual']) {
     const course = generateCourse(createRng(seed), type, layout.kind, venue), relief = courseRelief(course);
     for (let d = 0; d < course.lapLen; d += 1) {
       const geometricGrade = (relief.heightAt(d + 0.25) - relief.heightAt(d)) / 0.25 / COURSE_ELEVATION_SCALE * 100;
       const grade = relief.gradeAt(d);
+      totalLength++;
+      if (Math.abs(geometricGrade) > PREFERRED_COURSE_GRADE + 1e-5) steepLength++;
+      if (geometricGrade > 24) nearMaximumLength++;
       assert(geometricGrade <= 25 + 1e-5 && geometricGrade >= -20 - 1e-5, `${venue}/${type}/${seed} : relief ${geometricGrade}`);
       assert(grade <= 25 + 1e-5 && grade >= -20 - 1e-5, `${venue}/${type}/${seed} : pente ${grade}`);
     }
@@ -56,4 +81,6 @@ for (let seed = 1; seed <= 12; seed++) for (const [venue, layout] of Object.entr
     tested++;
   }
 }
-console.log(`✓ ${tested} parcours : montées ≤25 %, descentes ≥−20 %, ponts dégagés, stade préservé et relief réellement adapté`);
+assert(steepLength / totalLength < 0.05, 'au moins 95 % du parcours reste dans les pentes préférées de ±15 %');
+assert(nearMaximumLength / totalLength < 0.005, 'les montées proches de 25 % représentent moins de 0,5 % du parcours');
+console.log(`✓ ${tested} parcours : pentes de ±15 % privilégiées, montées extrêmes rares, plafonds absolus respectés et ponts dégagés`);

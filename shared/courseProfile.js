@@ -1,4 +1,5 @@
 // Pentes physiques (avant la réduction verticale du décor).
+export const PREFERRED_COURSE_GRADE = 15;
 export const MAX_COURSE_GRADE = 25;
 export const MIN_COURSE_GRADE = -20;
 export const COURSE_ELEVATION_SCALE = 0.55;
@@ -7,7 +8,7 @@ export const BRIDGE_CLEARANCE = 6.5;
 // Profil linéaire par morceaux : les contraintes portent sur les altitudes,
 // pas seulement sur la valeur affichée de la pente. Les abords d'un pont sont
 // allongés et, si nécessaire, le passage bas est creusé pour former un tunnel.
-export function boundedCourseProfile(lapLength, baseHeight, bridges, reserved) {
+export function boundedCourseProfile(lapLength, baseHeight, bridges, reserved, { maxGrade = MAX_COURSE_GRADE, minGrade = MIN_COURSE_GRADE } = {}) {
   const wrap = (d) => ((d % lapLength) + lapLength) % lapLength;
   const knots = [0, lapLength];
   for (let d = 2; d < lapLength; d += 2) knots.push(d);
@@ -31,8 +32,8 @@ export function boundedCourseProfile(lapLength, baseHeight, bridges, reserved) {
     }
     if (i) {
       const length = distances[i] - distances[i - 1];
-      add(i - 1, i, MIN_COURSE_GRADE / 100 * COURSE_ELEVATION_SCALE * length);
-      add(i, i - 1, -MAX_COURSE_GRADE / 100 * COURSE_ELEVATION_SCALE * length);
+      add(i - 1, i, minGrade / 100 * COURSE_ELEVATION_SCALE * length);
+      add(i, i - 1, -maxGrade / 100 * COURSE_ELEVATION_SCALE * length);
     }
   }
   // Boucle fermée, même altitude au départ et à l'arrivée.

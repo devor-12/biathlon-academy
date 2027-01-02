@@ -1,4 +1,4 @@
-import { boundedCourseProfile } from './courseProfile.js';
+import { boundedCourseProfile, PREFERRED_COURSE_GRADE, MAX_COURSE_GRADE, MIN_COURSE_GRADE } from './courseProfile.js';
 
 const circularGap = (a, b, length) => {
   const gap = Math.abs(a - b) % length;
@@ -36,13 +36,19 @@ export function planCourseBridges(samples, lapLength, baseHeight, halfWidth = 6.
       bridges.push({ upper, lower, halfSpan, lift: 0 });
     }
   }
-  // Essayer d'abord le franchissement naturel. Si les approches sont trop
-  // courtes, inverser les passages permet de garder des pentes praticables.
-  let profile = samples.length ? boundedCourseProfile(lapLength, baseHeight, bridges, protectedRanges) : { heightAt: baseHeight };
-  if (!profile) {
-    for (let mask = 1; mask < 2 ** bridges.length && !profile; mask++) {
+  // Privilégier les approches douces, y compris en inversant le pont et son
+  // passage inférieur. Les plafonds absolus ne servent qu'en dernier recours.
+  let profile = samples.length ? null : { heightAt: baseHeight };
+  for (const [maxGrade, minGrade] of [
+    [PREFERRED_COURSE_GRADE, -PREFERRED_COURSE_GRADE],
+    [18, -18],
+    [20, MIN_COURSE_GRADE],
+    [MAX_COURSE_GRADE, MIN_COURSE_GRADE],
+  ]) {
+    if (profile) break;
+    for (let mask = 0; mask < 2 ** bridges.length && !profile; mask++) {
       const candidate = bridges.map((b, i) => mask & (2 ** i) ? { ...b, upper: b.lower, lower: b.upper } : { ...b });
-      profile = boundedCourseProfile(lapLength, baseHeight, candidate, protectedRanges);
+      profile = boundedCourseProfile(lapLength, baseHeight, candidate, protectedRanges, { maxGrade, minGrade });
       if (profile) bridges.splice(0, bridges.length, ...candidate);
     }
   }
