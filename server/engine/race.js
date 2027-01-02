@@ -5,6 +5,7 @@ import { RACE_TYPES, MAX_ATHLETE_RATING } from './data.js';
 import { clamp, round1, round2 } from './rng.js';
 import { effectiveAttrs, isPreferredVenue } from './athletes.js';
 import { windInfo } from './course.js';
+import { courseRelief } from '../../shared/courseRelief.js';
 import { courseHeadings } from '../../shared/courseHeading.js';
 import { createWindField, relativeWind, shootingWindPenalty, draftingWindFactor } from '../../shared/wind.js';
 
@@ -300,7 +301,7 @@ export class RaceSim {
     if (idx < 0 || idx >= segs.length || r.dist < segs[idx].start) idx = 0;
     while (idx < segs.length - 1 && r.dist >= segs[idx].start + segs[idx].len) idx++;
     r.segIdx = idx;
-    return segs[idx];
+    return courseRelief(this.course).segmentAt(r.dist, segs[idx]);
   }
 
   relayWilling(r) {

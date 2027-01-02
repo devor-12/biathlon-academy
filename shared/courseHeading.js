@@ -31,12 +31,16 @@ export function courseHeadings(course) {
     lengths.push(lengths[i - 1] + Math.hypot(p[0] - previous[0], p[1] - previous[1]));
     previous = p;
   }
-  const tangent = (u) => {
+  const parameterAt = (u) => {
     const distance = wrap(u) * lengths[samples];
     let lo = 0, hi = samples;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (lengths[mid] < distance) lo = mid + 1; else hi = mid; }
     const index = Math.max(0, lo - 1);
     const t = (index + (distance - lengths[index]) / (lengths[index + 1] - lengths[index] || 1)) / samples;
+    return t;
+  };
+  const tangent = (u) => {
+    const t = parameterAt(u);
     const a = spline(t - 0.0001), b = spline(t + 0.0001);
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
     return [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
@@ -50,6 +54,11 @@ export function courseHeadings(course) {
   if (inward[0] * -pm[0] + inward[1] * -pm[1] < 0) { inward[0] *= -1; inward[1] *= -1; }
   const result = {
     rangeDirection: inward,
+    pointAt(distance) {
+      const p = spline(parameterAt(distance / lapLen + offset));
+      const scale = lapLen * 0.9 / lengths[samples];
+      return { x: p[0] * scale, z: p[1] * scale };
+    },
     tangentAt(distance) {
       const position = wrap(distance / lapLen) * table.length, i = Math.floor(position), f = position - i;
       const a = table[i], b = table[(i + 1) % table.length];

@@ -1,3 +1,4 @@
+import { courseRelief } from '../../shared/courseRelief.js';
 export function euro(n: number | undefined | null): string {
   if (n === undefined || n === null) return '—';
   const neg = n < 0;
@@ -154,7 +155,7 @@ export function segmentAt(course: any, dist: number): any {
     if (dist < s.start + s.len) hi = mid;
     else lo = mid + 1;
   }
-  return segs[lo];
+  return segs[lo] ? courseRelief(course).segmentAt(dist, segs[lo]) : undefined;
 }
 
 export function eloColor(v: number): string {

@@ -4,6 +4,8 @@ import { VENUE_LAYOUTS } from '../../shared/venues.js';
 import { separateParallelPassages } from '../../shared/coursePassages.js';
 import { loopControlPoints, timingPoints } from '../../shared/course.js';
 import { generateCourse } from '../../server/engine/course.js';
+import { courseRelief, COURSE_ELEVATION_SCALE } from '../../shared/courseRelief.js';
+import { RaceSim } from '../../server/engine/race.js';
 import { createRng } from '../../server/engine/rng.js';
 import { planCourseBridges, createCourseSnow } from '../src/courseInfrastructure.js';
 
@@ -31,6 +33,28 @@ for (const venue of Object.keys(VENUE_LAYOUTS)) {
     const count = Math.ceil(lap / 4);
     const samples = Array.from({ length: count + 1 }, (_, i) => { const d = lap * i / count, p = at(d); return { x: p.x, z: p.z, d }; });
     const plan = planCourseBridges(samples, lap, base, 6.5, [[range.start, range.start + range.len]]);
+    const relief = courseRelief(course);
+    assert.equal(relief, courseRelief(course), 'relief calculé une seule fois par parcours');
+    const runner = { dist: 0, segIdx: 0 };
+    for (let d = 2; d < lap - 2; d += 7) {
+      const native = relief.samples[Math.round(d / lap * count)];
+      const expected = at(native.d);
+      assert(Math.hypot(native.x - expected.x, native.z - expected.z) < 1e-5, 'tracé natif identique à Three.js');
+      assert(Math.abs(relief.heightAt(d) - plan.heightAt(d)) < 1e-5, 'relief serveur identique au relief affiché');
+      const segment = course.segments.find((s) => s.lap === 0 && d >= s.start && d < s.start + s.len);
+      if (d - segment.start > 1 && segment.start + segment.len - d > 1) {
+        const renderedGrade = (plan.heightAt(d + 0.5) - plan.heightAt(d - 0.5)) / COURSE_ELEVATION_SCALE * 100;
+        assert(Math.abs(relief.gradeAt(d) - renderedGrade) < 1e-4, `${venue}/${type} : pente cohérente avec l'altitude réelle`);
+      }
+      runner.dist = d + lap;
+      const simulated = RaceSim.prototype.segmentFor.call({ course }, runner);
+      assert(Math.abs(simulated.grad - relief.gradeAt(d)) < 1e-8, 'les tours suivants conservent les pentes des rampes');
+    }
+    for (const bridge of relief.bridges.filter((b) => b.lift > 0.1)) {
+      const d = bridge.upper - bridge.halfSpan - bridge.ramp / 2;
+      const initial = course.segments.find((s) => s.lap === 0 && d >= s.start && d < s.start + s.len);
+      assert(Math.abs(relief.gradeAt(d) - initial.grad) > 0.1, 'la montée du pont modifie effectivement la pente');
+    }
     assert.equal(points.length, VENUE_LAYOUTS[venue].points.length, 'aucune branche du relevé supprimée');
     for (let i = 0; i < count; i++) for (let j = i + 2; j < count; j++) {
       const a = samples[i], b = samples[j], gap = Math.abs(a.d - b.d);

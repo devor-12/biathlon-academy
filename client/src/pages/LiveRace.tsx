@@ -1,4 +1,5 @@
-import { planCourseBridges, createCourseSnow } from '../courseInfrastructure.js';
+import { courseRelief, COURSE_ELEVATION_SCALE } from '../../../shared/courseRelief.js';
+import { createCourseSnow } from '../courseInfrastructure.js';
 import { checkpointStandings } from '../checkpointStandings.js';
 import { pickRaceAthlete, orderChronoBoard, moveRaceAthlete } from '../raceSelection.js';
 import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingTimeline, retimeShootingSession } from '../shootingPresentation.js';
@@ -21,7 +22,7 @@ import { Bar, Loading } from '../ui';
 import AthleteDetail from '../AthleteDetail';
 import { fmtGap, fmtTime, RACE_ICONS, RACE_NAMES, segmentAt } from '../util';
 
-const ELEV_SCALE = 0.55;
+const ELEV_SCALE = COURSE_ELEVATION_SCALE;
 const WORLD_LEN = 300;
 const TRACK_HALF = 6.5;
 
@@ -380,22 +381,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     camera.updateProjectionMatrix();
     container.dataset.trackLength = String(loopCurve.getLength());
 
-    const baseElevLocal = (dist: number) => {
-      let local = ((dist % lapLen) + lapLen) % lapLen;
-      // L'extrémité du ruban doit utiliser l'altitude d'arrivée, sans repli artificiel.
-      if (dist > 0 && Math.abs(local) < 1e-7) local = lapLen;
-      let lo = 0;
-      let hi = lapSegs.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (local < lapSegs[mid].start + lapSegs[mid].len) hi = mid;
-        else lo = mid + 1;
-      }
-      const segment = lapSegs[lo];
-      const rel = Math.max(0, Math.min(segment.len, local - segment.start));
-      return (segment.elev + rel * segment.grad / 100) * ELEV_SCALE;
-    };
-
     // L'origine des plans est le pas de tir : aligner le stade du plan sur le tapis.
     const rangeSegment = lapSegs.find((s) => s.kind === 'range');
     const stadiumOffset = rangeSegment ? -(rangeSegment.start + rangeSegment.len / 2) / lapLen : 0;
@@ -411,13 +396,8 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       return t;
     };
     const normalOf = (t: THREE.Vector3) => new THREE.Vector3(t.z, 0, -t.x);
-    const infrastructureCount = Math.ceil(lapLen / 4);
-    const infrastructureSamples = Array.from({ length: infrastructureCount + 1 }, (_, i) => {
-      const d = lapLen * i / infrastructureCount, p = pointAtU(d / lapLen);
-      return { x: p.x, z: p.z, d };
-    });
-    const infrastructure = planCourseBridges(infrastructureSamples, lapLen, baseElevLocal, TRACK_HALF,
-      rangeSegment ? [[rangeSegment.start, rangeSegment.start + rangeSegment.len]] : []);
+    const infrastructure = courseRelief(displayCourse);
+    const infrastructureSamples = infrastructure.samples;
     const elevLocal = infrastructure.heightAt;
     const elevAt = elevLocal;
     container.dataset.bridges = String(infrastructure.bridges.length);
@@ -452,7 +432,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         ribbonSamples.push({
           p0: pointAtU(u0), p1: pointAtU(u1),
           n0: normalOf(tangentAtU(u0)), n1: normalOf(tangentAtU(u1)),
-          d0, d1, kind: s.kind,
+          d0, d1, kind: infrastructure.segmentAt((d0 + d1) / 2, s).kind,
         });
       }
     }
@@ -1711,7 +1691,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           // Pente exprimée en pourcentage réel, indépendamment de l'exagération
           // verticale du décor. Les tapis et la boucle de pénalité sont plats.
           const grade = st.pose === 'ski' && !penaltyVisual && !departing
-            ? (elevAt(st.displayDist + 2) - elevAt(st.displayDist - 2)) / (4 * ELEV_SCALE) * 100 : 0;
+            ? infrastructure.gradeAt(st.displayDist) : 0;
           const yaw = Math.atan2(st.tX, st.tZ);
           const deltaYaw = st.previousYaw == null ? 0 : Math.atan2(Math.sin(yaw - st.previousYaw), Math.cos(yaw - st.previousYaw));
           st.previousYaw = yaw;
@@ -1726,7 +1706,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
             // de la simulation : à ×1, leur cadence reste naturelle.
             seed: (hashStr(key) % 628) / 100, rate: playbackSpeed,
           }, dt);
-          const pitch = st.pose === 'ski' ? -Math.atan(grade * ELEV_SCALE / 100) : 0;
+          const pitch = st.pose === 'ski' ? -Math.atan(grade * ELEV_SCALE / 90) : 0;
           st.articulated.group.rotation.x += (pitch - st.articulated.group.rotation.x) * (1 - Math.exp(-dt * 10));
           // Le mouvement vertical des anciennes silhouettes n'est pas appliqué
           // au modèle articulé : les pieds doivent rester posés sur la piste.
