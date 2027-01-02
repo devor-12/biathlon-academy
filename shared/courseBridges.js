@@ -1,3 +1,5 @@
+import { boundedCourseProfile } from './courseProfile.js';
+
 const circularGap = (a, b, length) => {
   const gap = Math.abs(a - b) % length;
   return Math.min(gap, length - gap);
@@ -31,24 +33,22 @@ export function planCourseBridges(samples, lapLength, baseHeight, halfWidth = 6.
       const sine = Math.abs(determinant) / (Math.hypot(ax, az) * Math.hypot(bx, bz));
       // Distance logique : la spline représente 90 % de la longueur de course.
       const halfSpan = ((halfWidth + 3) / Math.max(0.06, sine) + 5) / 0.9;
-      bridges.push({ upper, lower, halfSpan, ramp: Math.max(1, Math.min(Math.max(45, halfSpan * 1.5), protectedDistance(upper) - halfSpan - 2)), lift: 0 });
+      bridges.push({ upper, lower, halfSpan, lift: 0 });
     }
   }
-  const weight = (bridge, d) => {
-    const distance = circularGap(bridge.upper, d, lapLength);
-    if (distance <= bridge.halfSpan) return 1;
-    const t = Math.max(0, 1 - (distance - bridge.halfSpan) / bridge.ramp);
-    return t * t * (3 - 2 * t);
-  };
-  const heightAt = (d) => baseHeight(d) + (protectedDistance(((d % lapLength) + lapLength) % lapLength) === 0
-    ? 0 : bridges.reduce((sum, bridge) => sum + bridge.lift * weight(bridge, d), 0));
-  // Les rares croisements presque au même niveau reçoivent une rampe douce.
-  // Garder au moins 6,5 m libres sous le tablier, y compris ses bords.
-  for (let pass = 0; pass < 6; pass++) for (const bridge of bridges) {
-    const lowerHeight = Math.max(...[-1, 0, 1].map((side) => heightAt(bridge.lower + side * bridge.halfSpan)));
-    const upperHeight = Math.min(...[-1, 0, 1].map((side) => heightAt(bridge.upper + side * bridge.halfSpan)));
-    bridge.lift += Math.max(0, lowerHeight + 6.5 - upperHeight);
+  // Essayer d'abord le franchissement naturel. Si les approches sont trop
+  // courtes, inverser les passages permet de garder des pentes praticables.
+  let profile = samples.length ? boundedCourseProfile(lapLength, baseHeight, bridges, protectedRanges) : { heightAt: baseHeight };
+  if (!profile) {
+    for (let mask = 1; mask < 2 ** bridges.length && !profile; mask++) {
+      const candidate = bridges.map((b, i) => mask & (2 ** i) ? { ...b, upper: b.lower, lower: b.upper } : { ...b });
+      profile = boundedCourseProfile(lapLength, baseHeight, candidate, protectedRanges);
+      if (profile) bridges.splice(0, bridges.length, ...candidate);
+    }
   }
+  if (!profile) throw new Error('Croisement incompatible avec les limites de pente du parcours');
+  const heightAt = profile.heightAt;
+  for (const bridge of bridges) bridge.lift = Math.max(0, heightAt(bridge.upper) - baseHeight(bridge.upper));
   const onBridge = (d) => bridges.some((bridge) => circularGap(bridge.upper, d, lapLength) < bridge.halfSpan + 3);
   const obstructed = (d) => bridges.some((bridge) => [bridge.upper, bridge.lower]
     .some((center) => circularGap(center, d, lapLength) < bridge.halfSpan + 12));

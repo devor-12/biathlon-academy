@@ -1,7 +1,7 @@
 import { courseHeadings } from './courseHeading.js';
 import { planCourseBridges } from './courseBridges.js';
-
-export const COURSE_ELEVATION_SCALE = 0.55;
+import { COURSE_ELEVATION_SCALE } from './courseProfile.js';
+export { COURSE_ELEVATION_SCALE } from './courseProfile.js';
 const cache = new WeakMap();
 
 // Le relief utilisé par la simulation est exactement celui des rampes affichées.
@@ -37,10 +37,9 @@ export function courseRelief(course) {
     range ? [[range.start, range.start + range.len]] : []);
   const gradeAt = (d) => {
     const local = localAt(d), s = segmentAt(local);
-    // Les zones de départ, d'arrivée et de tir restent plates.
-    if (!infrastructure.bridges.length || s.kind === 'range' || local <= 150 || local >= lap - 150) return s.grad;
-    const lift = (x) => infrastructure.heightAt(x) - baseHeight(x);
-    return s.grad + (lift(local + 0.5) - lift(local - 0.5)) / COURSE_ELEVATION_SCALE * 100;
+    if (!course.venue) return s.grad;
+    if (s.kind === 'range' || local <= 150 || local >= lap - 150) return 0;
+    return (infrastructure.heightAt(local + 0.5) - infrastructure.heightAt(local - 0.5)) / COURSE_ELEVATION_SCALE * 100;
   };
   const result = { ...infrastructure, samples, gradeAt,
     segmentAt(d, segment = segmentAt(d)) {

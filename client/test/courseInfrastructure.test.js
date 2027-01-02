@@ -48,12 +48,8 @@ for (const venue of Object.keys(VENUE_LAYOUTS)) {
       }
       runner.dist = d + lap;
       const simulated = RaceSim.prototype.segmentFor.call({ course }, runner);
+      assert(simulated.grad <= 25 + 1e-6 && simulated.grad >= -20 - 1e-6, 'pentes physiques bornées, sans masquer le relief');
       assert(Math.abs(simulated.grad - relief.gradeAt(d)) < 1e-8, 'les tours suivants conservent les pentes des rampes');
-    }
-    for (const bridge of relief.bridges.filter((b) => b.lift > 0.1)) {
-      const d = bridge.upper - bridge.halfSpan - bridge.ramp / 2;
-      const initial = course.segments.find((s) => s.lap === 0 && d >= s.start && d < s.start + s.len);
-      assert(Math.abs(relief.gradeAt(d) - initial.grad) > 0.1, 'la montée du pont modifie effectivement la pente');
     }
     assert.equal(points.length, VENUE_LAYOUTS[venue].points.length, 'aucune branche du relevé supprimée');
     for (let i = 0; i < count; i++) for (let j = i + 2; j < count; j++) {
@@ -69,7 +65,10 @@ for (const venue of Object.keys(VENUE_LAYOUTS)) {
     for (const bridge of plan.bridges) {
       assert(plan.heightAt(bridge.upper) - plan.heightAt(bridge.lower) >= 6.49, `${venue}/${type} : passage libre sous le tablier`);
       assert(plan.onBridge(bridge.upper));
-      assert(Number.isFinite(bridge.lift) && bridge.lift < 35, `${venue}/${type} : relief borné`);
+      assert(Number.isFinite(bridge.lift), `${venue}/${type} : relief fini`);
+      const lower = Math.max(...[-1, 0, 1].map((s) => plan.heightAt(bridge.lower + s * bridge.halfSpan)));
+      const upper = Math.min(...[-1, 0, 1].map((s) => plan.heightAt(bridge.upper + s * bridge.halfSpan)));
+      assert(upper - lower >= 6.49, 'dégagement conservé sur toute la largeur du passage');
     }
     for (const d of [0, 75, 150, lap - 150, lap - 75, lap, range.start, range.start + range.len / 2]) {
       assert.equal(plan.heightAt(d), base(d), `${venue}/${type} : départ, arrivée et stade préservés`);
