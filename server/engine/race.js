@@ -516,11 +516,11 @@ export class RaceSim {
     // En descente, la glisse rapproche les vitesses : la note de vitesse
     // compte progressivement moins à mesure que la pente augmente.
     const speedWeight = grad < 0 ? 1 / (1 + -grad * 0.6) : 1;
-    // Référence sur le plat à effort maximal, état neutre et sans vent :
+    // Référence sur le plat à 80 % d'effort, état neutre et sans vent :
     // note 50 → 19 km/h ; note 90 → 27 km/h (interpolation linéaire).
     const effectiveSpeed = 95 + (a.speed - 95) * speedWeight;
     let v = (9 + effectiveSpeed * 0.2) / 3.6;
-    v *= (0.55 + 0.55 * i) / 1.1;
+    v *= (0.55 + 0.55 * i) / (0.55 + 0.55 * 0.8);
     if (grad > 0) v /= 1 + (grad * 0.085 * (1 - a.power / 170));
     else if (grad < 0) v *= Math.min(1.45, 1 + -grad * 0.045);
     const remain = this.total - r.dist;
