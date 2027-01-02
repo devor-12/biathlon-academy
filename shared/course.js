@@ -1,8 +1,10 @@
 import { canonicalVenue, venueLayout } from './venues.js';
+import { separateParallelPassages } from './coursePassages.js';
 
 // Métadonnées communes à la simulation et au rendu, y compris les anciens parcours.
 export const MIN_FINISH_APPROACH = 300;
 export const POST_PENALTY_TIMING_OFFSET = 5;
+const adjustedLayouts = new WeakMap();
 
 export function timingPoints(course, lap = 0) {
   const length = course.total / (course.lapCount || 1);
@@ -64,9 +66,15 @@ export function closeCourse(course) {
 
 export function loopControlPoints(course) {
   const points = venueLayout(course).points;
+  const length = course.lapLen || course.total / (course.lapCount || 1) || 3125;
+  if (!adjustedLayouts.has(points)) adjustedLayouts.set(points, new Map());
+  const cache = adjustedLayouts.get(points);
+  if (cache.has(length)) return cache.get(length).map((point) => [...point]);
   const xs = points.map((p) => p[0]), zs = points.map((p) => p[1]);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
   const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
   const scale = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs));
-  return points.map(([x, z]) => [(x - cx) / scale, (z - cz) / scale]);
+  const adjusted = separateParallelPassages(points.map(([x, z]) => [(x - cx) / scale, (z - cz) / scale]), length);
+  cache.set(length, adjusted);
+  return adjusted.map((point) => [...point]);
 }

@@ -1,3 +1,4 @@
+import { planCourseBridges, createCourseSnow } from '../courseInfrastructure.js';
 import { checkpointStandings } from '../checkpointStandings.js';
 import { pickRaceAthlete, orderChronoBoard, moveRaceAthlete } from '../raceSelection.js';
 import { normalizeShotPlan, shootProgress, visibleShootingTotal, shootingTimeline, retimeShootingSession } from '../shootingPresentation.js';
@@ -379,7 +380,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     camera.updateProjectionMatrix();
     container.dataset.trackLength = String(loopCurve.getLength());
 
-    const elevLocal = (dist: number) => {
+    const baseElevLocal = (dist: number) => {
       let local = ((dist % lapLen) + lapLen) % lapLen;
       // L'extrémité du ruban doit utiliser l'altitude d'arrivée, sans repli artificiel.
       if (dist > 0 && Math.abs(local) < 1e-7) local = lapLen;
@@ -394,7 +395,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const rel = Math.max(0, Math.min(segment.len, local - segment.start));
       return (segment.elev + rel * segment.grad / 100) * ELEV_SCALE;
     };
-    const elevAt = (dist: number) => elevLocal(dist);
 
     // L'origine des plans est le pas de tir : aligner le stade du plan sur le tapis.
     const rangeSegment = lapSegs.find((s) => s.kind === 'range');
@@ -411,6 +411,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       return t;
     };
     const normalOf = (t: THREE.Vector3) => new THREE.Vector3(t.z, 0, -t.x);
+    const infrastructureCount = Math.ceil(lapLen / 4);
+    const infrastructureSamples = Array.from({ length: infrastructureCount + 1 }, (_, i) => {
+      const d = lapLen * i / infrastructureCount, p = pointAtU(d / lapLen);
+      return { x: p.x, z: p.z, d };
+    });
+    const infrastructure = planCourseBridges(infrastructureSamples, lapLen, baseElevLocal, TRACK_HALF,
+      rangeSegment ? [[rangeSegment.start, rangeSegment.start + rangeSegment.len]] : []);
+    const elevLocal = infrastructure.heightAt;
+    const elevAt = elevLocal;
+    container.dataset.bridges = String(infrastructure.bridges.length);
+
 
     // --- Rubans de piste et tapis de neige du circuit principal (une boucle visuelle, N tours logiques) ---
     const pushTri = (arr: number[], carr: number[], c: THREE.Color, a: number[], b: number[], d: number[]) => {
@@ -445,26 +456,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
         });
       }
     }
-
-    // Largeur du tapis de neige : elle comble l'espace entre les portions
-    // parallèles de la boucle sans jamais dépasser la moitié de leur écart.
-    let minLoopSeparation = Infinity;
-    {
-      const count = 360;
-      const samples: THREE.Vector3[] = [];
-      for (let i = 0; i < count; i++) samples.push(loopCurve.getPointAt(i / count));
-      const minIndexGap = 24;
-      for (let i = 0; i < count; i++) {
-        for (let j = i + minIndexGap; j < count; j++) {
-          if (count - (j - i) < minIndexGap) continue;
-          const d = Math.hypot(samples[i].x - samples[j].x, samples[i].z - samples[j].z);
-          if (d < minLoopSeparation) minLoopSeparation = d;
-        }
-      }
-    }
-    const snowHalfWidth = Number.isFinite(minLoopSeparation)
-      ? Math.min(TRACK_HALF + 18, Math.max(TRACK_HALF + 2.1, minLoopSeparation * 0.505))
-      : TRACK_HALF + 4;
 
     const snowBase = new THREE.Color('#f1f5f9');
     const trackColorCache = new Map<string, THREE.Color>();
@@ -515,7 +506,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
           const b1 = [smp.p1.x + smp.n1.x * band.to, y1, smp.p1.z + smp.n1.z * band.to];
           pushQuad(topPos, topCol, c, a0, b0, b1, a1);
         }
-        if (wall && wallColor) {
+        if (wall && wallColor && !infrastructure.onBridge((smp.d0 + smp.d1) / 2)) {
           for (const side of [1, -1]) {
             const a0 = [smp.p0.x + smp.n0.x * side * wall.halfWidth, y0, smp.p0.z + smp.n0.z * side * wall.halfWidth];
             const a1 = [smp.p1.x + smp.n1.x * side * wall.halfWidth, y1, smp.p1.z + smp.n1.z * side * wall.halfWidth];
@@ -543,125 +534,6 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       ],
       0.14,
     );
-
-    // --- Tapis de neige du parcours : il comble l'espace entre les pistes et
-    // reste délimité par un liseré. Dans les virages serrés, le côté intérieur
-    // est réduit pour ne pas se replier sur lui-même (le côté extérieur garde
-    // toute sa largeur). ---
-    const sampleCount = ribbonSamples.length;
-    const sampleCenters = ribbonSamples.map((smp) => new THREE.Vector3(
-      (smp.p0.x + smp.p1.x) / 2, 0, (smp.p0.z + smp.p1.z) / 2,
-    ));
-    // Chaque portion du tapis s'élargit selon l'écart local avec les autres
-    // passages du circuit, sans jamais les recouvrir. Un lissage par le bas
-    // adoucit les transitions sans dépasser la largeur sûre.
-    const snowRefStep = Math.max(1, Math.round(sampleCount / Math.max(1, Math.round(lapLen / 5))));
-    const snowRefs: { x: number; z: number; d: number }[] = [];
-    for (let i = 0; i < sampleCount; i += snowRefStep) {
-      snowRefs.push({
-        x: sampleCenters[i].x, z: sampleCenters[i].z,
-        d: Math.max(0, Math.min(lapLen, ribbonSamples[i].d0 || 0)),
-      });
-    }
-    const rawSnowHalf = ribbonSamples.map((smp, i) => {
-      const di = Math.max(0, Math.min(lapLen, smp.d0 || 0));
-      let nearestSq = Infinity;
-      for (const ref of snowRefs) {
-        const gap = Math.abs(di - ref.d);
-        if (Math.min(gap, lapLen - gap) < 50) continue;
-        const dx = sampleCenters[i].x - ref.x;
-        const dz = sampleCenters[i].z - ref.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < nearestSq) nearestSq = distSq;
-      }
-      const nearest = Math.sqrt(nearestSq);
-      const safe = Number.isFinite(nearest)
-        ? Math.min(TRACK_HALF + 18, Math.max(TRACK_HALF + 2.1, nearest * 0.505))
-        : snowHalfWidth;
-      return safe;
-    });
-    const smoothSnowHalf = (values: number[], radius: number) => values.map((value, i) => {
-      let sum = 0;
-      for (let k = -radius; k <= radius; k++) sum += values[(i + k + sampleCount) % sampleCount];
-      return Math.min(value, sum / (radius * 2 + 1));
-    });
-    let sampleSnowHalf = rawSnowHalf;
-    for (let pass = 0; pass < 2; pass++) sampleSnowHalf = smoothSnowHalf(sampleSnowHalf, 5);
-    const snowCaps = ribbonSamples.map((_, i) => {
-      const prev = sampleCenters[(i - 1 + sampleCount) % sampleCount];
-      const cur = sampleCenters[i];
-      const next = sampleCenters[(i + 1) % sampleCount];
-      const ax = cur.x - prev.x;
-      const az = cur.z - prev.z;
-      const bx = next.x - cur.x;
-      const bz = next.z - cur.z;
-      const cross = ax * bz - az * bx;
-      const area2 = Math.abs(cross);
-      const ab = Math.hypot(ax, az);
-      const bc = Math.hypot(bx, bz);
-      const ac = Math.hypot(next.x - prev.x, next.z - prev.z);
-      const radius = area2 > 1e-9 ? (ab * bc * ac) / (2 * area2) : Infinity;
-      const target = sampleSnowHalf[i];
-      const safe = Number.isFinite(radius) ? Math.min(target, radius * 0.82) : target;
-      // Le centre de courbure se trouve du côté -n si le virage tourne vers
-      // +n (cross > 0), et inversement.
-      return { plus: cross < 0 ? safe : target, minus: cross > 0 ? safe : target };
-    });
-    const snowBounds = ribbonSamples.map((_, i) => {
-      const prev = snowCaps[(i - 1 + sampleCount) % sampleCount];
-      const cur = snowCaps[i];
-      return { plus: Math.min(prev.plus, cur.plus), minus: Math.min(prev.minus, cur.minus) };
-    });
-    let snowMaxHalfWidth = TRACK_HALF + 2.1;
-    for (const width of snowBounds) {
-      snowMaxHalfWidth = Math.max(snowMaxHalfWidth, width.plus, width.minus);
-    }
-    const snowTopPos: number[] = [];
-    const snowTopCol: number[] = [];
-    const snowWallPos: number[] = [];
-    const snowWallCol: number[] = [];
-    const snowLinePos: number[] = [];
-    const snowLineCol: number[] = [];
-    const snowTopColor = new THREE.Color('#e8f1fb');
-    const snowWallColor = new THREE.Color('#b8c9de');
-    const snowLineColor = new THREE.Color('#2b5ea8');
-    for (let i = 0; i < sampleCount; i++) {
-      const smp = ribbonSamples[i];
-      const w0 = snowBounds[i];
-      const w1 = snowBounds[(i + 1) % sampleCount];
-      const s0 = elevLocal(smp.d0);
-      const s1 = elevLocal(smp.d1);
-      const y0 = s0 - 0.18;
-      const y1 = s1 - 0.18;
-      const plus0 = [smp.p0.x + smp.n0.x * w0.plus, y0, smp.p0.z + smp.n0.z * w0.plus];
-      const minus0 = [smp.p0.x - smp.n0.x * w0.minus, y0, smp.p0.z - smp.n0.z * w0.minus];
-      const plus1 = [smp.p1.x + smp.n1.x * w1.plus, y1, smp.p1.z + smp.n1.z * w1.plus];
-      const minus1 = [smp.p1.x - smp.n1.x * w1.minus, y1, smp.p1.z - smp.n1.z * w1.minus];
-      pushQuad(snowTopPos, snowTopCol, snowTopColor, plus0, minus0, minus1, plus1);
-      for (const [edge0, edge1] of [[plus0, plus1], [minus0, minus1]] as number[][][]) {
-        const b0 = [edge0[0], edge0[1] - 2.2, edge0[2]];
-        const b1 = [edge1[0], edge1[1] - 2.2, edge1[2]];
-        pushQuad(snowWallPos, snowWallCol, snowWallColor, edge0, edge1, b1, b0);
-      }
-      const ly0 = s0 - 0.12;
-      const ly1 = s1 - 0.12;
-      for (const side of [1, -1]) {
-        const ww0 = side > 0 ? w0.plus : w0.minus;
-        const ww1 = side > 0 ? w1.plus : w1.minus;
-        const in0 = Math.max(0, ww0 - 0.4);
-        const out0 = ww0 + 0.06;
-        const in1 = Math.max(0, ww1 - 0.4);
-        const out1 = ww1 + 0.06;
-        const a0 = [smp.p0.x + smp.n0.x * side * in0, ly0, smp.p0.z + smp.n0.z * side * in0];
-        const b0 = [smp.p0.x + smp.n0.x * side * out0, ly0, smp.p0.z + smp.n0.z * side * out0];
-        const a1 = [smp.p1.x + smp.n1.x * side * in1, ly1, smp.p1.z + smp.n1.z * side * in1];
-        const b1 = [smp.p1.x + smp.n1.x * side * out1, ly1, smp.p1.z + smp.n1.z * side * out1];
-        pushQuad(snowLinePos, snowLineCol, snowLineColor, a0, b0, b1, a1);
-      }
-    }
-    addVertexMesh(snowTopPos, snowTopCol, 0.88);
-    addVertexMesh(snowWallPos, snowWallCol, 0.95);
-    addVertexMesh(snowLinePos, snowLineCol, 0.85);
 
     // --- Pas de tir : un poste distinct par tir de la course (2, 4 ou 8 en relais) ---
     const isRelay = course.type === 'relay';
@@ -885,6 +757,88 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
 
     // Cadrer les tapis eux-mêmes : les longs accès réduisaient les postes à
     // quelques pixels en portrait. La boucle garde sa propre emprise complète.
+    const snowSamples = infrastructureSamples.map((sample) => ({ x: sample.x, z: sample.z, y: elevLocal(sample.d) }));
+    for (const station of rangeStations) for (const path of [station.approach, station.departure]) {
+      for (const p of path.getSpacedPoints(20)) snowSamples.push({ x: p.x, z: p.z, y: p.y });
+    }
+    if (penaltyCurve) for (const p of penaltyCurve.getSpacedPoints(80)) snowSamples.push({ x: p.x, z: p.z, y: penaltyY });
+    const snow = createCourseSnow(snowSamples, TRACK_HALF);
+    // Un massif enneigé plein relie toutes les branches, y compris les espaces
+    // intérieurs des anciennes boucles. Le sol reste sous le passage inférieur.
+    const addSolidMesh = (positions: number[], color: string) => {
+      const c = new THREE.Color(color), colors: number[] = [];
+      for (let i = 0; i < positions.length; i += 3) colors.push(c.r, c.g, c.b);
+      addVertexMesh(positions, colors, 0.94);
+    };
+    addSolidMesh(snow.top, '#e8f1fb');
+    addSolidMesh(snow.walls, '#b8c9de');
+    const snowMaxHalfWidth = TRACK_HALF + 2.2;
+    const shoulders: number[] = [];
+    const shoulderColor: number[] = [];
+    const shoulderTint = new THREE.Color('#e8f1fb');
+    for (const sample of ribbonSamples) {
+      if (infrastructure.onBridge((sample.d0 + sample.d1) / 2)) continue;
+      for (const side of [-1, 1]) {
+        const edge = (p: THREE.Vector3, n: THREE.Vector3, d: number, outer: boolean) => {
+          const width = outer ? snowMaxHalfWidth : TRACK_HALF;
+          const x = p.x + n.x * side * width, z = p.z + n.z * side * width;
+          return [x, outer ? snow.heightAt(x, z) : elevLocal(d) - 0.12, z];
+        };
+        pushQuad(shoulders, shoulderColor, shoulderTint,
+          edge(sample.p0, sample.n0, sample.d0, false), edge(sample.p1, sample.n1, sample.d1, false),
+          edge(sample.p1, sample.n1, sample.d1, true), edge(sample.p0, sample.n0, sample.d0, true));
+      }
+    }
+    addVertexMesh(shoulders, shoulderColor, 0.94);
+
+    // Ponts : tablier mince, garde-corps et piles placées hors du passage bas.
+    const bridgeMaterial = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.8 });
+    for (const bridge of infrastructure.bridges) {
+      const steps = Math.max(12, Math.ceil(bridge.halfSpan));
+      const deck: number[] = [], deckColors: number[] = [];
+      const deckColor = new THREE.Color('#475569');
+      const rails: THREE.Vector3[][] = [[], []];
+      for (let i = 0; i <= steps; i++) {
+        const d = bridge.upper - bridge.halfSpan + 2 * bridge.halfSpan * i / steps;
+        const p = pointAtU(d / lapLen), n = normalOf(tangentAtU(d / lapLen)), y = elevLocal(d);
+        for (const [index, side] of [-1, 1].entries()) {
+          rails[index].push(new THREE.Vector3(p.x + n.x * side * (TRACK_HALF + 0.1), y + 1.05, p.z + n.z * side * (TRACK_HALF + 0.1)));
+          if (i % 4 === 0 || i === steps) {
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.1, 5), bridgeMaterial);
+            post.position.copy(rails[index][rails[index].length - 1]); post.position.y -= 0.5;
+            scene.add(post);
+          }
+        }
+        if (i > 0) {
+          const previousD = d - 2 * bridge.halfSpan / steps;
+          const q = pointAtU(previousD / lapLen), m = normalOf(tangentAtU(previousD / lapLen));
+          const corners = [[q, m, previousD, -1], [q, m, previousD, 1], [p, n, d, 1], [p, n, d, -1]] as const;
+          const bottom = corners.map(([c, normal, at, side]) => [c.x + normal.x * side * TRACK_HALF, elevLocal(at) - 0.55, c.z + normal.z * side * TRACK_HALF]);
+          pushQuad(deck, deckColors, deckColor, bottom[0], bottom[1], bottom[2], bottom[3]);
+          for (const [a, b] of [[0, 3], [1, 2]]) {
+            const topA = [...bottom[a]], topB = [...bottom[b]]; topA[1] += 0.55; topB[1] += 0.55;
+            pushQuad(deck, deckColors, deckColor, bottom[a], bottom[b], topB, topA);
+          }
+        }
+      }
+      addVertexMesh(deck, deckColors, 0.85);
+      for (const rail of rails) scene.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rail), steps, 0.1, 5, false), bridgeMaterial));
+      for (const direction of [-1, 1]) for (const side of [-1, 1]) {
+        const d = bridge.upper + direction * bridge.halfSpan;
+        const p = pointAtU(d / lapLen), n = normalOf(tangentAtU(d / lapLen));
+        const x = p.x + n.x * side * (TRACK_HALF - 0.6), z = p.z + n.z * side * (TRACK_HALF - 0.6);
+        const obstructsTrack = infrastructureSamples.some((sample) => {
+          const gap = Math.abs(sample.d - d) % lapLen;
+          return Math.min(gap, lapLen - gap) > 40 && Math.hypot(sample.x - x, sample.z - z) < TRACK_HALF + 1;
+        });
+        if (obstructsTrack) continue;
+        const top = elevLocal(d) - 0.6, bottom = snow.heightAt(x, z);
+        if (top <= bottom) continue;
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.7, top - bottom, 0.7), bridgeMaterial);
+        pillar.position.set(x, (top + bottom) / 2, z); scene.add(pillar);
+      }
+    }
+
     const rangeBounds = new THREE.Box3();
     for (const station of rangeStations) {
       rangeBounds.expandByPoint(new THREE.Vector3(station.cx - 5, station.baseY, station.cz - 5));
@@ -929,15 +883,17 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       bar.rotation.y = Math.atan2(n.x, n.z);
       scene.add(bar);
     };
-    addGate(0, '#22d3ee');
+    addGate((infrastructure.gateDistance(0) ?? 0) / lapLen, '#22d3ee');
     for (const point of timingPoints(displayCourse)) {
-      const u = point.local / lapLen;
+      const gateLocal = infrastructure.gateDistance(point.local);
+      if (gateLocal == null) continue;
+      const u = gateLocal / lapLen;
       if (point.point !== 5) addGate(u, '#a78bfa');
       const p = pointAtU(u);
       const label = makeLabel(`⏱ INTER ${point.point}/5${point.point === 5 ? ' · ARRIVÉE / TOUR' : ''} · ${Math.round(point.local)} m`, false, {
         fontSize: 32, bg: 'rgba(46,16,101,0.94)', fg: '#ede9fe', border: '#a78bfa',
       });
-      label.position.set(p.x, elevLocal(point.local) + 7, p.z);
+      label.position.set(p.x, elevLocal(gateLocal) + 7, p.z);
       label.scale.set(15, 3.75, 1);
       scene.add(label);
     }
@@ -1095,7 +1051,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const off = side * (snowMaxHalfWidth + 2.2 + rnd() * 16);
       const x = p.x + n.x * off;
       const z = p.z + n.z * off;
-      const y = elevLocal(u * lapLen) - 0.2;
+      const y = snow.heightAt(x, z);
       const sc = 0.8 + rnd() * 0.8;
       if (!sceneryPositionIsClear(x, z, 0.95 * sc, sceneryPaths, sceneryAreas)) continue;
       const trunk = new THREE.Mesh(trunkGeo, trunkMat);
