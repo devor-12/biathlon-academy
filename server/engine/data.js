@@ -154,9 +154,9 @@ export const POINTS_TABLE = [
 ];
 
 export const DIVISION_RULES = {
-  1: { min: 8, max: 20, starters: 5, label: 'Division 1' },
-  2: { min: 6, max: 10, starters: 4, label: 'Division 2' },
-  3: { min: 4, max: 8, starters: 3, label: 'Division 3' },
+  1: { min: 8, max: 20, starters: 5, registrationLimit: 5, label: 'Division 1' },
+  2: { min: 6, max: 10, starters: 4, registrationLimit: 4, label: 'Division 2' },
+  3: { min: 4, max: 8, starters: 3, registrationLimit: 3, label: 'Division 3' },
 };
 
 export const DIVISIONS = [1, 2, 3];
@@ -371,6 +371,15 @@ export const INFRA_DEFAULT = { training: 1, shooting: 1, gym: 1, recovery: 1, ac
 export const BUDGET_BY_DIVISION = { 1: 260000, 2: 130000, 3: 65000 };
 export const LEVEL_BY_DIVISION = { 1: 0.72, 2: 0.5, 3: 0.3 };
 
+// Niveaux de départ des infrastructures selon la division. Les clubs de D1 et D2
+// disposent déjà d'installations partiellement développées, mais jamais du
+// niveau maximum, afin de conserver une marge de progression.
+export const INITIAL_INFRA_RANGES = {
+  1: { training: [3, 4], shooting: [3, 4], gym: [3, 4], recovery: [3, 4], academy: [1, 3] },
+  2: { training: [2, 3], shooting: [2, 3], gym: [2, 3], recovery: [2, 3], academy: [1, 2] },
+  3: { training: [1, 1], shooting: [1, 1], gym: [1, 1], recovery: [1, 1], academy: [0, 0] },
+};
+
 const COUNTRIES_RAW = [
   {
     code: 'FRA',
@@ -395,13 +404,24 @@ const COUNTRIES_RAW = [
       'Benoît', 'Florian', 'Damien', 'Yann', 'Gaël', 'Mathieu', 'Alexis', 'Ronan', 'Thibault', 'Kévin', 'Sylvain', 'Aurélien',
     ],
     lastNames: [
-      'Martin', 'Bernard', 'Dubois', 'Thomas', 'Robert', 'Richard', 'Petit', 'Durand', 'Leroy', 'Moreau', 'Simon',
-      'Laurent', 'Lefebvre', 'Michel', 'Garcia', 'David', 'Bertrand', 'Roux', 'Vincent', 'Fournier', 'Morel', 'Girard',
-      'André', 'Mercier', 'Dupont', 'Lambert', 'Bonnet', 'François', 'Martinez', 'Legrand', 'Garnier', 'Faure',
-      'Rousseau', 'Blanc', 'Guérin', 'Muller', 'Henry', 'Roussel', 'Nicolas', 'Perrin', 'Morin', 'Mathieu', 'Gauthier',
-      'Dumont', 'Lopez', 'Fontaine', 'Chevalier', 'Robin', 'Masson', 'Sanchez', 'Gérard', 'Boyer', 'Denis', 'Lemaire',
-      'Duval', 'Joly', 'Gautier', 'Roger', 'Roche', 'Roy', 'Noël', 'Meyer', 'Meunier', 'Marchand', 'Dufour', 'Blanchard',
-      'Barbier', 'Brun', 'Dumas', 'Brunet', 'Schmitt', 'Colin', 'Humbert', 'Lemoine', 'Dupré', 'Poirier', 'Charpentier',
+      'Martin', 'Bernard', 'Dubois', 'Thomas', 'Robert', 'Richard', 'Petit', 'Durand', 'Leroy', 'Moreau',
+      'Simon', 'Laurent', 'Lefebvre', 'Michel', 'Garcia', 'David', 'Bertrand', 'Roux', 'Vincent',
+      'Fournier', 'Morel', 'Girard', 'André', 'Mercier', 'Dupont', 'Lambert', 'Bonnet', 'François',
+      'Martinez', 'Legrand', 'Garnier', 'Faure', 'Rousseau', 'Blanc', 'Guérin', 'Muller', 'Henry',
+      'Roussel', 'Nicolas', 'Perrin', 'Morin', 'Mathieu', 'Gauthier', 'Dumont', 'Lopez', 'Fontaine',
+      'Chevalier', 'Robin', 'Masson', 'Sanchez', 'Gérard', 'Boyer', 'Denis', 'Lemaire', 'Duval', 'Joly',
+      'Gautier', 'Roger', 'Roche', 'Roy', 'Noël', 'Meyer', 'Meunier', 'Marchand', 'Dufour', 'Blanchard',
+      'Barbier', 'Brun', 'Dumas', 'Brunet', 'Schmitt', 'Colin', 'Humbert', 'Lemoine', 'Dupré', 'Poirier',
+      'Charpentier', 'Gaillard', 'Chevallier', 'Bertin', 'Lacroix', 'Boucher', 'Caron', 'Picard',
+      'Baron', 'Leroux', 'Vidal', 'Rivière', 'Renard', 'Lucas', 'Brunel', 'Delorme', 'Arnaud', 'Benoit',
+      'Chauvin', 'Cordier', 'Delaunay', 'Duhamel', 'Dupuis', 'Ferrand', 'Fouquet', 'Galli', 'Gaudin',
+      'Giraud', 'Guerin', 'Hamon', 'Hervé', 'Joubert', 'Lamy', 'Langlois', 'Laporte', 'Leclerc',
+      'Lecomte', 'Leduc', 'Lefèvre', 'Lévêque', 'Marchal', 'Marin', 'Marquis', 'Maurin', 'Ménard',
+      'Millet', 'Morvan', 'Moulin', 'Nadal', 'Naudin', 'Neveu', 'Olivier', 'Paris', 'Pascal', 'Payet',
+      'Pelletier', 'Perez', 'Perrier', 'Perrot', 'Pichon', 'Pons', 'Prévost', 'Raymond', 'Régis',
+      'Renaud', 'Rey', 'Rue', 'Sadoul', 'Salmon', 'Samson', 'Sauvage', 'Séguy', 'Tessier', 'Thibault',
+      'Thuillier', 'Torres', 'Toussaint', 'Valentin', 'Vasseur', 'Verdier', 'Vernet', 'Vial', 'Vigneron',
+      'Villa', 'Weber',
     ],
     sponsors: [
       'Banque des Alpes', 'Énergie Verte', 'Fromagerie du Mont', 'Caisse du Skieur', 'AeroNord', 'Optique Savoie',
@@ -439,7 +459,7 @@ const COUNTRIES_RAW = [
       'Friedrich', 'Keller', 'Günther', 'Frank', 'Berger', 'Winkler', 'Roth', 'Beck', 'Lorenz', 'Baumann', 'Franke',
       'Albrecht', 'Schuster', 'Ludwig', 'Böhm', 'Winter', 'Kraus', 'Schumacher', 'Krämer', 'Vogt', 'Stein', 'Jäger', 'Otto',
       'Sommer', 'Groß', 'Seidel', 'Heinrich', 'Brandt', 'Haas', 'Schreiber', 'Graf', 'Schulze', 'Dietrich', 'Ziegler',
-    ],
+      'Adler', 'Bachmann', 'Bayer', 'Berg', 'Bernhardt', 'Binder', 'Breuer', 'Bruckner', 'Buchner', 'Bürger', 'Busch', 'Dörfler', 'Eberhardt', 'Eckert', 'Engel', 'Ernst', 'Fiedler', 'Fink', 'Fleischer', 'Frey', 'Gärtner', 'Geiger', 'Gerber', 'Glaser', 'Götz', 'Hamm', 'Hauser', 'Hein', 'Hellmann', 'Henkel', 'Herrmann', 'Hes', 'Hildebrandt', 'Hiller', 'Horn', 'Hübner', 'Jansen', 'John', 'Kappel', 'Kaufmann', 'Kern', 'Kessler', 'Kirchner', 'Klinger', 'Klose', 'Knoll', 'Kramer', 'Krell', 'Kühn', 'Kuhn', 'Lenz', 'Lutz', 'Maier', 'Mann', 'Marquardt', 'Martin', 'Mayer', 'Meissner', 'Merkel', 'Michael', 'Michel', 'Naumann', 'Neumeier', 'Noll', 'Nowak', 'Ortmann', 'Pabst', 'Pape', 'Pfeiffer', 'Pohl', 'Preuß', 'Rau', 'Reinhardt', 'Riedel', 'Ritter', 'Rupp', 'Sauer', 'Schaller', 'Schenk', 'Scherer', 'Seifert', 'Simon', 'Sonnenschein', 'Specht', 'Stark', 'Steiner', 'Stephan', 'Stoll', 'Strauß', 'Thiele', 'Thomas', 'Ulrich', 'Voigt', 'Walter', 'Wegner', 'Wehner', 'Wendt', 'Westphal', 'Wirth', 'Wolff', 'Zimmer'],
     sponsors: [
       'Alpenbank', 'SchneeTechnik GmbH', 'AutoBavaria', 'EnergieWerk', 'SportNahrung', 'KälteTechnik', 'BergVersicherung',
       'Hotellerie Süd', 'Präzision Optik', 'Wald & Holz', 'NordSki AG', 'Stadtwerke Oberhof',
@@ -474,7 +494,7 @@ const COUNTRIES_RAW = [
       'Nyhus', 'Rønning', 'Sandvik', 'Skoglund', 'Sletten', 'Storli', 'Tangen', 'Tveit', 'Ulvang', 'Viken', 'Ødegård',
       'Aamodt', 'Berge', 'Christiansen', 'Danielsen', 'Fredriksen', 'Gjertsen', 'Hauge', 'Isaksen', 'Jansen',
       'Kristoffersen', 'Løken', 'Mikkelsen', 'Nordby', 'Paulsen', 'Ruud', 'Schjølberg', 'Solheim', 'Thoresen', 'Vik',
-    ],
+      'Aalborg', 'Aanstad', 'Aasen', 'Arnesen', 'Bakke', 'Bakker', 'Berntsen', 'Bjerkan', 'Blom', 'Borge', 'Brakstad', 'Brevik', 'Bru', 'Brustad', 'Bye', 'Bøe', 'Carlsen', 'Christensen', 'Eid', 'Ek', 'Eliassen', 'Ellingsen', 'Evensen', 'Fjell', 'Foss', 'Furuseth', 'Gran', 'Gulbrandsen', 'Haga', 'Harestad', 'Haugland', 'Helland', 'Henriksen', 'Hermansen', 'Hildebrand', 'Holmen', 'Holte', 'Hovland', 'Husby', 'Høglund', 'Kaspersen', 'Kildahl', 'Kjær', 'Knutson', 'Kolstad', 'Krag', 'Kristensen', 'Lasse', 'Lind', 'Lydersen', 'Madsen', 'Magnussen', 'Martinsen', 'Myklebust', 'Nordhagen', 'Rasmussen', 'Reiten', 'Riis', 'Rydland', 'Sand', 'Simonsen', 'Sivertsen', 'Skjær', 'Solvang', 'Stensrud', 'Stokke', 'Strøm', 'Sund', 'Sunde', 'Tobiassen', 'Torgersen', 'Vinje', 'Vold', 'Wold', 'Øen', 'Østby'],
     sponsors: [
       'Fjordbank', 'Nordlys Energi', 'SkiUtstyr AS', 'VinterForsikring', 'Havbruk Norge', 'TindeRåd', 'PolarTeknikk',
       'Vestland Kraft', 'Ski Transport', 'Fjellhotell', 'Snøsikker', 'Langrenn & Co',

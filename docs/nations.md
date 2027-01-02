@@ -19,6 +19,12 @@ de la nationalité de l’athlète, y compris pour les recrues étrangères. Cha
 possède trois divisions de vingt clubs, ses propres noms, villes et sponsors.
 Les compétitions nationales utilisent le calendrier de circuits documentés existant.
 
+Les nouveaux effectifs de D1 utilisent un profil élite distinct : la majorité des
+athlètes dépasse 75 en moyenne sur les skis et 80 au tir. Les meilleurs approchent
+90 sur les skis et 90–95 au tir, avec des écarts entre clubs, pays et spécialités.
+Les notes et potentiels restent plafonnés à 95. Ce réglage s'applique à la génération,
+sans relever automatiquement les caractéristiques des athlètes déjà présents.
+
 ## Choix de club et Mondiaux
 
 La page de sélection donne la moyenne des titulaires (les meilleurs coureurs selon

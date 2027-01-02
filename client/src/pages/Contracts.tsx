@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { Bar, OverallBadge, useMeta } from '../ui';
-import { attrColor, euro } from '../util';
+import { euro } from '../util';
 
 export default function Contracts({ ctx }: { ctx: any }) {
   const meta = useMeta();

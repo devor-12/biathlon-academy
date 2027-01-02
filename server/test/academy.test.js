@@ -8,7 +8,7 @@ const percentile = (values, fraction) => [...values].sort((a, b) => a - b)[Math.
 for (const country of COUNTRIES) {
   const professionals = (division) => Array.from({ length: 1000 }, (_, i) => {
     const rng = createRng(i + 1);
-    return ratingOf(generateAthlete(rng, { country: country.code,
+    return ratingOf(generateAthlete(rng, { country: country.code, division,
       level: LEVEL_BY_DIVISION[division] + .1 - rng.int(0, 19) * .01, age: rng.int(21, 33) }).attrs);
   });
   const division3 = professionals(3), division1 = professionals(1), cohorts = [];
@@ -33,7 +33,7 @@ for (const country of COUNTRIES) {
 }
 const ranked = [...COUNTRIES].sort((a, b) => a.strength.rank - b.strength.rank);
 const means = ranked.map((country) => mean(Array.from({ length: 1000 }, (_, i) =>
-  ratingOf(generateAthlete(createRng(i + 1), { country: country.code, level: .72, age: 26 }).attrs))));
+  ratingOf(generateAthlete(createRng(i + 1), { country: country.code, division: 1, level: .72, age: 26 }).attrs))));
 assert(means.every((value, i) => !i || means[i - 1] > value), 'les moyennes nationales suivent la hiérarchie IBU');
 for (const level of [1, 5]) {
   const norway = generateAcademyAthlete(createRng(42), { academyLevel: level, country: 'NOR' });

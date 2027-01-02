@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import React, { createContext, useContext, useEffect } from 'react';
-import { attrColor, overallColor, overallColor as oc } from './util';
+import { stateColor, overallColor, overallColor as oc } from './util';
 
 export const MetaCtx = createContext<any>(null);
 export const useMeta = () => useContext(MetaCtx);
@@ -75,9 +75,9 @@ export function StatBar({ label, value, max = 100, color, suffix, note }: { labe
     <div className="statbar">
       <div className="statbar-top">
         <span>{label}</span>
-        <strong style={{ color: color || attrColor((value / max) * 100) }}>{Math.round(value * 10) / 10}{suffix || ''}</strong>
+        <strong style={{ color: color || stateColor((value / max) * 100) }}>{Math.round(value * 10) / 10}{suffix || ''}</strong>
       </div>
-      <Bar value={value} max={max} color={color || attrColor((value / max) * 100)} height={7} />
+      <Bar value={value} max={max} color={color || stateColor((value / max) * 100)} height={7} />
       {note && <div className="statbar-note">{note}</div>}
     </div>
   );

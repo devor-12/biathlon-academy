@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { Loading, StatusBadge, useMeta } from '../ui';
+import { Loading, Modal, StatusBadge, useMeta } from '../ui';
 import { PHASE_LABEL } from '../util';
 
 export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (gameId: string) => void; onLogout: () => void }) {
@@ -12,6 +12,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
   const [joinCode, setJoinCode] = useState('');
   const [busy, setBusy] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
   const timer = useRef<any>(null);
 
   async function load(silent = false) {
@@ -70,7 +71,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
   }
 
   async function removeGame(g: any) {
-    if (!confirm(`Supprimer définitivement la partie « ${g.name} » ? Toutes ses équipes, athlètes et courses seront effacés.`)) return;
+    if (busy) return;
     setError('');
     setMsg('');
     setBusy('del-' + g.id);
@@ -79,6 +80,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
       if (localStorage.getItem('ba_last_game') === g.id) localStorage.removeItem('ba_last_game');
       if (localStorage.getItem('ba_game') === g.id) localStorage.removeItem('ba_game');
       setGames((prev) => (prev ? prev.filter((x) => x.id !== g.id) : prev));
+      setDeleteTarget(null);
       setMsg(`🗑 Partie « ${g.name} » supprimée.`);
       load(true);
     } catch (err: any) {
@@ -134,7 +136,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
             <div>
               <strong>Nouvelle partie</strong>
               <p className="muted small">
-                180 clubs, plus de 1 200 athlètes, 3 pays (France, Allemagne, Norvège) et 30 étapes sur 15 semaines par saison sont générés.
+                600 clubs répartis entre 10 pays, 24 étapes de championnat et 8 étapes de Mondiaux pour les clubs qualifiés sont générés.
               </p>
             </div>
             <div className="create-row">
@@ -167,6 +169,7 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
                       <span className="mono code-pill">{g.code}</span>
                       <StatusBadge status={g.phase} />
                       <span className="muted small">Saison {g.season}</span>
+                      {g.isOwner && <span className="muted small">Votre partie</span>}
                     </div>
                   </div>
                   <div className="game-players-count">
@@ -202,18 +205,19 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
                   ) : (
                     <span className="muted small">Aucune équipe choisie</span>
                   )}
-                  <div className="row gap-sm">
+                  <div className="game-card-actions">
                     {g.isOwner && (
                       <button
                         className="btn btn-danger btn-sm"
-                        disabled={busy === 'del-' + g.id}
+                        disabled={!!busy}
                         title="Supprimer cette partie et toutes ses données"
-                        onClick={() => removeGame(g)}
+                        aria-label={`Supprimer la partie ${g.name}`}
+                        onClick={() => { setError(''); setDeleteTarget(g); }}
                       >
                         {busy === 'del-' + g.id ? 'Suppression…' : '🗑 Supprimer'}
                       </button>
                     )}
-                    <button className="btn btn-primary" onClick={() => enter(g)}>
+                    <button className="btn btn-primary" disabled={!!busy} onClick={() => enter(g)}>
                       {g.myTeam || g.isOwner ? 'Entrer' : 'Rejoindre'}
                     </button>
                   </div>
@@ -223,6 +227,18 @@ export default function Lobby({ user, onOpen, onLogout }: { user: any; onOpen: (
           </div>
         )}
       </main>
+      {deleteTarget && <Modal title="Supprimer la partie"
+        onClose={() => { if (!busy) setDeleteTarget(null); }}
+        footer={<div className="row gap-sm">
+          <button className="btn btn-secondary" disabled={!!busy} onClick={() => setDeleteTarget(null)}>Annuler</button>
+          <button className="btn btn-danger" disabled={!!busy} onClick={() => removeGame(deleteTarget)}>
+            {busy === 'del-' + deleteTarget.id ? 'Suppression…' : 'Supprimer définitivement'}
+          </button>
+        </div>}>
+        <p>Supprimer définitivement la partie « <strong>{deleteTarget.name}</strong> » ?</p>
+        <p className="muted small">Toutes ses équipes, athlètes, courses et résultats seront effacés pour tous les joueurs.</p>
+        {error && <div className="alert alert-error" role="alert">{error}</div>}
+      </Modal>}
     </div>
   );
 }

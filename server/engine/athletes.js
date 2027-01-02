@@ -105,6 +105,30 @@ export function teamStatuses(athletes) {
   return map;
 }
 
+function lastNameKey(country, name) {
+  return `${country}:${name}`;
+}
+
+// Évite de répéter le même nom de famille dans une équipe et répartit les
+// noms les moins utilisés de la partie. Sans contexte (génération isolée),
+// conserve un tirage uniforme déterministe.
+function pickLastName(rng, country, c, opts) {
+  const names = c.lastNames;
+  const excluded = opts.excludedLastNames;
+  let pool = excluded?.size ? names.filter((n) => !excluded.has(n)) : names;
+  if (!pool.length) pool = names;
+  const usage = opts.nameUsage;
+  if (!usage || names.length < 6) return rng.pick(pool);
+  let minUse = Infinity;
+  const keys = pool.map((n) => lastNameKey(country, n));
+  for (const key of keys) minUse = Math.min(minUse, usage.get(key) || 0);
+  const leastUsed = pool.filter((_, i) => (usage.get(keys[i]) || 0) === minUse);
+  const chosen = rng.pick(leastUsed);
+  const key = lastNameKey(country, chosen);
+  usage.set(key, (usage.get(key) || 0) + 1);
+  return chosen;
+}
+
 export function generateAthlete(rng, opts = {}) {
   const country = opts.country || 'FRA';
   const level = (opts.level ?? 0.4) + (COUNTRY_BY_CODE[country]?.strength?.offset || 0);
@@ -112,11 +136,17 @@ export function generateAthlete(rng, opts = {}) {
   const c = COUNTRY_BY_CODE[country];
 
   const mean = 36 + level * 36 + (age <= 20 ? -5 : 0) + (age >= 32 ? 1 : 0);
+  // Les professionnels de D1 évoluent sur une échelle élite : environ 80
+  // sur les skis et 85 au tir, avec des spécialistes proches du plafond.
+  // Ce profil ne s'applique ni à l'académie ni aux autres divisions.
+  const elite = opts.division === 1 && !opts.academy;
+  const talent = elite ? rng.gauss() * 3 : 0;
   const specialties = rng.shuffle(PURE_ATTRS).slice(0, rng.int(1, 3));
   const attrs = {};
   for (const k of PURE_ATTRS) {
     const minimum = SHOOTING_ATTRS.includes(k) ? MIN_SHOOTING_RATING : 22;
-    attrs[k] = clamp(Math.round(mean + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), minimum, MAX_ATHLETE_RATING);
+    const eliteBonus = elite ? (SHOOTING_ATTRS.includes(k) ? 22 : 16) + talent : 0;
+    attrs[k] = clamp(Math.round(mean + eliteBonus + rng.gauss() * 6 + (specialties.includes(k) ? 10 : 0)), minimum, MAX_ATHLETE_RATING);
   }
 
   const room = age <= 17 ? 34 : age <= 19 ? 26 : age <= 22 ? 18 : age <= 25 ? 11 : age <= 27 ? 5 : 1;
@@ -141,10 +171,12 @@ export function generateAthlete(rng, opts = {}) {
 
   const baseConf = clamp(50 + (level - 0.45) * 25 + rng.gauss() * 6, 20, 85);
   const baseMorale = clamp(moraleBaseline({ character }) + rng.gauss() * 6, 20, 85);
+  const firstName = rng.pick(c.firstNames);
+  const lastName = pickLastName(rng, country, c, opts);
   const a = {
     country,
-    firstName: rng.pick(c.firstNames),
-    lastName: rng.pick(c.lastNames),
+    firstName,
+    lastName,
     age,
     attrs,
     potentials,
@@ -192,7 +224,8 @@ export function generateAcademyAthlete(rng, { country = 'FRA', academyLevel = 1 
   // Les meilleurs talents du niveau 1 dépassent légèrement le sommet de la D3 ;
   // ceux du niveau 5 peuvent atteindre les meilleurs professionnels de D1.
   const talent = rng();
-  const targetPotential = clamp(54 + (level - 1) * 4.5 + talent * (10 + (level - 1) * 1.5) + nationalBonus,
+  const elitePotential = 5 * ((level - 1) / 4) ** 2;
+  const targetPotential = clamp(54 + (level - 1) * 4.5 + talent * (10 + (level - 1) * 1.5) + nationalBonus + elitePotential,
     ratingOf(athlete.attrs), MAX_ATHLETE_RATING);
   const currentRating = PURE_ATTRS.reduce((sum, key) => sum + athlete.attrs[key] * ATTR_WEIGHTS[key], 0);
   const potentialRating = PURE_ATTRS.reduce((sum, key) => sum + athlete.potentials[key] * ATTR_WEIGHTS[key], 0);

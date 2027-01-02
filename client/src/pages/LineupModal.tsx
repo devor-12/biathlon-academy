@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, Modal, OverallBadge } from '../ui';
-import { RACE_ICONS, RACE_NAMES, TACTICS, attrColor, traitSummary } from '../util';
+import { RACE_ICONS, RACE_NAMES, TACTICS, stateColor, traitSummary } from '../util';
 
 export default function LineupModal({ race, state, meta, onClose, onSaved }: { race: any; state: any; meta: any; onClose: () => void; onSaved: (msg?: string) => void }) {
   const gameId = state.game.id;
@@ -237,7 +237,7 @@ export default function LineupModal({ race, state, meta, onClose, onSaved }: { r
                 </span>
               </span>
               <span className="lineup-state">
-                <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={5} /></span>
+                <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={stateColor(a.form)} height={5} /></span>
                 <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={5} /></span>
               </span>
               <span className="lineup-pts" title="Points marqués cette saison">{a.seasonPoints}<small> pts</small></span>

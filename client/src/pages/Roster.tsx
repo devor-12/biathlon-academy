@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, OverallBadge } from '../ui';
-import { attrColor, euro, traitSummary } from '../util';
+import { stateColor, euro, traitSummary } from '../util';
 import AthleteDetail from '../AthleteDetail';
 
 export default function Roster({ ctx }: { ctx: any }) {
@@ -102,10 +102,10 @@ export default function Roster({ ctx }: { ctx: any }) {
                   <span className="muted small">{traitSummary(a.traitLabels)}</span>
                 </div>
                 <div className="roster-row-bars">
-                  <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={4} /></span>
+                  <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={stateColor(a.form)} height={4} /></span>
                   <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={4} /></span>
-                  <span className="mini-stat"><span>Confiance</span><Bar value={a.confShort} color={attrColor(a.confShort)} height={4} /></span>
-                  <span className="mini-stat"><span>Moral</span><Bar value={a.morale ?? a.teamConf ?? 50} color={attrColor(a.morale ?? a.teamConf ?? 50)} height={4} /></span>
+                  <span className="mini-stat"><span>Confiance</span><Bar value={a.confShort} color={stateColor(a.confShort)} height={4} /></span>
+                  <span className="mini-stat"><span>Moral</span><Bar value={a.morale ?? a.teamConf ?? 50} color={stateColor(a.morale ?? a.teamConf ?? 50)} height={4} /></span>
                 </div>
               </div>
               <div className="roster-row-side">

@@ -412,11 +412,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
     };
     const normalOf = (t: THREE.Vector3) => new THREE.Vector3(t.z, 0, -t.x);
 
-    // --- Ruban de piste du circuit principal (une boucle visuelle, N tours logiques) ---
-    const topPos: number[] = [];
-    const topCol: number[] = [];
-    const wallPos: number[] = [];
-    const wallCol: number[] = [];
+    // --- Rubans de piste et tapis de neige du circuit principal (une boucle visuelle, N tours logiques) ---
     const pushTri = (arr: number[], carr: number[], c: THREE.Color, a: number[], b: number[], d: number[]) => {
       for (const v of [a, b, d]) {
         arr.push(v[0], v[1], v[2]);
@@ -428,51 +424,244 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       pushTri(arr, carr, c, a, d, e);
     };
 
-    const addLoopRibbon = (segments: any[], halfWidth: number, colorOverride?: string, flatY?: number) => {
-      for (const s of segments) {
-        // Un maillage fin suit la courbe dans les épingles au lieu de couper
-        // leur intérieur avec de longues cordes droites.
-        const steps = Math.max(2, Math.ceil(s.len || 1));
-        const base = new THREE.Color(colorOverride || KIND_COLORS[s.kind] || '#e2e8f0');
-        const dark = base.clone().multiplyScalar(0.5);
-        const depth = 2.2;
-        for (let i = 0; i < steps; i++) {
-          const d0 = (s.start || 0) + ((s.len || 0) * i) / steps;
-          const d1 = (s.start || 0) + ((s.len || 0) * (i + 1)) / steps;
-          const u0 = d0 / lapLen;
-          const u1 = d1 / lapLen;
-          const p0 = pointAtU(u0);
-          const p1 = pointAtU(u1);
-          const n0 = normalOf(tangentAtU(u0));
-          const n1 = normalOf(tangentAtU(u1));
-          const y0 = (flatY !== undefined ? flatY : elevLocal(d0)) + 0.08;
-          const y1 = (flatY !== undefined ? flatY : elevLocal(d1)) + 0.08;
-          const l0 = [p0.x + n0.x * halfWidth, y0, p0.z + n0.z * halfWidth];
-          const r0 = [p0.x - n0.x * halfWidth, y0, p0.z - n0.z * halfWidth];
-          const l1 = [p1.x + n1.x * halfWidth, y1, p1.z + n1.z * halfWidth];
-          const r1 = [p1.x - n1.x * halfWidth, y1, p1.z - n1.z * halfWidth];
-          pushQuad(topPos, topCol, base, l0, r0, r1, l1);
+    // Un maillage fin suit la courbe dans les épingles au lieu de couper leur
+    // intérieur avec de longues cordes droites. Les échantillons sont partagés
+    // par tous les revêtements (neige, piste, bordures) pour un rendu fluide.
+    const ribbonSamples: {
+      p0: THREE.Vector3; p1: THREE.Vector3; n0: THREE.Vector3; n1: THREE.Vector3;
+      d0: number; d1: number; kind: string;
+    }[] = [];
+    for (const s of lapSegs) {
+      const steps = Math.max(2, Math.ceil(s.len || 1));
+      for (let i = 0; i < steps; i++) {
+        const d0 = (s.start || 0) + ((s.len || 0) * i) / steps;
+        const d1 = (s.start || 0) + ((s.len || 0) * (i + 1)) / steps;
+        const u0 = d0 / lapLen;
+        const u1 = d1 / lapLen;
+        ribbonSamples.push({
+          p0: pointAtU(u0), p1: pointAtU(u1),
+          n0: normalOf(tangentAtU(u0)), n1: normalOf(tangentAtU(u1)),
+          d0, d1, kind: s.kind,
+        });
+      }
+    }
+
+    // Largeur du tapis de neige : elle comble l'espace entre les portions
+    // parallèles de la boucle sans jamais dépasser la moitié de leur écart.
+    let minLoopSeparation = Infinity;
+    {
+      const count = 360;
+      const samples: THREE.Vector3[] = [];
+      for (let i = 0; i < count; i++) samples.push(loopCurve.getPointAt(i / count));
+      const minIndexGap = 24;
+      for (let i = 0; i < count; i++) {
+        for (let j = i + minIndexGap; j < count; j++) {
+          if (count - (j - i) < minIndexGap) continue;
+          const d = Math.hypot(samples[i].x - samples[j].x, samples[i].z - samples[j].z);
+          if (d < minLoopSeparation) minLoopSeparation = d;
+        }
+      }
+    }
+    const snowHalfWidth = Number.isFinite(minLoopSeparation)
+      ? Math.min(TRACK_HALF + 18, Math.max(TRACK_HALF + 2.1, minLoopSeparation * 0.505))
+      : TRACK_HALF + 4;
+
+    const snowBase = new THREE.Color('#f1f5f9');
+    const trackColorCache = new Map<string, THREE.Color>();
+    const trackColor = (kind: string) => {
+      let c = trackColorCache.get(kind);
+      if (!c) {
+        c = snowBase.clone().lerp(new THREE.Color(KIND_COLORS[kind] || '#e2e8f0'), 0.28);
+        trackColorCache.set(kind, c);
+      }
+      return c;
+    };
+
+    const addVertexMesh = (positions: number[], colors: number[], roughness: number) => {
+      if (!positions.length) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      geo.computeVertexNormals();
+      scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0.03, side: THREE.DoubleSide })));
+    };
+
+    type RibbonBand = { from: number; to: number; color: string | ((kind: string) => THREE.Color) };
+    const addRibbonLayer = (bands: RibbonBand[], yOffset: number, wall?: { halfWidth: number; color: string; depth: number }) => {
+      const topPos: number[] = [];
+      const topCol: number[] = [];
+      const wallPos: number[] = [];
+      const wallCol: number[] = [];
+      const colorCache = new Map<string, THREE.Color>();
+      const cacheColor = (hex: string) => {
+        let c = colorCache.get(hex);
+        if (!c) {
+          c = new THREE.Color(hex);
+          colorCache.set(hex, c);
+        }
+        return c;
+      };
+      const colorOf = (spec: string | ((kind: string) => THREE.Color), kind: string) =>
+        (typeof spec === 'function' ? spec(kind) : cacheColor(spec));
+      const wallColor = wall ? cacheColor(wall.color) : null;
+      for (const smp of ribbonSamples) {
+        const y0 = elevLocal(smp.d0) + yOffset;
+        const y1 = elevLocal(smp.d1) + yOffset;
+        for (const band of bands) {
+          const c = colorOf(band.color, smp.kind);
+          const a0 = [smp.p0.x + smp.n0.x * band.from, y0, smp.p0.z + smp.n0.z * band.from];
+          const b0 = [smp.p0.x + smp.n0.x * band.to, y0, smp.p0.z + smp.n0.z * band.to];
+          const a1 = [smp.p1.x + smp.n1.x * band.from, y1, smp.p1.z + smp.n1.z * band.from];
+          const b1 = [smp.p1.x + smp.n1.x * band.to, y1, smp.p1.z + smp.n1.z * band.to];
+          pushQuad(topPos, topCol, c, a0, b0, b1, a1);
+        }
+        if (wall && wallColor) {
           for (const side of [1, -1]) {
-            const a0 = side === 1 ? l0 : r0;
-            const a1 = side === 1 ? l1 : r1;
-            const b0 = [a0[0], a0[1] - depth, a0[2]];
-            const b1 = [a1[0], a1[1] - depth, a1[2]];
-            pushQuad(wallPos, wallCol, dark, a0, a1, b1, b0);
+            const a0 = [smp.p0.x + smp.n0.x * side * wall.halfWidth, y0, smp.p0.z + smp.n0.z * side * wall.halfWidth];
+            const a1 = [smp.p1.x + smp.n1.x * side * wall.halfWidth, y1, smp.p1.z + smp.n1.z * side * wall.halfWidth];
+            const b0 = [a0[0], y0 - wall.depth, a0[2]];
+            const b1 = [a1[0], y1 - wall.depth, a1[2]];
+            pushQuad(wallPos, wallCol, wallColor, a0, a1, b1, b0);
           }
         }
       }
+      addVertexMesh(topPos, topCol, 0.86);
+      addVertexMesh(wallPos, wallCol, 0.95);
     };
-    addLoopRibbon(lapSegs, TRACK_HALF);
-    const topGeo = new THREE.BufferGeometry();
-    topGeo.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
-    topGeo.setAttribute('color', new THREE.Float32BufferAttribute(topCol, 3));
-    topGeo.computeVertexNormals();
-    scene.add(new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.04, side: THREE.DoubleSide })));
-    const wallGeo = new THREE.BufferGeometry();
-    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-    wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
-    wallGeo.computeVertexNormals();
-    scene.add(new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide })));
+
+    // Piste enneigée, légèrement teintée selon le profil du segment.
+    addRibbonLayer(
+      [{ from: -TRACK_HALF, to: TRACK_HALF, color: trackColor }],
+      0.08,
+      { halfWidth: TRACK_HALF, color: '#1e3a8a', depth: 2.2 },
+    );
+    // Bordures nettes de la piste.
+    addRibbonLayer(
+      [
+        { from: TRACK_HALF - 0.55, to: TRACK_HALF - 0.05, color: '#2563eb' },
+        { from: -TRACK_HALF + 0.05, to: -TRACK_HALF + 0.55, color: '#2563eb' },
+      ],
+      0.14,
+    );
+
+    // --- Tapis de neige du parcours : il comble l'espace entre les pistes et
+    // reste délimité par un liseré. Dans les virages serrés, le côté intérieur
+    // est réduit pour ne pas se replier sur lui-même (le côté extérieur garde
+    // toute sa largeur). ---
+    const sampleCount = ribbonSamples.length;
+    const sampleCenters = ribbonSamples.map((smp) => new THREE.Vector3(
+      (smp.p0.x + smp.p1.x) / 2, 0, (smp.p0.z + smp.p1.z) / 2,
+    ));
+    // Chaque portion du tapis s'élargit selon l'écart local avec les autres
+    // passages du circuit, sans jamais les recouvrir. Un lissage par le bas
+    // adoucit les transitions sans dépasser la largeur sûre.
+    const snowRefStep = Math.max(1, Math.round(sampleCount / Math.max(1, Math.round(lapLen / 5))));
+    const snowRefs: { x: number; z: number; d: number }[] = [];
+    for (let i = 0; i < sampleCount; i += snowRefStep) {
+      snowRefs.push({
+        x: sampleCenters[i].x, z: sampleCenters[i].z,
+        d: Math.max(0, Math.min(lapLen, ribbonSamples[i].d0 || 0)),
+      });
+    }
+    const rawSnowHalf = ribbonSamples.map((smp, i) => {
+      const di = Math.max(0, Math.min(lapLen, smp.d0 || 0));
+      let nearestSq = Infinity;
+      for (const ref of snowRefs) {
+        const gap = Math.abs(di - ref.d);
+        if (Math.min(gap, lapLen - gap) < 50) continue;
+        const dx = sampleCenters[i].x - ref.x;
+        const dz = sampleCenters[i].z - ref.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < nearestSq) nearestSq = distSq;
+      }
+      const nearest = Math.sqrt(nearestSq);
+      const safe = Number.isFinite(nearest)
+        ? Math.min(TRACK_HALF + 18, Math.max(TRACK_HALF + 2.1, nearest * 0.505))
+        : snowHalfWidth;
+      return safe;
+    });
+    const smoothSnowHalf = (values: number[], radius: number) => values.map((value, i) => {
+      let sum = 0;
+      for (let k = -radius; k <= radius; k++) sum += values[(i + k + sampleCount) % sampleCount];
+      return Math.min(value, sum / (radius * 2 + 1));
+    });
+    let sampleSnowHalf = rawSnowHalf;
+    for (let pass = 0; pass < 2; pass++) sampleSnowHalf = smoothSnowHalf(sampleSnowHalf, 5);
+    const snowCaps = ribbonSamples.map((_, i) => {
+      const prev = sampleCenters[(i - 1 + sampleCount) % sampleCount];
+      const cur = sampleCenters[i];
+      const next = sampleCenters[(i + 1) % sampleCount];
+      const ax = cur.x - prev.x;
+      const az = cur.z - prev.z;
+      const bx = next.x - cur.x;
+      const bz = next.z - cur.z;
+      const cross = ax * bz - az * bx;
+      const area2 = Math.abs(cross);
+      const ab = Math.hypot(ax, az);
+      const bc = Math.hypot(bx, bz);
+      const ac = Math.hypot(next.x - prev.x, next.z - prev.z);
+      const radius = area2 > 1e-9 ? (ab * bc * ac) / (2 * area2) : Infinity;
+      const target = sampleSnowHalf[i];
+      const safe = Number.isFinite(radius) ? Math.min(target, radius * 0.82) : target;
+      // Le centre de courbure se trouve du côté -n si le virage tourne vers
+      // +n (cross > 0), et inversement.
+      return { plus: cross < 0 ? safe : target, minus: cross > 0 ? safe : target };
+    });
+    const snowBounds = ribbonSamples.map((_, i) => {
+      const prev = snowCaps[(i - 1 + sampleCount) % sampleCount];
+      const cur = snowCaps[i];
+      return { plus: Math.min(prev.plus, cur.plus), minus: Math.min(prev.minus, cur.minus) };
+    });
+    let snowMaxHalfWidth = TRACK_HALF + 2.1;
+    for (const width of snowBounds) {
+      snowMaxHalfWidth = Math.max(snowMaxHalfWidth, width.plus, width.minus);
+    }
+    const snowTopPos: number[] = [];
+    const snowTopCol: number[] = [];
+    const snowWallPos: number[] = [];
+    const snowWallCol: number[] = [];
+    const snowLinePos: number[] = [];
+    const snowLineCol: number[] = [];
+    const snowTopColor = new THREE.Color('#e8f1fb');
+    const snowWallColor = new THREE.Color('#b8c9de');
+    const snowLineColor = new THREE.Color('#2b5ea8');
+    for (let i = 0; i < sampleCount; i++) {
+      const smp = ribbonSamples[i];
+      const w0 = snowBounds[i];
+      const w1 = snowBounds[(i + 1) % sampleCount];
+      const s0 = elevLocal(smp.d0);
+      const s1 = elevLocal(smp.d1);
+      const y0 = s0 - 0.18;
+      const y1 = s1 - 0.18;
+      const plus0 = [smp.p0.x + smp.n0.x * w0.plus, y0, smp.p0.z + smp.n0.z * w0.plus];
+      const minus0 = [smp.p0.x - smp.n0.x * w0.minus, y0, smp.p0.z - smp.n0.z * w0.minus];
+      const plus1 = [smp.p1.x + smp.n1.x * w1.plus, y1, smp.p1.z + smp.n1.z * w1.plus];
+      const minus1 = [smp.p1.x - smp.n1.x * w1.minus, y1, smp.p1.z - smp.n1.z * w1.minus];
+      pushQuad(snowTopPos, snowTopCol, snowTopColor, plus0, minus0, minus1, plus1);
+      for (const [edge0, edge1] of [[plus0, plus1], [minus0, minus1]] as number[][][]) {
+        const b0 = [edge0[0], edge0[1] - 2.2, edge0[2]];
+        const b1 = [edge1[0], edge1[1] - 2.2, edge1[2]];
+        pushQuad(snowWallPos, snowWallCol, snowWallColor, edge0, edge1, b1, b0);
+      }
+      const ly0 = s0 - 0.12;
+      const ly1 = s1 - 0.12;
+      for (const side of [1, -1]) {
+        const ww0 = side > 0 ? w0.plus : w0.minus;
+        const ww1 = side > 0 ? w1.plus : w1.minus;
+        const in0 = Math.max(0, ww0 - 0.4);
+        const out0 = ww0 + 0.06;
+        const in1 = Math.max(0, ww1 - 0.4);
+        const out1 = ww1 + 0.06;
+        const a0 = [smp.p0.x + smp.n0.x * side * in0, ly0, smp.p0.z + smp.n0.z * side * in0];
+        const b0 = [smp.p0.x + smp.n0.x * side * out0, ly0, smp.p0.z + smp.n0.z * side * out0];
+        const a1 = [smp.p1.x + smp.n1.x * side * in1, ly1, smp.p1.z + smp.n1.z * side * in1];
+        const b1 = [smp.p1.x + smp.n1.x * side * out1, ly1, smp.p1.z + smp.n1.z * side * out1];
+        pushQuad(snowLinePos, snowLineCol, snowLineColor, a0, b0, b1, a1);
+      }
+    }
+    addVertexMesh(snowTopPos, snowTopCol, 0.88);
+    addVertexMesh(snowWallPos, snowWallCol, 0.95);
+    addVertexMesh(snowLinePos, snowLineCol, 0.85);
 
     // --- Pas de tir : un poste distinct par tir de la course (2, 4 ou 8 en relais) ---
     const isRelay = course.type === 'relay';
@@ -889,7 +1078,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       points: Array.from({ length: Math.ceil(lapLen) + 1 }, (_, i) => {
         const p = pointAtU(i / Math.ceil(lapLen));
         return [p.x, p.z];
-      }), halfWidth: TRACK_HALF,
+      }), halfWidth: snowMaxHalfWidth + 0.1,
     }];
     for (const station of rangeStations) {
       for (const path of [station.approach, station.departure]) {
@@ -903,7 +1092,7 @@ function RaceScene({ course, entrants, myTeamId, snapshotRef, viewRef, handoffRe
       const side = rnd() < 0.5 ? -1 : 1;
       const p = pointAtU(u);
       const n = normalOf(tangentAtU(u));
-      const off = side * (TRACK_HALF + 3.5 + rnd() * 15);
+      const off = side * (snowMaxHalfWidth + 2.2 + rnd() * 16);
       const x = p.x + n.x * off;
       const z = p.z + n.z * off;
       const y = elevLocal(u * lapLen) - 0.2;

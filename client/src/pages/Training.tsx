@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, OverallBadge } from '../ui';
-import { ATTR_KEYS, attrColor, traitSummary } from '../util';
+import { ATTR_KEYS, attrColor, stateColor, traitSummary } from '../util';
 
 type HistoryPoint = {
   id: number;
@@ -218,7 +218,7 @@ export default function Training({ ctx }: { ctx: any }) {
                   <div className="roster-row-bars">
                     <span className="mini-stat"><span>Fatigue</span><Bar value={a.fatigue} color={a.fatigue > 70 ? '#f87171' : a.fatigue > 45 ? '#fbbf24' : '#34d399'} height={4} /></span>
                     <span className="mini-stat"><span>Récup.</span><Bar value={a.attrs?.recovery ?? 0} color={attrColor(a.attrs?.recovery ?? 0)} height={4} /></span>
-                    <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={attrColor(a.form)} height={4} /></span>
+                    <span className="mini-stat"><span>Forme</span><Bar value={a.form} color={stateColor(a.form)} height={4} /></span>
                   </div>
                 </div>
                 <div className="roster-row-side">

@@ -578,12 +578,14 @@ input[type='checkbox'] {
 }
 .game-card-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
+.game-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .my-team-label { font-size: 12px; color: var(--gold); font-weight: 600; }
 
 /* ========================================================================== */
@@ -913,6 +915,10 @@ input[type='checkbox'] {
 .team-pick-roster table { width: 100%; border-collapse: collapse; }
 .team-pick-roster th, .team-pick-roster td { padding: 5px 3px; text-align: right; }
 .team-pick-roster th:first-child, .team-pick-roster td:first-child { text-align: left; }
+.team-pick-roster .roster-attrs-table { min-width: 660px; }
+.team-pick-roster .roster-attrs-table th { white-space: nowrap; font-weight: 600; }
+.team-pick-roster .roster-name-cell { white-space: nowrap; }
+.team-pick-roster .roster-attrs-table td { white-space: nowrap; }
 .team-pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
 .team-pick {
   background: linear-gradient(180deg, rgba(16, 37, 65, 0.9), rgba(11, 26, 46, 0.92));

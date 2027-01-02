@@ -8,6 +8,7 @@ import {
   INFRA_DEFAULT, BUDGET_BY_DIVISION, LEVEL_BY_DIVISION, MAX_FOREIGN, RETENTION_RATE,
   PREVIOUSLY_GENERATED_FEMALE_NAMES, CATEGORIES, VENUE_TIERS, VENUE_INFO, VENUE_NAMES, SEASON_WEEKS,
   PURE_ATTRS, TRAITS, TRAINING_FOCUSES, DEFAULT_TRAINING, TEAM_STATUSES, COURSE_KINDS, MAX_ATHLETE_RATING, MIN_SHOOTING_RATING, SHOOTING_ATTRS,
+  FACILITIES, INITIAL_INFRA_RANGES,
 } from './data.js';
 import { createRng, clamp, round1, hashStr } from './rng.js';
 import {
@@ -172,7 +173,8 @@ function selectionAthlete(row) {
   return { id: row.id, name: fullName(athlete), age: row.age, country: row.country,
     flag: COUNTRY_BY_CODE[row.country]?.flag, overall: ratingOf(attrs),
     skiRating: round1((attrs.sprint + attrs.endurance + attrs.speed + attrs.power) / 4),
-    shootingRating: round1((attrs.pronePrecision + attrs.standingPrecision + attrs.proneSpeed + attrs.standingSpeed) / 4) };
+    shootingRating: round1((attrs.pronePrecision + attrs.standingPrecision + attrs.proneSpeed + attrs.standingSpeed) / 4),
+    attrs: Object.fromEntries(PURE_ATTRS.map((key) => [key, round1(attrs[key] ?? 0)])) };
 }
 
 export function selectionRoster(gameId, teamId) {
@@ -378,9 +380,21 @@ function generateCode() {
   return code;
 }
 
-function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
-  const teamId = randomUUID();
+function initialInfra(rng, div) {
   const infra = { ...INFRA_DEFAULT };
+  const ranges = INITIAL_INFRA_RANGES[div];
+  if (!ranges) return infra;
+  for (const key of Object.keys(infra)) {
+    const [min, max] = ranges[key] || [infra[key], infra[key]];
+    const ceiling = Math.max(min, Math.min(max, (FACILITIES[key]?.max ?? 5) - 1));
+    infra[key] = rng.int(min, ceiling);
+  }
+  return infra;
+}
+
+function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo, nameUsage = null) {
+  const teamId = randomUUID();
+  const infra = initialInfra(rng, div);
   const level = LEVEL_BY_DIVISION[div] + (rng() - 0.5) * 0.04 + 0.1 - slot * 0.01;
   const budget = Math.round((BUDGET_BY_DIVISION[div] + rng.int(-15, 25) * 1000) / 1000) * 1000;
   const reputation = clamp(22 + (3 - div) * 12 + rng.int(0, 14) + (slot < 6 ? 6 : 0), 15, 85);
@@ -397,17 +411,20 @@ function createTeamWithRoster(gameId, rng, c, div, slot, nameInfo) {
   const foreignCount = div === 1 ? rng.int(1, 2) : div === 2 ? rng.int(0, 2) : rng.int(0, 1);
   const homeCount = count - foreignCount;
   const others = COUNTRY_CODES.filter((x) => x !== c.code);
-  for (let i = 0; i < homeCount; i++) {
-    const age = rng.chance(0.3) ? rng.int(18, 21) : rng.int(21, 33);
-    const a = generateAthlete(rng, { country: c.code, level: level + (rng() - 0.5) * 0.08, age });
+  const teamSurnames = new Set();
+  const addAthlete = (opts) => {
+    const a = generateAthlete(rng, { ...opts, nameUsage, excludedLastNames: teamSurnames });
+    teamSurnames.add(a.lastName);
     a.retained = 1;
     insertAthlete(gameId, teamId, a);
+  };
+  for (let i = 0; i < homeCount; i++) {
+    const age = rng.chance(0.3) ? rng.int(18, 21) : rng.int(21, 33);
+    addAthlete({ country: c.code, division: div, level: level + (rng() - 0.5) * 0.08, age });
   }
   for (let i = 0; i < foreignCount; i++) {
     const age = rng.chance(0.25) ? rng.int(19, 22) : rng.int(22, 32);
-    const a = generateAthlete(rng, { country: rng.pick(others), level: level - 0.02 + (rng() - 0.5) * 0.08, age });
-    a.retained = 1;
-    insertAthlete(gameId, teamId, a);
+    addAthlete({ country: rng.pick(others), division: div, level: level - 0.02 + (rng() - 0.5) * 0.08, age });
   }
   return teamId;
 }
@@ -504,7 +521,16 @@ function aiRegistrationScore(a, event, kind, status, venue) {
     - Math.min(20, (a.value || 0) / 200000) + (prefVenue ? 4 : 0);
 }
 
+export function registrationLimitFor(team, event = null) {
+  const limit = DIVISION_RULES[team.division]?.registrationLimit ?? DIVISION_RULES[team.division]?.starters ?? 5;
+  // Un relais a besoin de quatre relayeurs : ne jamais bloquer l'inscription
+  // d'une équipe qui doit aligner un relais.
+  const relay = (event?.program || []).includes('relay');
+  return relay ? Math.max(limit, 4) : limit;
+}
+
 function aiRegistrationForTeam(game, season, event, team) {
+  const maxRegister = registrationLimitFor(team, event);
   const roster = all(
     `SELECT * FROM athletes WHERE game_id=? AND team_id=? AND academy=0 AND retired=0 AND transfer_listed=0`,
     game.id, team.id,
@@ -532,8 +558,8 @@ function aiRegistrationForTeam(game, season, event, team) {
   let target;
   if (category === 1) target = Math.min(roster.length, Math.max(minNeed, minNeed + Math.ceil((roster.length - minNeed) / 2)));
   else target = Math.min(roster.length, Math.max(minNeed, minNeed + 1));
-  target = Math.min(target, pool.length);
-  const chosen = pool.slice(0, Math.max(target, Math.min(minNeed, pool.length)));
+  target = Math.min(target, maxRegister, pool.length);
+  const chosen = pool.slice(0, Math.max(target, Math.min(minNeed, maxRegister, pool.length)));
   if (chosen.length < minNeed) {
     for (const a of roster) {
       if (chosen.length >= minNeed) break;
@@ -604,12 +630,15 @@ export function createGame({ name, ownerId, seed }) {
       `INSERT INTO games (id, code, name, owner_id, seed, season, phase, current_event, world, history, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       gameId, code, name, ownerId, s, 1, 'preseason', 0, JSON.stringify({ calendar, economyVersion: ECONOMY_VERSION, shootingRatingsVersion: 1, nationRulesVersion: 1 }), '[]', now(),
     );
+    // Répartition équilibrée des noms de famille : on privilégie les noms les
+    // moins utilisés dans la partie pour éviter les doublons à répétition.
+    const nameUsage = new Map();
     for (const c of COUNTRIES) {
       const used = new Set();
       for (const div of DIVISIONS) {
         const names = makeTeamNames(rng, c, TEAMS_PER_DIVISION, used);
         for (let slot = 0; slot < TEAMS_PER_DIVISION; slot++) {
-          createTeamWithRoster(gameId, rng, c, div, slot, names[slot]);
+          createTeamWithRoster(gameId, rng, c, div, slot, names[slot], nameUsage);
         }
       }
     }

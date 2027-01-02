@@ -24,6 +24,16 @@ try {
     const starters = roster.slice(0, 5);
     assert.equal(champion.startingRating, Math.round(starters.reduce((sum, a) => sum + a.overall, 0) / starters.length * 10) / 10);
     assert(roster.every((a, i) => (!i || roster[i - 1].overall >= a.overall) && !('fatigue' in a) && !('potentials' in a) && !('hidden' in a)));
+    const elite = teams.filter((team) => team.country === country.code && team.division === 1)
+      .flatMap((team) => W.selectionRoster(game.id, team.id));
+    assert(elite.filter((a) => a.skiRating > 75).length > elite.length / 2, `${country.code} : majorité de D1 au-dessus de 75 sur les skis`);
+    assert(elite.filter((a) => a.shootingRating > 80).length > elite.length / 2, `${country.code} : majorité de D1 au-dessus de 80 au tir`);
+    assert(Math.max(...elite.map((a) => a.shootingRating)) >= 90, `${country.code} : meilleurs tireurs à 90–95`);
+    assert(Math.max(...elite.map((a) => a.skiRating)) >= 87, `${country.code} : meilleurs skieurs proches de 90`);
+  }
+  for (const row of all(`SELECT a.attrs,a.potentials FROM athletes a JOIN teams t ON a.team_id=t.id WHERE a.game_id=? AND t.division=1`, game.id)) {
+    const attrs = JSON.parse(row.attrs), potentials = JSON.parse(row.potentials);
+    assert(Object.keys(attrs).every((key) => attrs[key] <= potentials[key] && potentials[key] <= 95), 'notes et potentiels D1 plafonnés à 95');
   }
   assert.equal(get(`SELECT COUNT(*) c FROM races WHERE game_id=? AND competition='world'`, game.id).c, 40);
   assert.equal(W.migrateNationRules(), 0);

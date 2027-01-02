@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { Bar, Modal, OverallBadge } from '../ui';
-import { attrColor, traitSummary } from '../util';
+import { stateColor, traitSummary } from '../util';
 import AthleteDetail from '../AthleteDetail';
 
 export default function RegistrationModal({ event, state, gameId, onClose, onSaved, notify }: {
@@ -17,7 +17,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
     () => (state.roster || []).filter((a: any) => !a.academy).sort((a: any, b: any) => b.overall - a.overall),
     [state.roster],
   );
-  const maxAthletes = Math.min(team.rules.max, seniors.length);
+  const maxAthletes = Math.min(event.registration?.maxAthletes ?? team.rules.registrationLimit ?? team.rules.starters, seniors.length);
   const regIds = event.registration?.athleteIds || [];
   const [selected, setSelected] = useState<string[]>(() => regIds.filter((id: string) => seniors.some((a: any) => a.id === id)).slice(0, maxAthletes));
   const [detailId, setDetailId] = useState<string>(() => {
@@ -138,7 +138,7 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
                   <span className="lineup-state" aria-label="Forme, fatigue et confiance">
                     <span className="mini-stat" title={`Forme : ${Math.round(a.form)}/100`}>
                       <span>Forme</span>
-                      <Bar value={a.form} color={attrColor(a.form)} height={5} />
+                      <Bar value={a.form} color={stateColor(a.form)} height={5} />
                       <b>{Math.round(a.form)}</b>
                     </span>
                     <span className="mini-stat" title={`Fatigue : ${Math.round(a.fatigue)}/100`}>
@@ -148,12 +148,12 @@ export default function RegistrationModal({ event, state, gameId, onClose, onSav
                     </span>
                     <span className="mini-stat" title={`Confiance courte : ${Math.round(a.confShort)}/100`}>
                       <span>Confiance courte</span>
-                      <Bar value={a.confShort} color={attrColor(a.confShort)} height={5} />
+                      <Bar value={a.confShort} color={stateColor(a.confShort)} height={5} />
                       <b>{Math.round(a.confShort)}</b>
                     </span>
                     <span className="mini-stat" title={`Confiance longue : ${Math.round(a.confLong)}/100`}>
                       <span>Confiance longue</span>
-                      <Bar value={a.confLong} color={attrColor(a.confLong)} height={5} />
+                      <Bar value={a.confLong} color={stateColor(a.confLong)} height={5} />
                       <b>{Math.round(a.confLong)}</b>
                     </span>
                   </span>

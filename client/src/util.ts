@@ -76,7 +76,49 @@ export const ATTR_KEYS = [
   'pronePrecision', 'standingPrecision', 'proneSpeed', 'standingSpeed',
 ];
 
+export const ATTR_SHORT_LABELS: Record<string, string> = {
+  sprint: 'Sprint',
+  endurance: 'Endurance',
+  speed: 'Vitesse',
+  power: 'Puissance',
+  aspiration: 'Aspiration',
+  mental: 'Mental',
+  recovery: 'Récup.',
+  pronePrecision: 'Préc. couché',
+  standingPrecision: 'Préc. debout',
+  proneSpeed: 'Vit. couché',
+  standingSpeed: 'Vit. debout',
+};
+
+// Échelle des caractéristiques pures : rouge jusqu'à 50 inclus, puis
+// dégradé continu vers le vert au fur et à mesure que la valeur progresse.
+const ATTR_COLOR_STOPS: [number, [number, number, number]][] = [
+  [50, [248, 113, 113]],  // rouge — valeur faible ou moyenne (≤ 50)
+  [60, [251, 146, 60]],   // orange
+  [70, [251, 191, 36]],   // ambre
+  [80, [163, 230, 53]],   // lime
+  [90, [52, 211, 153]],   // vert
+  [95, [16, 185, 129]],   // vert soutenu — haut niveau
+];
+
 export function attrColor(v: number): string {
+  if (!Number.isFinite(v) || v <= 50) return '#f87171';
+  for (let i = 1; i < ATTR_COLOR_STOPS.length; i++) {
+    const [to, rgbTo] = ATTR_COLOR_STOPS[i];
+    const [from, rgbFrom] = ATTR_COLOR_STOPS[i - 1];
+    if (v <= to) {
+      const t = (v - from) / (to - from);
+      const rgb = rgbFrom.map((c, idx) => Math.round(c + (rgbTo[idx] - c) * t));
+      return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+    }
+  }
+  const last = ATTR_COLOR_STOPS[ATTR_COLOR_STOPS.length - 1][1];
+  return `rgb(${last[0]}, ${last[1]}, ${last[2]})`;
+}
+
+// Échelle plus douce pour les états (forme, confiance, moral), distincte des
+// caractéristiques pures pour éviter d'afficher un moral moyen en rouge vif.
+export function stateColor(v: number): string {
   if (v >= 75) return '#34d399';
   if (v >= 60) return '#a3e635';
   if (v >= 48) return '#fbbf24';

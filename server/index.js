@@ -368,7 +368,7 @@ function stateFor(game, user) {
             registered: regIds.length > 0,
             athleteIds: regIds,
             minAthletes: 1,
-            maxAthletes: rules.max,
+            maxAthletes: W.registrationLimitFor(t, ev),
             locked: !teamCanEnterEvent(game, ev, t) || !evRaces.length || W.stageRegistrationLocked(game, ev.index),
             started: startedEvents.has(ev.index),
           },
@@ -816,8 +816,8 @@ app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   const raw = req.body?.athleteIds;
   if (!Array.isArray(raw)) throw new Error('Liste d’athlètes invalide.');
   const ids = [...new Set(raw.filter((id) => typeof id === 'string'))];
-  const rules = DIVISION_RULES[team.division];
-  if (ids.length > rules.max) throw new Error(`Vous pouvez inscrire au maximum ${rules.max} athlètes à une étape.`);
+  const maxAthletes = W.registrationLimitFor(team, event);
+  if (ids.length > maxAthletes) throw new Error(`Vous pouvez inscrire au maximum ${maxAthletes} athlètes à une étape.`);
   for (const id of ids) {
     const row = get(`SELECT id, first_name, last_name, transfer_listed FROM athletes WHERE id=? AND game_id=? AND team_id=? AND academy=0 AND retired=0`, id, game.id, team.id);
     if (!row) throw new Error('Athlète invalide dans votre liste d’inscription.');
@@ -827,7 +827,7 @@ app.post('/api/games/:id/registration', auth, wrap((req, res) => {
   if (ids.length) W.addNews(game.id, team.id, `📝 Inscription à l’étape ${event.name} : ${ids.length} athlète(s).`);
   res.json({
     ok: true,
-    registration: { eventIndex, registered: ids.length > 0, athleteIds: ids, minAthletes: 1, maxAthletes: rules.max },
+    registration: { eventIndex, registered: ids.length > 0, athleteIds: ids, minAthletes: 1, maxAthletes },
   });
 }));
 

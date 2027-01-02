@@ -1,6 +1,6 @@
 # Circuits de biathlon
 
-Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des plans de compétition ci-dessous. Le premier point est au stade, à hauteur du pas de tir. Le rendu aligne ce point sur les tapis et utilise la longueur réelle de la courbe pour placer les athlètes.
+Les tracés de `shared/venues.js` et `shared/worldVenueLayouts.js` sont des relevés manuels simplifiés des plans de compétition ci-dessous. Les portions qui se croisaient ou se chevauchaient ont été ramenées à une boucle unique, sans auto-intersection et avec un écart suffisant entre deux passages parallèles pour la largeur du ruban de piste. Le premier point est choisi au plus près du stade, à hauteur du pas de tir. Le rendu aligne ce point sur les tapis et utilise la longueur réelle de la courbe pour placer les athlètes.
 
 | Site | Plan de référence | Variante retenue |
 | --- | --- | --- |
@@ -17,7 +17,8 @@ Les sept tracés de `shared/venues.js` sont des relevés manuels simplifiés des
 - Les points décrivent la forme générale et les virages des plans, sans précision GPS. Les plans et leurs illustrations ne sont pas embarqués dans le jeu.
 - Une variante par site est redimensionnée pour chaque format existant. La longueur visuelle représente 90 % de la distance logique par tour. Les distances et séquences de tirs du jeu restent les mêmes.
 - Le relief reste un profil de simulation correspondant au type du site ; il ne s’agit pas d’un relevé altimétrique de terrain. Les montées compensent les descentes. Les 150 premiers et derniers mètres de chaque tour restent plats.
-- Le stade, les trajets vers les tapis et la boucle de pénalité sont adaptés aux animations existantes. La position, le côté et le gabarit de la boucle de pénalité sont choisis selon l’espace libre autour de la sortie du tir, en évitant les autres passages de piste et les tapis. Le raccord reste commun à la sortie du tir ; les 150 m de pénalité dans la simulation restent identiques pour tous les sites. Les portions communes et croisements des plans sont schématisés ; ponts et tunnels ne sont pas reproduits.
+- Le stade, les trajets vers les tapis et la boucle de pénalité sont adaptés aux animations existantes. La position, le côté et le gabarit de la boucle de pénalité sont choisis selon l’espace libre autour de la sortie du tir, en évitant les autres passages de piste et les tapis. Le raccord reste commun à la sortie du tir ; les 150 m de pénalité dans la simulation restent identiques pour tous les sites. Les portions communes, croisements, ponts et tunnels des plans ne sont pas reproduits : le tracé de jeu forme une boucle simple et lisible.
+- Dans la scène 3D, la piste est enneigée et repose sur un tapis de neige continu qui comble l’espace entre les passages proches. Des liserés bleus délimitent la piste et l’emprise du tapis de neige ; la largeur du tapis s’adapte localement à l’écart avec les autres passages du circuit pour ne pas les recouvrir.
 - Les 24 étapes classiques sont réparties en trois catégories (8 chacune). Huit créneaux supplémentaires accueillent les Mondiaux ou du repos. Les sites documentés accueillent plusieurs étapes. Les anciens noms de lieux sont remplacés au démarrage, ainsi que les préférences des athlètes, sans modifier les résultats historiques ni les dates.
 
 Pour ajouter un site, conserver un lien vers un plan de compétition vérifiable, indiquer sa page et sa variante, relever les points dans leur ordre de parcours et mettre à jour le calendrier et les tests. La météo ne doit jamais changer le tracé du site.

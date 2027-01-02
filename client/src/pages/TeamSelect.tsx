@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Loading, useMeta } from '../ui';
-import { euroShort } from '../util';
+import { ATTR_KEYS, ATTR_SHORT_LABELS, attrColor, euroShort } from '../util';
 
 export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: () => void }) {
   const meta = useMeta();
@@ -143,10 +143,35 @@ export default function TeamSelect({ ctx, onClaimed }: { ctx: any; onClaimed: ()
               {(t.topAthletes || []).map((athlete: any) => <div key={athlete.id}><span>{athlete.name}</span><strong>{athlete.overall}/95</strong></div>)}
             </div>
             <details className="team-pick-roster" onToggle={(e) => { if (e.currentTarget.open) loadRoster(t.id); }}>
-              <summary>Voir les {t.rosterCount} biathlètes</summary>
-              {rosterBusy[t.id] ? <p className="muted small">Chargement…</p> : rosters[t.id] ? <table>
-                <thead><tr><th>Biathlète</th><th>Âge</th><th>Ski</th><th>Tir</th><th>Note</th></tr></thead>
-                <tbody>{rosters[t.id].map((athlete: any) => <tr key={athlete.id}><td>{athlete.flag} {athlete.name}</td><td>{athlete.age}</td><td>{athlete.skiRating}</td><td>{athlete.shootingRating}</td><td><strong>{athlete.overall}</strong></td></tr>)}</tbody>
+              <summary>Voir les {t.rosterCount} biathlètes et leurs caractéristiques</summary>
+              {rosterBusy[t.id] ? <p className="muted small">Chargement…</p> : rosters[t.id] ? <table className="roster-attrs-table">
+                <thead>
+                  <tr>
+                    <th>Biathlète</th>
+                    <th>Âge</th>
+                    {ATTR_KEYS.map((k) => (
+                      <th key={k} title={meta.attrLabels?.[k] || k}>{ATTR_SHORT_LABELS[k] || meta.attrLabels?.[k] || k}</th>
+                    ))}
+                    <th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rosters[t.id].map((athlete: any) => (
+                    <tr key={athlete.id}>
+                      <td className="roster-name-cell">{athlete.flag} {athlete.name}</td>
+                      <td>{athlete.age}</td>
+                      {ATTR_KEYS.map((k) => {
+                        const value = athlete.attrs?.[k];
+                        return (
+                          <td key={k} title={`${meta.attrLabels?.[k] || k} : ${value !== undefined ? Math.round(value * 10) / 10 : '—'}`} style={{ color: value !== undefined ? attrColor(value) : undefined, fontWeight: 600 }}>
+                            {value !== undefined ? Math.round(value * 10) / 10 : '—'}
+                          </td>
+                        );
+                      })}
+                      <td><strong>{athlete.overall}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
               </table> : <button className="btn btn-secondary btn-sm" onClick={() => loadRoster(t.id)}>Réessayer</button>}
             </details>
             <button className="btn btn-primary btn-block" disabled={!canClaim || t.claimed || busy === t.id} onClick={() => claim(t)}>
